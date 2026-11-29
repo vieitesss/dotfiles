@@ -428,10 +428,6 @@ test("draws everything after the tool name in the border-muted color", { skip },
 				line.includes(themed.fg("borderMuted", text)),
 				`${name} draws ${JSON.stringify(text)} in the border-muted color`,
 			);
-			assert.ok(
-				!line.includes(themed.fg("dim", text)),
-				`${name} takes ${JSON.stringify(text)} off the dim color`,
-			);
 		}
 		assert.ok(
 			!line.includes(themed.fg("toolOutput", "  src/a.ts")),

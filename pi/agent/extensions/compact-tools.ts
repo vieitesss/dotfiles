@@ -31,7 +31,7 @@ export interface RowContext {
 
 /** One colored piece of the row. Text holds no escape codes. */
 export interface Part {
-	color: "success" | "error" | "accent" | "dim" | "toolTitle" | "toolOutput";
+	color: "success" | "error" | "accent" | "borderMuted" | "dim" | "toolTitle" | "toolOutput";
 	text: string;
 	/** Draw the text bold, leaving the color as it is. */
 	bold?: boolean;
@@ -330,10 +330,10 @@ function rowParts(
 			: { color: "success" as const, text: "✓" };
 	const parts: Part[] = [mark, { color: "toolTitle", text: ` ${toolName}`, bold: true }];
 	const key = keyArg(toolName, ctx.args, { cwd: ctx.cwd });
-	if (key) parts.push({ color: "dim", text: `  ${key}` });
+	if (key) parts.push({ color: "borderMuted", text: `  ${key}` });
 	const summary = summarize(toolName, ctx.args, result, ctx.isError);
-	if (summary) parts.push({ color: "dim", text: ` · ${summary}` });
-	if (ctx.durationMs !== undefined) parts.push({ color: "dim", text: ` · ${formatDuration(ctx.durationMs)}` });
+	if (summary) parts.push({ color: "borderMuted", text: ` · ${summary}` });
+	if (ctx.durationMs !== undefined) parts.push({ color: "borderMuted", text: ` · ${formatDuration(ctx.durationMs)}` });
 	return parts;
 }
 
