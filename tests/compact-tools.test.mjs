@@ -61,6 +61,10 @@ const { compactRenderers, errorLines, formatLine, keyArg, summarize, toolBackgro
 const skip = pi
 	? false
 	: "no pi install found under ~/.pi/agent/install; skipping the tests that drive pi's ToolExecutionComponent";
+// `theme.bold` is chalk, which reads the terminal once, when pi's theme module
+// loads: piped into `node --test` it would report no color and drop every bold
+// escape. Ask for the escapes a terminal gets, so the bold tests can read them.
+process.env.FORCE_COLOR = "3";
 const { ToolExecutionComponent } = pi
 	? await import(`${pi}/pi-coding-agent/dist/modes/interactive/components/tool-execution.js`)
 	: {};
@@ -558,6 +562,22 @@ test("bolds the tool name and nothing else", { skip }, () => {
 			for (const painted of row.render(width)) {
 				assert.equal(visibleWidth(painted), width, `${name} fills ${width} columns`);
 			}
+		}
+
+		// A running row carries the same bold name, and error lines carry none.
+		const running = renderers.renderCall(args, themed, context({ args })).render(40)[0];
+		assert.equal(stripTerminalSequences(between(running, boldOpen, boldClose).inside).trim(), "read", `${name} bolds a running row`);
+		const failed = renderers
+			.renderResult(
+				result("one\ntwo"),
+				{ expanded: false, isPartial: false },
+				themed,
+				context({ args, isPartial: false, isError: true }),
+			)
+			.render(40);
+		assert.ok(failed.length > 1, `${name} shows the error lines under the row`);
+		for (const painted of failed.slice(1)) {
+			assert.equal(painted.split(boldOpen).length - 1, 0, `${name} leaves error lines unbolded`);
 		}
 	}
 });

@@ -38,6 +38,13 @@ export interface RowContext {
 export interface Part {
 	color: "success" | "error" | "accent" | "dim" | "toolTitle" | "toolOutput";
 	text: string;
+	/** Draw the text bold, leaving the color and the row's background as they are. */
+	bold?: boolean;
+}
+
+/** A part's text, colored, and bold when the part asks for it: the bold reset closes bold alone, so the background stays open. */
+function painted(part: Part, text: string, theme: Theme): string {
+	return theme.fg(part.color, part.bold ? theme.bold(text) : text);
 }
 
 /** Up to how many lines of a failed result the collapsed row shows. */
@@ -153,14 +160,14 @@ export function formatLine(parts: Part[], theme: Theme, width: number, backgroun
 	for (const part of parts) {
 		const partWidth = textWidth(part.text);
 		if (used + partWidth <= budget) {
-			line += theme.fg(part.color, part.text);
+			line += painted(part, part.text, theme);
 			plain += part.text;
 			used += partWidth;
 			continue;
 		}
 		const kept = clip(part.text, budget - used);
 		if (kept) {
-			line += theme.fg(part.color, kept);
+			line += painted(part, kept, theme);
 			plain += kept;
 			used += textWidth(kept);
 		}
@@ -472,7 +479,7 @@ function rowParts(
 		: ctx.isPartial
 			? { color: "accent" as const, text: "…" }
 			: { color: "success" as const, text: "✓" };
-	const parts: Part[] = [mark, { color: "toolTitle", text: ` ${toolName}` }];
+	const parts: Part[] = [mark, { color: "toolTitle", text: ` ${toolName}`, bold: true }];
 	const key = keyArg(toolName, ctx.args, { cwd: ctx.cwd });
 	if (key) parts.push({ color: "toolOutput", text: `  ${key}` });
 	const summary = summarize(toolName, ctx.args, result, ctx.isError);
