@@ -9,7 +9,9 @@
  * an empty component, so a collapsed row is one line and not two.
  *
  * `renderShell: "self"` is kept for both states, so an expanded row loses the
- * Box frame the default shell would have drawn around it.
+ * Box frame the default shell would have drawn around it. A component drawn
+ * here is never handed back to `next()` as `lastComponent`: pi's renderers adopt
+ * that field as their own and would call `.setText()` on it.
  */
 import { homedir } from "node:os";
 import { isAbsolute, relative, sep } from "node:path";
@@ -85,6 +87,21 @@ function countLines(text: string): number {
 /** Glyphs this extension draws itself, which the terminal gives one cell. */
 const narrowGlyphs = new Set([0x00b7, 0x2026, 0x2713, 0x2717]);
 
+/** Escape sequences a line must not carry: CSI, and OSC with its terminator. */
+const escapeSequence = /\x1b\[[0-9;:?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+
+/** C0 and C1 control characters, which move or corrupt the cursor. */
+const controlCharacter = /[\u0000-\u001f\u007f-\u009f]+/g;
+
+/**
+ * One line of `text` as the terminal should get it: no escape sequences, no
+ * control characters (a bare `\r` would overwrite the row from column 0), and
+ * no trailing space left where a control character stood at the end.
+ */
+export function printable(text: string): string {
+	return text.replace(escapeSequence, "").replace(controlCharacter, " ").trimEnd();
+}
+
 /**
  * Visible width of plain text. Anything past the Hangul Jamo block may be drawn
  * two columns wide, and counting it as two can only shorten a row: the terminal
@@ -116,6 +133,7 @@ function clip(text: string, width: number): string {
 
 /** Draws the parts as one line, colored, clipped to `width` with an ellipsis. */
 export function formatLine(parts: Part[], theme: Theme, width: number): string {
+	if (width <= 0) return "";
 	const total = parts.reduce((sum, part) => sum + textWidth(part.text), 0);
 	const clipped = total > width;
 	const budget = clipped ? Math.max(0, width - 1) : width;
@@ -153,9 +171,9 @@ function usable(value: unknown): value is string {
 	return typeof value === "string" && value.trim() !== "";
 }
 
-/** The first line of an argument value, so a prompt stays one line. */
+/** The first non-empty line of an argument value, so a prompt stays one line. */
 function firstLine(value: string): string {
-	return value.split("\n")[0].trim();
+	return value.split("\n").map((line) => line.trim()).find((line) => line !== "") ?? "";
 }
 
 /**
@@ -179,7 +197,7 @@ export function keyArg(
 	if (!key) key = Object.keys(values).find((name) => usable(values[name]));
 	if (!key) return "";
 
-	const value = firstLine(values[key] as string);
+	const value = printable(firstLine(values[key] as string));
 	return pathKeys.has(key) ? displayPath(value, options.cwd, home) : value;
 }
 
@@ -187,42 +205,57 @@ export function keyArg(
 export function errorLines(result: AgentToolResult<unknown> | undefined, limit = ERROR_LINES): string[] {
 	return resultText(result)
 		.split("\n")
+		.map(printable)
 		.filter((line) => line.trim() !== "")
 		.slice(0, limit);
 }
+
+/** How many lines a possibly-absent argument value holds. */
+function countValue(value: unknown): number {
+	return typeof value === "string" ? countLines(value) : 0;
+}
+
+/** The texts pi's search tools return when the pattern matched nothing. */
+const noMatches = new Set(["No matches found", "No files found matching pattern"]);
+
+/** The exit status pi appends to a failed command's own output. */
+const exitStatus = /Command exited with code (\d+)\s*$/;
 
 /** The cheap summary of a result: a count, a diff, an exit code, or nothing. */
 export function summarize(
 	toolName: string,
 	args: unknown,
 	result: AgentToolResult<unknown> | undefined,
+	isError = false,
 ): string | undefined {
 	if (!result) return undefined;
 	const text = resultText(result);
 	switch (toolName) {
 		case "read":
-			return `${countLines(text)} lines`;
+			return isError ? undefined : `${countLines(text)} lines`;
 		case "grep":
 		case "find":
 		case "search":
-			return text === "No matches found" ? "0 matches" : `${countLines(text)} matches`;
+			if (isError) return undefined;
+			return noMatches.has(text.trim()) ? "0 matches" : `${countLines(text)} matches`;
 		case "edit": {
-			const values = (args ?? {}) as { edits?: { oldText?: string; newText?: string }[] };
-			const edits = values.edits ?? [];
+			const { edits } = (args ?? {}) as { edits?: unknown };
 			let added = 0;
 			let removed = 0;
-			for (const edit of edits) {
-				added += countLines(edit?.newText ?? "");
-				removed += countLines(edit?.oldText ?? "");
+			for (const edit of Array.isArray(edits) ? edits : []) {
+				const { newText, oldText } = (edit ?? {}) as { newText?: unknown; oldText?: unknown };
+				added += countValue(newText);
+				removed += countValue(oldText);
 			}
 			return `+${added} −${removed}`;
 		}
 		case "write":
-			return `${countLines(((args ?? {}) as { content?: string }).content ?? "")} lines`;
+			return `+${countValue(((args ?? {}) as { content?: unknown }).content)}`;
 		case "bash":
 		case "powershell": {
-			const exited = /exited with code (\d+)/.exec(text);
-			return `exit ${exited ? exited[1] : "0"}`;
+			if (!isError) return "exit 0";
+			const exited = exitStatus.exec(text);
+			return exited ? `exit ${exited[1]}` : undefined;
 		}
 		default:
 			return undefined;
@@ -234,29 +267,48 @@ export function formatDuration(durationMs: number): string {
 	return durationMs < 1000 ? `${Math.round(durationMs)}ms` : `${(durationMs / 1000).toFixed(1)}s`;
 }
 
+/** Components this extension drew: no `next()` renderer may adopt one. */
+const ours = new WeakSet<Component>();
+
+/** Notes a component as this extension's, and returns it. */
+function own(component: Component): Component {
+	ours.add(component);
+	return component;
+}
+
 /** A component drawing fixed `lines` of one color, indented by `pad`. */
 function outputLines(lines: string[], theme: Theme, pad: number, color: Part["color"]): Component {
-	return {
+	const kept = lines.map(printable);
+	return own({
 		render: (width: number) =>
-			lines.map((line) =>
+			kept.map((line) =>
 				formatLine([{ color: "dim", text: " ".repeat(pad) }, { color, text: line }], theme, width),
 			),
 		invalidate: () => {},
-	};
+	});
 }
 
 /** A component drawing `parts` as one line, indented by `pad`. */
 function oneLine(parts: Part[], theme: Theme, pad: number): Component {
-	return {
+	return own({
 		render: (width: number) => [
 			formatLine([{ color: "dim", text: " ".repeat(pad) }, ...parts], theme, width),
 		],
 		invalidate: () => {},
-	};
+	});
 }
 
 /** A component with no lines: the slot it fills adds nothing to the row. */
-const nothing: Component = { render: () => [], invalidate: () => {} };
+const nothing: Component = own({ render: () => [], invalidate: () => {} });
+
+/**
+ * The context `next()` gets. Its renderers reuse `lastComponent` as their own, so
+ * a row this extension drew must arrive as if no component had been drawn yet.
+ */
+function handoff<T extends { lastComponent?: Component }>(ctx: T): T {
+	if (!ctx.lastComponent || !ours.has(ctx.lastComponent)) return ctx;
+	return { ...ctx, lastComponent: undefined };
+}
 
 /** The collapsed row: mark, tool, key argument, summary, duration. */
 function rowParts(
@@ -272,7 +324,7 @@ function rowParts(
 	const parts: Part[] = [mark, { color: "toolTitle", text: ` ${toolName}` }];
 	const key = keyArg(toolName, ctx.args, { cwd: ctx.cwd });
 	if (key) parts.push({ color: "toolOutput", text: `  ${key}` });
-	const summary = summarize(toolName, ctx.args, result);
+	const summary = summarize(toolName, ctx.args, result, ctx.isError);
 	if (summary) parts.push({ color: "dim", text: ` · ${summary}` });
 	if (ctx.durationMs !== undefined) parts.push({ color: "dim", text: ` · ${formatDuration(ctx.durationMs)}` });
 	return parts;
@@ -284,7 +336,7 @@ export function compactRenderers(toolName: string, next: ToolRenderers | undefin
 		renderShell: "self",
 		renderCall(args, theme, ctx) {
 			if (ctx.expanded) {
-				if (next?.renderCall) return next.renderCall(args, theme, ctx);
+				if (next?.renderCall) return next.renderCall(args, theme, handoff(ctx));
 				return outputLines(
 					[toolName, ...JSON.stringify(args ?? {}, null, 2).split("\n")],
 					theme,
@@ -297,7 +349,7 @@ export function compactRenderers(toolName: string, next: ToolRenderers | undefin
 		},
 		renderResult(result, options, theme, ctx) {
 			if (options.expanded) {
-				if (next?.renderResult) return next.renderResult(result, options, theme, ctx);
+				if (next?.renderResult) return next.renderResult(result, options, theme, handoff(ctx));
 				const text = resultText(result);
 				return text ? outputLines(text.split("\n"), theme, ctx.outputPad, "toolOutput") : nothing;
 			}
@@ -307,13 +359,13 @@ export function compactRenderers(toolName: string, next: ToolRenderers | undefin
 			const failures = errorLines(result);
 			if (failures.length === 0) return line;
 			// One component, so the row keeps its single mark line above the output.
-			return {
+			return own({
 				render: (width: number) => [
 					...line.render(width),
 					...outputLines(failures, theme, ctx.outputPad, "error").render(width),
 				],
 				invalidate: () => {},
-			};
+			});
 		},
 	};
 }
