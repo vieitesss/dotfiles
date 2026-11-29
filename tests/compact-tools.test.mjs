@@ -509,6 +509,50 @@ test("paints the collapsed row and its error lines the full width", { skip }, ()
 	assert.ok(stripTerminalSequences(failed.render(12)[0]).includes("…"), "and shows it was clipped");
 });
 
+test("leaves every collapsed line free of a background", { skip }, () => {
+	const painted = /\u001b\[(?:48;|49m)/;
+	const width = 40;
+	const themes = [
+		themeFor("dark"),
+		themeFor("light"),
+		loadThemeFromPath(
+			join(pi, "pi-coding-agent", "dist", "modes", "interactive", "theme", "dark.json"),
+			"256color",
+		),
+	];
+	const args = { command: "make" };
+
+	for (const themed of themes) {
+		const renderers = compactRenderers("bash", undefined);
+		const lines = [
+			...renderers.renderCall(args, themed, context({ args })).render(width),
+			...renderers
+				.renderResult(
+					result("ok"),
+					{ expanded: false, isPartial: false },
+					themed,
+					context({ args, isPartial: false, durationMs: 5 }),
+				)
+				.render(width),
+			...renderers
+				.renderResult(
+					result("one\ntwo"),
+					{ expanded: false, isPartial: false },
+					themed,
+					context({ args, isPartial: false, isError: true }),
+				)
+				.render(width),
+		];
+
+		assert.ok(lines.length >= 4, "the rows above are all drawn");
+		for (const line of lines) {
+			const text = stripTerminalSequences(line);
+			assert.equal(painted.test(line), false, `no background is painted on ${JSON.stringify(text)}`);
+			assert.ok(visibleWidth(line) <= width, `${JSON.stringify(text)} stays within ${width} columns`);
+		}
+	}
+});
+
 /** Where `text` sits in `line` between the two escapes `open` and `close`. */
 function between(line, open, close) {
 	const start = line.indexOf(open);
