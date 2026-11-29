@@ -173,7 +173,7 @@ test("draws the collapsed row as one line", () => {
 			[
 				{ color: "success", text: "✓" },
 				{ color: "toolTitle", text: " read" },
-				{ color: "toolOutput", text: "  src/a.ts" },
+				{ color: "dim", text: "  src/a.ts" },
 				{ color: "dim", text: " · 3 lines" },
 				{ color: "dim", text: " · 12ms" },
 			],
@@ -403,6 +403,39 @@ function between(line, open, close) {
 	assert.ok(start >= 0 && end > start, `the line carries ${JSON.stringify(open)} … ${JSON.stringify(close)}`);
 	return { before: line.slice(0, start), inside: line.slice(start + open.length, end), after: line.slice(end + close.length) };
 }
+
+test("dims everything after the tool name", { skip }, () => {
+	const themePath = (name) =>
+		join(pi, "pi-coding-agent", "dist", "modes", "interactive", "theme", name);
+	const themes = [
+		["dark", themeFor("dark")],
+		["light", themeFor("light")],
+		["256color", loadThemeFromPath(themePath("dark.json"), "256color")],
+	];
+
+	for (const [name, themed] of themes) {
+		const args = { path: "src/a.ts" };
+		const row = compactRenderers("read", undefined).renderResult(
+			result("l1\nl2\nl3"),
+			{ expanded: false, isPartial: false },
+			themed,
+			context({ args, isPartial: false, durationMs: 12 }),
+		);
+		const line = row.render(80)[0];
+
+		for (const text of ["  src/a.ts", " · 3 lines", " · 12ms"]) {
+			assert.ok(line.includes(themed.fg("dim", text)), `${name} dims ${JSON.stringify(text)}`);
+		}
+		assert.ok(
+			!line.includes(themed.fg("toolOutput", "  src/a.ts")),
+			`${name} takes the argument off the tool-output color`,
+		);
+		assert.ok(
+			line.includes(themed.fg("toolTitle", themed.bold(" read"))),
+			`${name} keeps the name in the tool-title color, bold`,
+		);
+	}
+});
 
 test("bolds the tool name and nothing else", { skip }, () => {
 	const boldOpen = "\u001b[1m";
