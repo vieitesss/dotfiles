@@ -21,7 +21,7 @@
 import { homedir } from "node:os";
 import { isAbsolute, relative, sep } from "node:path";
 import type { AgentToolResult, ExtensionAPI, Theme, ToolRenderers } from "@earendil-works/pi-coding-agent";
-import type { Color, Component } from "@earendil-works/pi-tui";
+import { visibleWidth, type Color, type Component } from "@earendil-works/pi-tui";
 
 /** The render context fields a row reads; pi passes more. */
 export interface RowContext {
@@ -108,9 +108,10 @@ export function printable(text: string): string {
 }
 
 /**
- * Visible width of plain text. Anything past the Hangul Jamo block may be drawn
- * two columns wide, and counting it as two can only shorten a row: the terminal
- * refuses a line wider than itself, so overcounting is the safe direction.
+ * Width of plain text, counted so that it can only overstate: anything past the
+ * Hangul Jamo block may be drawn two columns wide, and counting it as two can only
+ * shorten a clipped line, which is the safe direction. Padding is measured with
+ * pi-tui's `visibleWidth` instead, the way the terminal counts.
  */
 export function textWidth(text: string): number {
 	let width = 0;
@@ -147,25 +148,34 @@ export function formatLine(parts: Part[], theme: Theme, width: number, backgroun
 	const clipped = total > width;
 	const budget = clipped ? Math.max(0, width - 1) : width;
 	let line = "";
+	let plain = "";
 	let used = 0;
 	for (const part of parts) {
 		const partWidth = textWidth(part.text);
 		if (used + partWidth <= budget) {
 			line += theme.fg(part.color, part.text);
+			plain += part.text;
 			used += partWidth;
 			continue;
 		}
 		const kept = clip(part.text, budget - used);
 		if (kept) {
 			line += theme.fg(part.color, kept);
+			plain += kept;
 			used += textWidth(kept);
 		}
 		break;
 	}
-	const text = clipped ? `${line}…` : line;
-	if (!background) return text;
-	const drawn = used + (clipped ? 1 : 0);
-	return theme.style(text + " ".repeat(Math.max(0, width - drawn)), { bg: background });
+	if (clipped) {
+		line += "…";
+		plain += "…";
+	}
+	if (!background) return line;
+	// `textWidth` overstated the row, so it is safe to clip by, but padding by it
+	// stops the band short of the last column on rows holding a `−`, a combining
+	// mark, a joiner or a flag. Measure what was drawn the way the terminal does.
+	const pad = Math.max(0, width - visibleWidth(plain));
+	return theme.style(line + " ".repeat(pad), { bg: background });
 }
 
 /** The sRGB channels of a color, one byte each. */
@@ -206,36 +216,56 @@ function oklchOfRgb({ r, g, b }: Rgb): Oklch {
 	return { l, c: Math.hypot(a, bb), h: h < 0 ? h + 360 : h };
 }
 
-/** The hue, in degrees, that tints each tool's row. */
+/**
+ * The hue, in degrees, that tints each tool's row. These sit on a 25° grid, so two
+ * neighbours are one step apart: a smaller step and the two bands tint alike.
+ */
 const toolHues: Record<string, number> = {
-	bash: 30,
-	powershell: 40,
-	codemode: 55,
+	bash: 25,
+	powershell: 50,
+	codemode: 75,
 	grep: 175,
 	ffgrep: 175,
-	read: 205,
-	find: 230,
-	fffind: 230,
-	ls: 230,
-	edit: 260,
-	subagent: 285,
-	write: 310,
+	read: 200,
+	find: 225,
+	fffind: 225,
+	ls: 225,
+	edit: 250,
+	subagent: 275,
+	write: 300,
 };
 
 /** The hue of a background call's row, shared with the subagent that runs it. */
-const bgHue = 285;
+const bgHue = 275;
 
 /** How far a tool's own hue pulls the row away from the theme's neutral row. */
-const TINT_CHROMA = 0.03;
+const TINT_CHROMA = 0.06;
+
+/** How far apart two hues are on the circle, in degrees. */
+function hueGap(first: number, second: number): number {
+	const apart = Math.abs(first - second) % 360;
+	return Math.min(apart, 360 - apart);
+}
+
+/**
+ * The hues a tool nobody hand-picked draws from: a 30° grid with every hue within
+ * a step of a hand-picked one struck out. An unlisted tool then never tints like a
+ * listed one, and two unlisted tools are as far apart as the grid allows.
+ */
+const slotHues = Array.from({ length: 12 }, (_, slot) => slot * 30).filter((hue) =>
+	[...Object.values(toolHues), bgHue].every((taken) => hueGap(hue, taken) >= 25),
+);
 
 /** The hue that paints a tool's row: hand-picked when known, else from its name. */
 function toolHue(toolName: string): number {
 	if (toolName.startsWith("bg_")) return bgHue;
 	const known = toolHues[toolName];
 	if (known !== undefined) return known;
-	let hue = 0;
-	for (const char of toolName) hue = (hue * 31 + (char.codePointAt(0) ?? 0)) % 360;
-	return hue;
+	// Folded into a prime, so two names that differ do not land on one slot the way
+	// they did when the fold itself wrapped at 360.
+	let hash = 0;
+	for (const char of toolName) hash = (hash * 31 + (char.codePointAt(0) ?? 0)) % 100003;
+	return slotHues[hash % slotHues.length];
 }
 
 /** Row backgrounds, by tool and by the theme color they were tinted from. */
