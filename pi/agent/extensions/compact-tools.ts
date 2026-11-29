@@ -8,6 +8,11 @@
  * in (so the summary and duration can be read from it). The other slot returns
  * an empty component, so a collapsed row is one line and not two.
  *
+ * The collapsed row is painted edge to edge on the theme's neutral tool row,
+ * tinted with a hue of its own per tool, so a column of calls reads as bands of
+ * one tool each. The status stays in the mark, and expanded lines are left to
+ * the tool, so nothing is painted over the tool's own colors.
+ *
  * `renderShell: "self"` is kept for both states, so an expanded row loses the
  * Box frame the default shell would have drawn around it. A component drawn
  * here is never handed back to `next()` as `lastComponent`: pi's renderers adopt
@@ -16,7 +21,7 @@
 import { homedir } from "node:os";
 import { isAbsolute, relative, sep } from "node:path";
 import type { AgentToolResult, ExtensionAPI, Theme, ToolRenderers } from "@earendil-works/pi-coding-agent";
-import type { Component } from "@earendil-works/pi-tui";
+import type { Color, Component } from "@earendil-works/pi-tui";
 
 /** The render context fields a row reads; pi passes more. */
 export interface RowContext {
@@ -131,8 +136,12 @@ function clip(text: string, width: number): string {
 	return kept;
 }
 
-/** Draws the parts as one line, colored, clipped to `width` with an ellipsis. */
-export function formatLine(parts: Part[], theme: Theme, width: number): string {
+/** Draws the parts as one line, colored, clipped to `width` with an ellipsis.
+ *
+ * With a `background`, the line is padded to `width` and painted end to end, so
+ * the row reads as a band and never runs past the terminal.
+ */
+export function formatLine(parts: Part[], theme: Theme, width: number, background?: Color): string {
 	if (width <= 0) return "";
 	const total = parts.reduce((sum, part) => sum + textWidth(part.text), 0);
 	const clipped = total > width;
@@ -147,10 +156,108 @@ export function formatLine(parts: Part[], theme: Theme, width: number): string {
 			continue;
 		}
 		const kept = clip(part.text, budget - used);
-		if (kept) line += theme.fg(part.color, kept);
+		if (kept) {
+			line += theme.fg(part.color, kept);
+			used += textWidth(kept);
+		}
 		break;
 	}
-	return clipped ? `${line}…` : line;
+	const text = clipped ? `${line}…` : line;
+	if (!background) return text;
+	const drawn = used + (clipped ? 1 : 0);
+	return theme.style(text + " ".repeat(Math.max(0, width - drawn)), { bg: background });
+}
+
+/** The sRGB channels of a color, one byte each. */
+interface Rgb {
+	r: number;
+	g: number;
+	b: number;
+}
+
+/** The OKLCH channels of a color: lightness 0-1, chroma, hue in degrees. */
+interface Oklch {
+	l: number;
+	c: number;
+	h: number;
+}
+
+/** One sRGB channel as the linear light OKLab is measured in. */
+function linear(channel: number): number {
+	const value = channel / 255;
+	return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+}
+
+/**
+ * The OKLCH channels of an sRGB color. The matrices are Björn Ottosson's, as
+ * pi-tui's own color module uses them.
+ */
+function oklchOfRgb({ r, g, b }: Rgb): Oklch {
+	const red = linear(r);
+	const green = linear(g);
+	const blue = linear(b);
+	const long = Math.cbrt(0.4122214695 * red + 0.5363325373 * green + 0.0514459933 * blue);
+	const medium = Math.cbrt(0.2119034958 * red + 0.6806995506 * green + 0.1073969535 * blue);
+	const short = Math.cbrt(0.0883024592 * red + 0.2817188391 * green + 0.6299787017 * blue);
+	const l = 0.2104542683 * long + 0.7936177747 * medium - 0.004072043 * short;
+	const a = 1.9779985324 * long - 2.428592242 * medium + 0.4505937096 * short;
+	const bb = 0.0259040425 * long + 0.7827717125 * medium - 0.8086757549 * short;
+	const h = (Math.atan2(bb, a) * 180) / Math.PI;
+	return { l, c: Math.hypot(a, bb), h: h < 0 ? h + 360 : h };
+}
+
+/** The hue, in degrees, that tints each tool's row. */
+const toolHues: Record<string, number> = {
+	bash: 30,
+	powershell: 40,
+	codemode: 55,
+	grep: 175,
+	ffgrep: 175,
+	read: 205,
+	find: 230,
+	fffind: 230,
+	ls: 230,
+	edit: 260,
+	subagent: 285,
+	write: 310,
+};
+
+/** The hue of a background call's row, shared with the subagent that runs it. */
+const bgHue = 285;
+
+/** How far a tool's own hue pulls the row away from the theme's neutral row. */
+const TINT_CHROMA = 0.03;
+
+/** The hue that paints a tool's row: hand-picked when known, else from its name. */
+function toolHue(toolName: string): number {
+	if (toolName.startsWith("bg_")) return bgHue;
+	const known = toolHues[toolName];
+	if (known !== undefined) return known;
+	let hue = 0;
+	for (const char of toolName) hue = (hue * 31 + (char.codePointAt(0) ?? 0)) % 360;
+	return hue;
+}
+
+/** Row backgrounds, by tool and by the theme color they were tinted from. */
+const backgrounds = new Map<string, Color>();
+
+/**
+ * The background a tool's collapsed row is painted with: the theme's neutral
+ * tool row, at its own lightness and with the tool's hue. It is a theme color,
+ * not a fixed hex, so it follows the theme between light and dark.
+ */
+export function toolBackground(toolName: string, theme: Theme): Color {
+	const base = theme.colors.toolPendingBg;
+	// An indexed color is the terminal's own, and only its index is known here, so
+	// there is no lightness to tint: the row keeps the theme's color as it is.
+	if (base.kind === "indexed") return base;
+	const key = `${toolName}|${base.kind === "rgb" ? `r${base.r},${base.g},${base.b}` : `o${base.l},${base.c},${base.h}`}`;
+	const cached = backgrounds.get(key);
+	if (cached) return cached;
+	const oklch = base.kind === "oklch" ? base : oklchOfRgb(base);
+	const tinted: Color = { kind: "oklch", l: oklch.l, c: Math.max(oklch.c, TINT_CHROMA), h: toolHue(toolName) };
+	backgrounds.set(key, tinted);
+	return tinted;
 }
 
 /** `path` seen from `cwd`, then from home, and otherwise as it came. */
@@ -276,23 +383,37 @@ function own(component: Component): Component {
 	return component;
 }
 
-/** A component drawing fixed `lines` of one color, indented by `pad`. */
-function outputLines(lines: string[], theme: Theme, pad: number, color: Part["color"]): Component {
+/** A component drawing fixed `lines` of one color, indented by `pad` and painted on `background`. */
+function outputLines(
+	lines: string[],
+	theme: Theme,
+	pad: number,
+	color: Part["color"],
+	background?: Color,
+): Component {
 	const kept = lines.map(printable);
 	return own({
 		render: (width: number) =>
 			kept.map((line) =>
-				formatLine([{ color: "dim", text: " ".repeat(pad) }, { color, text: line }], theme, width),
+				formatLine(
+					[
+						{ color: "dim", text: " ".repeat(pad) },
+						{ color, text: line },
+					],
+					theme,
+					width,
+					background,
+				),
 			),
 		invalidate: () => {},
 	});
 }
 
-/** A component drawing `parts` as one line, indented by `pad`. */
-function oneLine(parts: Part[], theme: Theme, pad: number): Component {
+/** A component drawing `parts` as one line, indented by `pad` and painted on `background`. */
+function oneLine(parts: Part[], theme: Theme, pad: number, background?: Color): Component {
 	return own({
 		render: (width: number) => [
-			formatLine([{ color: "dim", text: " ".repeat(pad) }, ...parts], theme, width),
+			formatLine([{ color: "dim", text: " ".repeat(pad) }, ...parts], theme, width, background),
 		],
 		invalidate: () => {},
 	});
@@ -345,7 +466,9 @@ export function compactRenderers(toolName: string, next: ToolRenderers | undefin
 				);
 			}
 			// A settled row is the result renderer's line; this one only draws the mark.
-			return ctx.isPartial ? oneLine(rowParts(toolName, ctx, undefined), theme, ctx.outputPad) : nothing;
+			return ctx.isPartial
+				? oneLine(rowParts(toolName, ctx, undefined), theme, ctx.outputPad, toolBackground(toolName, theme))
+				: nothing;
 		},
 		renderResult(result, options, theme, ctx) {
 			if (options.expanded) {
@@ -354,7 +477,8 @@ export function compactRenderers(toolName: string, next: ToolRenderers | undefin
 				return text ? outputLines(text.split("\n"), theme, ctx.outputPad, "toolOutput") : nothing;
 			}
 			if (options.isPartial) return nothing;
-			const line = oneLine(rowParts(toolName, ctx, result), theme, ctx.outputPad);
+			const background = toolBackground(toolName, theme);
+			const line = oneLine(rowParts(toolName, ctx, result), theme, ctx.outputPad, background);
 			if (!ctx.isError) return line;
 			const failures = errorLines(result);
 			if (failures.length === 0) return line;
@@ -362,7 +486,7 @@ export function compactRenderers(toolName: string, next: ToolRenderers | undefin
 			return own({
 				render: (width: number) => [
 					...line.render(width),
-					...outputLines(failures, theme, ctx.outputPad, "error").render(width),
+					...outputLines(failures, theme, ctx.outputPad, "error", background).render(width),
 				],
 				invalidate: () => {},
 			});

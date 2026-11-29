@@ -18,6 +18,7 @@ import {
 	formatLine,
 	keyArg,
 	summarize,
+	toolBackground,
 } from "../pi/agent/extensions/compact-tools.ts";
 
 /**
@@ -51,12 +52,34 @@ const { ToolExecutionComponent } = pi
 const { createAllToolRenderers } = pi
 	? await import(`${pi}/pi-coding-agent/dist/core/tools/renderers/index.js`)
 	: {};
-const { initTheme } = pi ? await import(`${pi}/pi-coding-agent/dist/modes/interactive/theme/theme.js`) : {};
-const { stripTerminalSequences } = pi ? await import(`${pi}/pi-tui/dist/index.js`) : {};
+const { initTheme, loadThemeFromPath, theme } = pi
+	? await import(`${pi}/pi-coding-agent/dist/modes/interactive/theme/theme.js`)
+	: {};
+const { backgroundAnsi, stripTerminalSequences, visibleWidth } = pi
+	? await import(`${pi}/pi-tui/dist/index.js`)
+	: {};
 if (pi) initTheme("dark", false);
 
-/** A theme that keeps the text and drops the color. */
-const plain = { fg: (_color, text) => text, bold: (text) => text };
+/** The theme pi hands a renderer after `initTheme` picked `name`. */
+function themeFor(name) {
+	initTheme(name, false);
+	return theme;
+}
+
+/**
+ * A theme that keeps the text and drops the color. It resolves the row color the
+ * renderers ask for, so a row is still padded to the width, and it paints nothing,
+ * so the line reads as plain text.
+ */
+const plain = {
+	fg: (_color, text) => text,
+	bold: (text) => text,
+	style: (text) => text,
+	colors: { toolPendingBg: { kind: "rgb", r: 48, g: 48, b: 56 } },
+};
+
+/** The lines a row draws, with the padding after its text removed. */
+const unpadded = (lines) => lines.map((line) => line.replace(/ +$/, ""));
 
 /** A tool result whose text blocks hold `text`. */
 const result = (text) => ({ content: [{ type: "text", text }] });
@@ -196,7 +219,7 @@ test("collapsed rows draw one line and never more", () => {
 	assert.equal(renderers.renderShell, "self");
 
 	const running = renderers.renderCall({ path: "a.ts" }, plain, context({}));
-	assert.deepEqual(running.render(80), [" … read  a.ts"]);
+	assert.deepEqual(unpadded(running.render(80)), [" … read  a.ts"]);
 
 	const settled = renderers.renderCall({ path: "a.ts" }, plain, context({ isPartial: false }));
 	assert.deepEqual(settled.render(80), []);
@@ -207,7 +230,7 @@ test("collapsed rows draw one line and never more", () => {
 		plain,
 		context({ isPartial: false, durationMs: 12 }),
 	);
-	assert.deepEqual(done.render(80), [" ✓ read  a.ts · 3 lines · 12ms"]);
+	assert.deepEqual(unpadded(done.render(80)), [" ✓ read  a.ts · 3 lines · 12ms"]);
 
 	const streaming = renderers.renderResult(
 		result("l1"),
@@ -226,7 +249,7 @@ test("collapsed errors keep the line and three lines of output", () => {
 		plain,
 		context({ args: { command: "make" }, isPartial: false, isError: true, durationMs: 5 }),
 	);
-	assert.deepEqual(failed.render(80), [
+	assert.deepEqual(unpadded(failed.render(80)), [
 		" ✗ bash  make · 5ms",
 		" one",
 		" two",
@@ -381,4 +404,101 @@ test("escape sequences and carriage returns never reach a row", { skip }, () => 
 	const line = cr.render(80)[1];
 	assert.equal(line.includes("\r"), false, "no carriage return is drawn");
 	assert.ok(stripTerminalSequences(line).trimEnd().includes("hello world"));
+});
+
+test("tints every row of one tool with the same background", { skip }, () => {
+	const dark = themeFor("dark");
+	assert.deepEqual(toolBackground("bash", dark), toolBackground("bash", dark));
+	assert.notDeepEqual(toolBackground("bash", dark), toolBackground("read", dark));
+});
+
+test("tints a tool and its aliases with one hue", { skip }, () => {
+	const dark = themeFor("dark");
+	assert.deepEqual(toolBackground("grep", dark), toolBackground("ffgrep", dark));
+	assert.deepEqual(toolBackground("find", dark), toolBackground("fffind", dark));
+	assert.deepEqual(toolBackground("ls", dark), toolBackground("fffind", dark));
+	assert.deepEqual(toolBackground("subagent", dark), toolBackground("bg_run", dark));
+	assert.notDeepEqual(toolBackground("grep", dark), toolBackground("find", dark));
+});
+
+test("keeps a tool's hue and takes its lightness from the theme", { skip }, () => {
+	const darkBg = toolBackground("bash", themeFor("dark"));
+	const lightBg = toolBackground("bash", themeFor("light"));
+	themeFor("dark");
+	assert.equal(darkBg.h, lightBg.h, "the tool's hue does not change with the theme");
+	assert.notEqual(darkBg.l, lightBg.l, "the theme's lightness does");
+	assert.notDeepEqual(darkBg, lightBg);
+});
+
+test("gives a tool nobody listed a stable background of its own", { skip }, () => {
+	const dark = themeFor("dark");
+	assert.deepEqual(toolBackground("mcp__srv__do", dark), toolBackground("mcp__srv__do", dark));
+	assert.notDeepEqual(toolBackground("mcp__srv__do", dark), toolBackground("mcp__srv__other", dark));
+	assert.notDeepEqual(toolBackground("mcp__srv__do", dark), toolBackground("bash", dark));
+});
+
+test("paints the collapsed row and its error lines the full width", { skip }, () => {
+	const width = 60;
+	const paint = (name) => backgroundAnsi(toolBackground(name, theme), theme.getColorMode());
+	const renderers = compactRenderers("bash", undefined);
+	const args = { command: "make" };
+
+	const running = renderers.renderCall(args, theme, context({ args }));
+	assert.equal(running.render(width).length, 1);
+	assert.ok(running.render(width)[0].startsWith(paint("bash")));
+	assert.equal(visibleWidth(running.render(width)[0]), width);
+
+	const read = compactRenderers("read", undefined);
+	const readLine = read
+		.renderResult(result("l1"), { expanded: false, isPartial: false }, theme, context({ isPartial: false }))
+		.render(width)[0];
+	assert.ok(readLine.startsWith(paint("read")), "the row carries its own tool's background");
+
+	const failed = renderers.renderResult(
+		result("one\ntwo\nthree\nfour"),
+		{ expanded: false, isPartial: false },
+		theme,
+		context({ args, isPartial: false, isError: true, durationMs: 5 }),
+	);
+	assert.equal(failed.render(width).length, 4);
+	for (const line of failed.render(width)) {
+		assert.ok(line.startsWith(paint("bash")), "every line of the row is painted");
+		assert.equal(visibleWidth(line), width, "and fills the width, padding included");
+	}
+
+	// A row too long for the width is clipped, and still fills it exactly.
+	for (const narrow of [41, 12]) {
+		for (const line of failed.render(narrow)) {
+			assert.equal(visibleWidth(line), narrow, `a clipped row stops at ${narrow} columns`);
+		}
+	}
+	assert.ok(stripTerminalSequences(failed.render(12)[0]).includes("…"), "and shows it was clipped");
+});
+
+test("leaves an expanded row unpainted", { skip }, () => {
+	const renderers = compactRenderers("read", {
+		renderShell: "self",
+		renderCall: () => component("inner call"),
+		renderResult: () => component("inner result"),
+	});
+	const call = renderers.renderCall({ path: "a.ts" }, theme, context({ expanded: true }));
+	const settledRow = renderers.renderResult(
+		result("x"),
+		{ expanded: true, isPartial: false },
+		theme,
+		context({ expanded: true }),
+	);
+	assert.deepEqual(call.render(60), ["inner call"]);
+	assert.deepEqual(settledRow.render(60), ["inner result"]);
+});
+
+test("paints without throwing in a 256color theme", { skip }, () => {
+	const path = join(pi, "pi-coding-agent", "dist", "modes", "interactive", "theme", "dark.json");
+	const indexed = loadThemeFromPath(path, "256color");
+	assert.equal(indexed.getColorMode(), "256color");
+	assert.notDeepEqual(toolBackground("bash", indexed), toolBackground("read", indexed));
+
+	const line = formatLine([{ color: "toolTitle", text: "bash" }], indexed, 20, toolBackground("bash", indexed));
+	assert.ok(line.startsWith("\u001b[48;5;"));
+	assert.equal(visibleWidth(line), 20);
 });
