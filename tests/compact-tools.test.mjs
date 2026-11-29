@@ -1,10 +1,15 @@
 // Test for pi/agent/extensions/compact-tools.ts. Run: node --test tests/compact-tools.test.mjs
 //
-// Covers the part that touches no terminal: the argument a collapsed row names,
-// the summary it adds, the one line it draws, the error lines under it, and how
-// the row hands the two slots back to the next renderer once it is expanded.
+// Covers the argument a collapsed row names, the summary it adds, the one line it
+// draws, the error lines under it, and how the row hands the two slots back to the
+// next renderer once it is expanded. The last half drives pi's own
+// ToolExecutionComponent, so a row is judged the way pi draws it; those tests skip
+// when no pi install is present on this machine.
 
 import assert from "node:assert/strict";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
 import {
@@ -15,6 +20,41 @@ import {
 	summarize,
 } from "../pi/agent/extensions/compact-tools.ts";
 
+/**
+ * The `@earendil-works` package directory of the pi release on this machine: the
+ * current release when it names one, else the newest release present.
+ */
+function piPackages() {
+	const install = join(homedir(), ".pi", "agent", "install");
+	const releases = join(install, "releases");
+	const versions = [];
+	try {
+		versions.push(readFileSync(join(install, "current-version"), "utf8").trim());
+	} catch {}
+	try {
+		versions.push(...readdirSync(releases).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).reverse());
+	} catch {}
+	for (const version of versions) {
+		const packages = join(releases, version, "node_modules", "@earendil-works");
+		if (existsSync(join(packages, "pi-coding-agent", "package.json"))) return packages;
+	}
+	return undefined;
+}
+
+const pi = piPackages();
+const skip = pi
+	? false
+	: "no pi install found under ~/.pi/agent/install; skipping the tests that drive pi's ToolExecutionComponent";
+const { ToolExecutionComponent } = pi
+	? await import(`${pi}/pi-coding-agent/dist/modes/interactive/components/tool-execution.js`)
+	: {};
+const { createAllToolRenderers } = pi
+	? await import(`${pi}/pi-coding-agent/dist/core/tools/renderers/index.js`)
+	: {};
+const { initTheme } = pi ? await import(`${pi}/pi-coding-agent/dist/modes/interactive/theme/theme.js`) : {};
+const { stripTerminalSequences } = pi ? await import(`${pi}/pi-tui/dist/index.js`) : {};
+if (pi) initTheme("dark", false);
+
 /** A theme that keeps the text and drops the color. */
 const plain = { fg: (_color, text) => text, bold: (text) => text };
 
@@ -23,6 +63,21 @@ const result = (text) => ({ content: [{ type: "text", text }] });
 
 /** A component with the lines the test asserts on. */
 const component = (...lines) => ({ render: () => lines, invalidate: () => {} });
+
+/** One tool call as pi runs it, drawn by `renderers`. */
+function toolRow(tool, args, renderers) {
+	return new ToolExecutionComponent(tool, "call-1", args, {}, renderers, { requestRender() {} }, process.cwd());
+}
+
+/** A settled result whose text block holds `text`. */
+function settled(text, isError = false) {
+	return { content: [{ type: "text", text }], isError, durationMs: 12 };
+}
+
+/** The lines a row draws, with color removed. */
+function drawnLines(row, width = 80) {
+	return row.render(width).map((line) => stripTerminalSequences(line).trimEnd());
+}
 
 /** The render context pi passes to a slot renderer. */
 const context = (over) => ({
@@ -54,22 +109,49 @@ test("shortens a path against the cwd, then against home", () => {
 test("keeps the first line of a multi-line argument", () => {
 	assert.equal(keyArg("task", { prompt: "line one\nline two" }), "line one");
 	assert.equal(keyArg("bash", { command: "echo a\necho b" }), "echo a");
+	assert.equal(keyArg("task", { prompt: "\n  \nfirst\nsecond" }), "first");
+});
+
+test("strips escape sequences and control characters from an argument", () => {
+	assert.equal(keyArg("bash", { command: "\u001b[31mred\u001b[0m" }), "red");
+	assert.equal(keyArg("bash", { command: "hello\rworld\u0007" }), "hello world");
 });
 
 test("sums up a result only when it is cheap to count", () => {
 	assert.equal(summarize("read", {}, result("l1\nl2\nl3")), "3 lines");
 	assert.equal(summarize("grep", {}, result("No matches found")), "0 matches");
 	assert.equal(summarize("grep", {}, result("a:1\nb:2")), "2 matches");
-	assert.equal(summarize("bash", {}, result("Command exited with code 2")), "exit 2");
-	assert.equal(summarize("bash", {}, result("ok")), "exit 0");
+	assert.equal(summarize("find", {}, result("No files found matching pattern")), "0 matches");
 	assert.equal(summarize("read", {}, undefined), undefined);
 	assert.equal(summarize("mcp__srv__do", {}, result("whatever")), undefined);
+});
+
+test("sums up an exit code only from what pi reported itself", () => {
+	assert.equal(summarize("bash", {}, result("Command exited with code 2"), true), "exit 2");
+	assert.equal(summarize("bash", {}, result("ok"), false), "exit 0");
+	assert.equal(summarize("bash", {}, result("child exited with code 1"), false), "exit 0");
+	assert.equal(summarize("bash", {}, result("child exited with code 1\n\nCommand exited with code 2"), true), "exit 2");
+	assert.equal(summarize("bash", {}, result("Command aborted"), true), undefined);
+	assert.equal(summarize("bash", {}, result("Command timed out after 5 seconds"), true), undefined);
+});
+
+test("keeps no count for a failed call, whose text is the error", () => {
+	assert.equal(summarize("read", {}, result("File not found"), true), undefined);
+	assert.equal(summarize("grep", {}, result("ripgrep exited with code 2"), true), undefined);
+	assert.equal(summarize("find", {}, result("fd failed"), true), undefined);
 });
 
 test("sums up an edit as lines added and removed", () => {
 	const args = { path: "a.ts", edits: [{ oldText: "a\nb", newText: "a\nb\nc" }] };
 	assert.equal(summarize("edit", args, result("ok")), "+3 −2");
-	assert.equal(summarize("write", { path: "a.ts", content: "a\nb" }, result("ok")), "2 lines");
+	assert.equal(summarize("write", { path: "a.ts", content: "a\nb" }, result("ok")), "+2");
+});
+
+test("treats an argument of the wrong type as absent", () => {
+	assert.equal(summarize("edit", { edits: {} }, result("ok")), "+0 −0");
+	assert.equal(summarize("edit", { edits: [{ oldText: 5, newText: null }] }, result("ok")), "+0 −0");
+	assert.equal(summarize("edit", { edits: "nope" }, result("ok")), "+0 −0");
+	assert.equal(summarize("write", { content: 123 }, result("ok")), "+0");
 });
 
 test("draws the collapsed row as one line", () => {
@@ -98,6 +180,7 @@ test("truncates the row to the width with an ellipsis", () => {
 	assert.equal(formatLine(parts, plain, 80), "✓ read  src/a.ts");
 	assert.equal(formatLine(parts, plain, 12), "✓ read  src…");
 	assert.equal(formatLine(parts, plain, 1), "…");
+	assert.equal(formatLine(parts, plain, 0), "");
 });
 
 test("caps the error output at three lines", () => {
@@ -105,6 +188,7 @@ test("caps the error output at three lines", () => {
 	assert.deepEqual(errorLines(result("a")), ["a"]);
 	assert.deepEqual(errorLines(result("")), []);
 	assert.deepEqual(errorLines(undefined), []);
+	assert.deepEqual(errorLines(result("\u001b[1ma\u001b[0m\nline\r")), ["a", "line"]);
 });
 
 test("collapsed rows draw one line and never more", () => {
@@ -143,7 +227,7 @@ test("collapsed errors keep the line and three lines of output", () => {
 		context({ args: { command: "make" }, isPartial: false, isError: true, durationMs: 5 }),
 	);
 	assert.deepEqual(failed.render(80), [
-		" ✗ bash  make · exit 0 · 5ms",
+		" ✗ bash  make · 5ms",
 		" one",
 		" two",
 		" three",
@@ -177,11 +261,124 @@ test("expanded rows fall back to plain text when nothing renders the slot", () =
 	assert.equal(lines[0], " mcp__srv__do");
 	assert.ok(lines.join("\n").includes('"query": "q"'));
 
-	const shown = renderers.renderResult(
+	const fallback = renderers.renderResult(
 		result("first\nsecond"),
 		{ expanded: true, isPartial: false },
 		plain,
 		context({ expanded: true }),
 	);
-	assert.deepEqual(shown.render(80), [" first", " second"]);
+	assert.deepEqual(fallback.render(80), [" first", " second"]);
+});
+
+test("expanding hands the next renderer its own component, never this row's", () => {
+	const seen = [];
+	const inner = {
+		renderShell: "self",
+		renderCall: (_args, _theme, ctx) => {
+			seen.push(ctx.lastComponent);
+			return component("inner call");
+		},
+		renderResult: (_result, _options, _theme, ctx) => {
+			seen.push(ctx.lastComponent);
+			return component("inner result");
+		},
+	};
+	const renderers = compactRenderers("read", inner);
+
+	// pi hands back what this row drew last as `lastComponent` on the next frame.
+	const collapsedCall = renderers.renderCall({ path: "a.ts" }, plain, context({ isPartial: false }));
+	const collapsedResult = renderers.renderResult(
+		result("x"),
+		{ expanded: false, isPartial: false },
+		plain,
+		context({ isPartial: false }),
+	);
+	const expandedCall = renderers.renderCall(
+		{ path: "a.ts" },
+		plain,
+		context({ expanded: true, isPartial: false, lastComponent: collapsedCall }),
+	);
+	const expandedResult = renderers.renderResult(
+		result("x"),
+		{ expanded: true, isPartial: false },
+		plain,
+		context({ expanded: true, isPartial: false, lastComponent: collapsedResult }),
+	);
+
+	assert.deepEqual(collapsedCall.render(80), []);
+	assert.deepEqual(expandedCall.render(80), ["inner call"]);
+	assert.deepEqual(expandedResult.render(80), ["inner result"]);
+	assert.deepEqual(seen, [undefined, undefined]);
+});
+
+test("an expanded row hands the tool its own renderers back", { skip }, () => {
+	const renderers = createAllToolRenderers();
+	const calls = [
+		["bash", { command: "echo hello" }, "hello"],
+		["read", { path: "a.txt" }, "file body"],
+		["edit", { path: "a.txt", edits: [{ oldText: "a", newText: "b" }] }, "ok"],
+	];
+	for (const [tool, args, text] of calls) {
+		const next = renderers[tool];
+		const row = toolRow(tool, args, compactRenderers(tool, next));
+		row.updateResult(settled(text), false);
+		row.render(80);
+		row.handleMouse({ type: "click", button: "left", x: 2, y: 1, width: 80, height: 1 });
+		const expanded = drawnLines(row);
+
+		const reference = toolRow(tool, args, { ...next, renderShell: "self" });
+		reference.updateResult(settled(text), false);
+		reference.setExpanded(true);
+
+		assert.deepEqual(expanded, drawnLines(reference), `${tool} expands into its own rendering`);
+		assert.ok(expanded.length > 2, `${tool} really expanded`);
+	}
+});
+
+test("a failed command reports only the exit code pi appended", { skip }, () => {
+	const line = (text, isError) => {
+		const row = toolRow("bash", { command: "make" }, compactRenderers("bash", undefined));
+		row.updateResult(settled(text, isError), false);
+		return drawnLines(row)[1];
+	};
+	assert.equal(line("Command aborted", true).includes("exit"), false);
+	assert.equal(line("Command timed out after 5 seconds", true).includes("exit"), false);
+	assert.ok(line("child exited with code 1", false).includes("· exit 0 ·"));
+	assert.ok(line("child exited with code 1\n\nCommand exited with code 2", true).includes("· exit 2 ·"));
+});
+
+test("a search that found nothing counts zero matches", { skip }, () => {
+	const row = toolRow("find", { pattern: "*.zzz" }, compactRenderers("find", undefined));
+	row.updateResult(settled("No files found matching pattern"), false);
+	assert.ok(drawnLines(row)[1].includes("· 0 matches ·"));
+});
+
+test("arguments of the wrong type still draw one compact line", { skip }, () => {
+	const calls = [
+		["edit", { path: "a.ts", edits: {} }],
+		["edit", { path: "a.ts", edits: [{ oldText: 5, newText: null }] }],
+		["write", { path: "a.ts", content: 123 }],
+	];
+	for (const [tool, args] of calls) {
+		const row = toolRow(tool, args, compactRenderers(tool, undefined));
+		row.updateResult(settled("l1\nl2\nl3\nl4\nl5"), false);
+		const lines = drawnLines(row);
+		assert.equal(lines.length, 2, `${tool} stays blank plus one line`);
+		assert.equal(lines[0], "");
+		assert.ok(lines[1].includes(` ${tool}`));
+	}
+});
+
+test("escape sequences and carriage returns never reach a row", { skip }, () => {
+	const colored = toolRow("bash", { command: "test" }, compactRenderers("bash", undefined));
+	colored.updateResult(settled("1234567890\u001b[38;2;255;0;0mRED\u001b[0m", true), false);
+	const error = colored.render(15)[2];
+	assert.equal(error.includes("\u001b[38;2;255"), false, "no fragment of the source sequence is drawn");
+	assert.equal(stripTerminalSequences(error).trimEnd(), " 1234567890RED");
+
+	const cr = toolRow("bash", { command: "hello\rworld" }, compactRenderers("bash", undefined));
+	cr.updateResult(settled("ok"), false);
+	const line = cr.render(80)[1];
+	assert.equal(line.includes("\r"), false, "no carriage return is drawn");
+	assert.ok(stripTerminalSequences(line).trimEnd().includes("hello world"));
 });
