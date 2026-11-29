@@ -330,7 +330,7 @@ function rowParts(
 			: { color: "success" as const, text: "✓" };
 	const parts: Part[] = [mark, { color: "toolTitle", text: ` ${toolName}`, bold: true }];
 	const key = keyArg(toolName, ctx.args, { cwd: ctx.cwd });
-	if (key) parts.push({ color: "toolOutput", text: `  ${key}` });
+	if (key) parts.push({ color: "dim", text: `  ${key}` });
 	const summary = summarize(toolName, ctx.args, result, ctx.isError);
 	if (summary) parts.push({ color: "dim", text: ` · ${summary}` });
 	if (ctx.durationMs !== undefined) parts.push({ color: "dim", text: ` · ${formatDuration(ctx.durationMs)}` });
