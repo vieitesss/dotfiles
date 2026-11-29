@@ -505,6 +505,84 @@ test("paints the collapsed row and its error lines the full width", { skip }, ()
 	assert.ok(stripTerminalSequences(failed.render(12)[0]).includes("…"), "and shows it was clipped");
 });
 
+/** Where `text` sits in `line` between the two escapes `open` and `close`. */
+function between(line, open, close) {
+	const start = line.indexOf(open);
+	const end = line.indexOf(close, start + open.length);
+	assert.ok(start >= 0 && end > start, `the line carries ${JSON.stringify(open)} … ${JSON.stringify(close)}`);
+	return { before: line.slice(0, start), inside: line.slice(start + open.length, end), after: line.slice(end + close.length) };
+}
+
+test("bolds the tool name and nothing else", { skip }, () => {
+	const boldOpen = "\u001b[1m";
+	const boldClose = "\u001b[22m";
+	const themePath = (name) =>
+		join(pi, "pi-coding-agent", "dist", "modes", "interactive", "theme", name);
+	const themes = [
+		["dark", themeFor("dark")],
+		["light", themeFor("light")],
+		["256color", loadThemeFromPath(themePath("dark.json"), "256color")],
+	];
+
+	for (const [name, themed] of themes) {
+		const args = { path: "src/a.ts" };
+		const renderers = compactRenderers("read", undefined);
+		const row = renderers.renderResult(
+			result("l1\nl2\nl3"),
+			{ expanded: false, isPartial: false },
+			themed,
+			context({ args, isPartial: false, durationMs: 12 }),
+		);
+		const line = row.render(40)[0];
+
+		// The whole row still reads as one line of text: bold adds no glyph.
+		assert.equal(
+			stripTerminalSequences(line).trim(),
+			"✓ read  src/a.ts · 3 lines · 12ms",
+			`${name} keeps the row's text`,
+		);
+		// Only the tool name sits between the bold escapes.
+		const bold = between(line, boldOpen, boldClose);
+		assert.equal(stripTerminalSequences(bold.inside).trim(), "read", `${name} bolds the tool name alone`);
+		assert.ok(!stripTerminalSequences(bold.before).includes("read"), `${name} leaves the mark unbolded`);
+		for (const rest of ["src/a.ts", "· 3 lines", "· 12ms"]) {
+			assert.ok(stripTerminalSequences(bold.after).includes(rest), `${name} leaves ${rest} unbolded`);
+		}
+		assert.equal(line.split(boldOpen).length - 1, 1, `${name} opens bold once`);
+
+		// The bold reset closes bold alone, so the band still reaches the last column.
+		const paint = backgroundAnsi(toolBackground("read", themed), themed.getColorMode());
+		assert.ok(line.startsWith(paint), `${name} paints the row from its first column`);
+		assert.ok(line.endsWith("\u001b[49m"), `${name} closes the background only at the row's end`);
+		for (const width of [40, 20, 5, 1]) {
+			for (const painted of row.render(width)) {
+				assert.equal(visibleWidth(painted), width, `${name} fills ${width} columns`);
+			}
+		}
+	}
+});
+
+test("keeps a clipped tool name bold", { skip }, () => {
+	const boldOpen = "\u001b[1m";
+	const boldClose = "\u001b[22m";
+	const renderers = compactRenderers("bash_longish_name", undefined);
+	const row = renderers.renderResult(
+		result("ok"),
+		{ expanded: false, isPartial: false },
+		themeFor("dark"),
+		context({ args: {}, isPartial: false, durationMs: 5 }),
+	);
+	const line = row.render(12)[0];
+	const plain = stripTerminalSequences(line);
+
+	assert.ok(plain.includes("…"), "the name is clipped");
+	const bold = between(line, boldOpen, boldClose);
+	const clipped = stripTerminalSequences(bold.inside).trim();
+	assert.ok(clipped.length > 0, "the clipped name keeps a bold run");
+	assert.ok("bash_longish_name".startsWith(clipped), `what bold holds (${clipped}) is the name's prefix`);
+	assert.ok(!plain.includes("bash_longish_name"), "and the name is cut short");
+});
+
 test("leaves an expanded row unpainted", { skip }, () => {
 	const renderers = compactRenderers("read", {
 		renderShell: "self",
