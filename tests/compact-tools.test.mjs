@@ -404,7 +404,7 @@ function between(line, open, close) {
 	return { before: line.slice(0, start), inside: line.slice(start + open.length, end), after: line.slice(end + close.length) };
 }
 
-test("dims everything after the tool name", { skip }, () => {
+test("draws everything after the tool name in the border-muted color", { skip }, () => {
 	const themePath = (name) =>
 		join(pi, "pi-coding-agent", "dist", "modes", "interactive", "theme", name);
 	const themes = [
@@ -424,7 +424,14 @@ test("dims everything after the tool name", { skip }, () => {
 		const line = row.render(80)[0];
 
 		for (const text of ["  src/a.ts", " · 3 lines", " · 12ms"]) {
-			assert.ok(line.includes(themed.fg("dim", text)), `${name} dims ${JSON.stringify(text)}`);
+			assert.ok(
+				line.includes(themed.fg("borderMuted", text)),
+				`${name} draws ${JSON.stringify(text)} in the border-muted color`,
+			);
+			assert.ok(
+				!line.includes(themed.fg("dim", text)),
+				`${name} takes ${JSON.stringify(text)} off the dim color`,
+			);
 		}
 		assert.ok(
 			!line.includes(themed.fg("toolOutput", "  src/a.ts")),
