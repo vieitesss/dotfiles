@@ -8,11 +8,17 @@
 
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { registerHooks } from "node:module";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { pathToFileURL } from "node:url";
+
+import {
+	compactRenderers,
+	errorLines,
+	formatLine,
+	keyArg,
+	summarize,
+} from "../pi/agent/extensions/compact-tools.ts";
 
 /**
  * The `@earendil-works` package directory of the pi release on this machine: the
@@ -36,34 +42,13 @@ function piPackages() {
 }
 
 const pi = piPackages();
-
-/**
- * The extension imports `visibleWidth` from pi-tui by name, the way pi hands it to
- * every extension. Outside pi, node needs the same alias; with no pi install there
- * is nothing to point it at, and since the painting tests skip, a stub that counts
- * code points keeps the pure tests loadable.
- */
-registerHooks({
-	resolve(specifier, context, next) {
-		if (specifier !== "@earendil-works/pi-tui") return next(specifier, context);
-		const installed = join(pi ?? "", "pi-tui", "dist", "index.js");
-		const url = pi
-			? pathToFileURL(installed).href
-			: "data:text/javascript,export const visibleWidth=(text)=>[...text].length;";
-		return { url, shortCircuit: true };
-	},
-});
-
-const { compactRenderers, errorLines, formatLine, keyArg, summarize, toolBackground } = await import(
-	"../pi/agent/extensions/compact-tools.ts"
-);
-
 const skip = pi
 	? false
 	: "no pi install found under ~/.pi/agent/install; skipping the tests that drive pi's ToolExecutionComponent";
 // `theme.bold` is chalk, which reads the terminal once, when pi's theme module
 // loads: piped into `node --test` it would report no color and drop every bold
-// escape. Ask for the escapes a terminal gets, so the bold tests can read them.
+// escape. Ask for the escapes a terminal gets, so the bold tests can read them,
+// and ask before anything else pulls chalk in.
 process.env.FORCE_COLOR = "3";
 const { ToolExecutionComponent } = pi
 	? await import(`${pi}/pi-coding-agent/dist/modes/interactive/components/tool-execution.js`)
@@ -74,9 +59,7 @@ const { createAllToolRenderers } = pi
 const { initTheme, loadThemeFromPath, theme } = pi
 	? await import(`${pi}/pi-coding-agent/dist/modes/interactive/theme/theme.js`)
 	: {};
-const { backgroundAnsi, stripTerminalSequences, visibleWidth } = pi
-	? await import(`${pi}/pi-tui/dist/index.js`)
-	: {};
+const { stripTerminalSequences, visibleWidth } = pi ? await import(`${pi}/pi-tui/dist/index.js`) : {};
 if (pi) initTheme("dark", false);
 
 /** The theme pi hands a renderer after `initTheme` picked `name`. */
@@ -85,20 +68,8 @@ function themeFor(name) {
 	return theme;
 }
 
-/**
- * A theme that keeps the text and drops the color. It resolves the row color the
- * renderers ask for, so a row is still padded to the width, and it paints nothing,
- * so the line reads as plain text.
- */
-const plain = {
-	fg: (_color, text) => text,
-	bold: (text) => text,
-	style: (text) => text,
-	colors: { toolPendingBg: { kind: "rgb", r: 48, g: 48, b: 56 } },
-};
-
-/** The lines a row draws, with the padding after its text removed. */
-const unpadded = (lines) => lines.map((line) => line.replace(/ +$/, ""));
+/** A theme that keeps the text and drops the color. */
+const plain = { fg: (_color, text) => text, bold: (text) => text };
 
 /** A tool result whose text blocks hold `text`. */
 const result = (text) => ({ content: [{ type: "text", text }] });
@@ -114,21 +85,6 @@ function toolRow(tool, args, renderers) {
 /** A settled result whose text block holds `text`. */
 function settled(text, isError = false) {
 	return { content: [{ type: "text", text }], isError, durationMs: 12 };
-}
-
-/**
- * The distance between two row backgrounds in OKLab, the space their tints live in:
- * lightness first, then chroma and hue as a pair in the a/b plane.
- */
-function deltaE(first, second) {
-	const axes = (color) => {
-		const radians = ((color.h ?? 0) * Math.PI) / 180;
-		const chroma = color.c ?? 0;
-		return [color.l ?? 0, chroma * Math.cos(radians), chroma * Math.sin(radians)];
-	};
-	const [l1, a1, b1] = axes(first);
-	const [l2, a2, b2] = axes(second);
-	return Math.hypot(l1 - l2, a1 - a2, b1 - b2);
 }
 
 /** The lines a row draws, with color removed. */
@@ -253,7 +209,7 @@ test("collapsed rows draw one line and never more", () => {
 	assert.equal(renderers.renderShell, "self");
 
 	const running = renderers.renderCall({ path: "a.ts" }, plain, context({}));
-	assert.deepEqual(unpadded(running.render(80)), [" … read  a.ts"]);
+	assert.deepEqual(running.render(80), [" … read  a.ts"]);
 
 	const settled = renderers.renderCall({ path: "a.ts" }, plain, context({ isPartial: false }));
 	assert.deepEqual(settled.render(80), []);
@@ -264,7 +220,7 @@ test("collapsed rows draw one line and never more", () => {
 		plain,
 		context({ isPartial: false, durationMs: 12 }),
 	);
-	assert.deepEqual(unpadded(done.render(80)), [" ✓ read  a.ts · 3 lines · 12ms"]);
+	assert.deepEqual(done.render(80), [" ✓ read  a.ts · 3 lines · 12ms"]);
 
 	const streaming = renderers.renderResult(
 		result("l1"),
@@ -283,7 +239,7 @@ test("collapsed errors keep the line and three lines of output", () => {
 		plain,
 		context({ args: { command: "make" }, isPartial: false, isError: true, durationMs: 5 }),
 	);
-	assert.deepEqual(unpadded(failed.render(80)), [
+	assert.deepEqual(failed.render(80), [
 		" ✗ bash  make · 5ms",
 		" one",
 		" two",
@@ -440,119 +396,6 @@ test("escape sequences and carriage returns never reach a row", { skip }, () => 
 	assert.ok(stripTerminalSequences(line).trimEnd().includes("hello world"));
 });
 
-test("tints every row of one tool with the same background", { skip }, () => {
-	const dark = themeFor("dark");
-	assert.deepEqual(toolBackground("bash", dark), toolBackground("bash", dark));
-	assert.notDeepEqual(toolBackground("bash", dark), toolBackground("read", dark));
-});
-
-test("tints a tool and its aliases with one hue", { skip }, () => {
-	const dark = themeFor("dark");
-	assert.deepEqual(toolBackground("grep", dark), toolBackground("ffgrep", dark));
-	assert.deepEqual(toolBackground("find", dark), toolBackground("fffind", dark));
-	assert.deepEqual(toolBackground("ls", dark), toolBackground("fffind", dark));
-	assert.deepEqual(toolBackground("subagent", dark), toolBackground("bg_run", dark));
-	assert.notDeepEqual(toolBackground("grep", dark), toolBackground("find", dark));
-});
-
-test("keeps a tool's hue and takes its lightness from the theme", { skip }, () => {
-	const darkBg = toolBackground("bash", themeFor("dark"));
-	const lightBg = toolBackground("bash", themeFor("light"));
-	themeFor("dark");
-	assert.equal(darkBg.h, lightBg.h, "the tool's hue does not change with the theme");
-	assert.notEqual(darkBg.l, lightBg.l, "the theme's lightness does");
-	assert.notDeepEqual(darkBg, lightBg);
-});
-
-test("gives a tool nobody listed a stable background of its own", { skip }, () => {
-	const dark = themeFor("dark");
-	assert.deepEqual(toolBackground("mcp__srv__do", dark), toolBackground("mcp__srv__do", dark));
-	assert.notDeepEqual(toolBackground("mcp__srv__do", dark), toolBackground("mcp__srv__other", dark));
-	assert.notDeepEqual(toolBackground("mcp__srv__do", dark), toolBackground("bash", dark));
-});
-
-test("paints the collapsed row and its error lines the full width", { skip }, () => {
-	const width = 60;
-	const paint = (name) => backgroundAnsi(toolBackground(name, theme), theme.getColorMode());
-	const renderers = compactRenderers("bash", undefined);
-	const args = { command: "make" };
-
-	const running = renderers.renderCall(args, theme, context({ args }));
-	assert.equal(running.render(width).length, 1);
-	assert.ok(running.render(width)[0].startsWith(paint("bash")));
-	assert.equal(visibleWidth(running.render(width)[0]), width);
-
-	const read = compactRenderers("read", undefined);
-	const readLine = read
-		.renderResult(result("l1"), { expanded: false, isPartial: false }, theme, context({ isPartial: false }))
-		.render(width)[0];
-	assert.ok(readLine.startsWith(paint("read")), "the row carries its own tool's background");
-
-	const failed = renderers.renderResult(
-		result("one\ntwo\nthree\nfour"),
-		{ expanded: false, isPartial: false },
-		theme,
-		context({ args, isPartial: false, isError: true, durationMs: 5 }),
-	);
-	assert.equal(failed.render(width).length, 4);
-	for (const line of failed.render(width)) {
-		assert.ok(line.startsWith(paint("bash")), "every line of the row is painted");
-		assert.equal(visibleWidth(line), width, "and fills the width, padding included");
-	}
-
-	// A row too long for the width is clipped, and still fills it exactly.
-	for (const narrow of [41, 12]) {
-		for (const line of failed.render(narrow)) {
-			assert.equal(visibleWidth(line), narrow, `a clipped row stops at ${narrow} columns`);
-		}
-	}
-	assert.ok(stripTerminalSequences(failed.render(12)[0]).includes("…"), "and shows it was clipped");
-});
-
-test("leaves every collapsed line free of a background", { skip }, () => {
-	const painted = /\u001b\[(?:48;|49m)/;
-	const width = 40;
-	const themes = [
-		themeFor("dark"),
-		themeFor("light"),
-		loadThemeFromPath(
-			join(pi, "pi-coding-agent", "dist", "modes", "interactive", "theme", "dark.json"),
-			"256color",
-		),
-	];
-	const args = { command: "make" };
-
-	for (const themed of themes) {
-		const renderers = compactRenderers("bash", undefined);
-		const lines = [
-			...renderers.renderCall(args, themed, context({ args })).render(width),
-			...renderers
-				.renderResult(
-					result("ok"),
-					{ expanded: false, isPartial: false },
-					themed,
-					context({ args, isPartial: false, durationMs: 5 }),
-				)
-				.render(width),
-			...renderers
-				.renderResult(
-					result("one\ntwo"),
-					{ expanded: false, isPartial: false },
-					themed,
-					context({ args, isPartial: false, isError: true }),
-				)
-				.render(width),
-		];
-
-		assert.ok(lines.length >= 4, "the rows above are all drawn");
-		for (const line of lines) {
-			const text = stripTerminalSequences(line);
-			assert.equal(painted.test(line), false, `no background is painted on ${JSON.stringify(text)}`);
-			assert.ok(visibleWidth(line) <= width, `${JSON.stringify(text)} stays within ${width} columns`);
-		}
-	}
-});
-
 /** Where `text` sits in `line` between the two escapes `open` and `close`. */
 function between(line, open, close) {
 	const start = line.indexOf(open);
@@ -598,13 +441,10 @@ test("bolds the tool name and nothing else", { skip }, () => {
 		}
 		assert.equal(line.split(boldOpen).length - 1, 1, `${name} opens bold once`);
 
-		// The bold reset closes bold alone, so the band still reaches the last column.
-		const paint = backgroundAnsi(toolBackground("read", themed), themed.getColorMode());
-		assert.ok(line.startsWith(paint), `${name} paints the row from its first column`);
-		assert.ok(line.endsWith("\u001b[49m"), `${name} closes the background only at the row's end`);
+		// Bold adds no column: the row still stops inside the width.
 		for (const width of [40, 20, 5, 1]) {
-			for (const painted of row.render(width)) {
-				assert.equal(visibleWidth(painted), width, `${name} fills ${width} columns`);
+			for (const drawn of row.render(width)) {
+				assert.ok(visibleWidth(drawn) <= width, `${name} draws no wider than ${width} columns`);
 			}
 		}
 
@@ -620,8 +460,8 @@ test("bolds the tool name and nothing else", { skip }, () => {
 			)
 			.render(40);
 		assert.ok(failed.length > 1, `${name} shows the error lines under the row`);
-		for (const painted of failed.slice(1)) {
-			assert.equal(painted.split(boldOpen).length - 1, 0, `${name} leaves error lines unbolded`);
+		for (const drawn of failed.slice(1)) {
+			assert.equal(drawn.split(boldOpen).length - 1, 0, `${name} leaves error lines unbolded`);
 		}
 	}
 });
@@ -647,120 +487,46 @@ test("keeps a clipped tool name bold", { skip }, () => {
 	assert.ok(!plain.includes("bash_longish_name"), "and the name is cut short");
 });
 
-test("leaves an expanded row unpainted", { skip }, () => {
-	const renderers = compactRenderers("read", {
-		renderShell: "self",
-		renderCall: () => component("inner call"),
-		renderResult: () => component("inner result"),
-	});
-	const call = renderers.renderCall({ path: "a.ts" }, theme, context({ expanded: true }));
-	const settledRow = renderers.renderResult(
-		result("x"),
-		{ expanded: true, isPartial: false },
-		theme,
-		context({ expanded: true }),
-	);
-	assert.deepEqual(call.render(60), ["inner call"]);
-	assert.deepEqual(settledRow.render(60), ["inner result"]);
-});
+test("leaves every collapsed line free of a background", { skip }, () => {
+	const painted = /\u001b\[(?:48;|49m)/;
+	const width = 40;
+	const themes = [
+		themeFor("dark"),
+		themeFor("light"),
+		loadThemeFromPath(
+			join(pi, "pi-coding-agent", "dist", "modes", "interactive", "theme", "dark.json"),
+			"256color",
+		),
+	];
+	const args = { command: "make" };
 
-test("paints without throwing in a 256color theme", { skip }, () => {
-	const path = join(pi, "pi-coding-agent", "dist", "modes", "interactive", "theme", "dark.json");
-	const indexed = loadThemeFromPath(path, "256color");
-	assert.equal(indexed.getColorMode(), "256color");
-	assert.notDeepEqual(toolBackground("bash", indexed), toolBackground("read", indexed));
+	for (const themed of themes) {
+		const renderers = compactRenderers("bash", undefined);
+		const lines = [
+			...renderers.renderCall(args, themed, context({ args })).render(width),
+			...renderers
+				.renderResult(
+					result("ok"),
+					{ expanded: false, isPartial: false },
+					themed,
+					context({ args, isPartial: false, durationMs: 5 }),
+				)
+				.render(width),
+			...renderers
+				.renderResult(
+					result("one\ntwo"),
+					{ expanded: false, isPartial: false },
+					themed,
+					context({ args, isPartial: false, isError: true }),
+				)
+				.render(width),
+		];
 
-	const line = formatLine([{ color: "toolTitle", text: "bash" }], indexed, 20, toolBackground("bash", indexed));
-	assert.ok(line.startsWith("\u001b[48;5;"));
-	assert.equal(visibleWidth(line), 20);
-});
-
-test("paints a row to the width whatever glyphs it holds", { skip }, () => {
-	const glyphs = {
-		minus: "−",
-		quote: "’",
-		arrow: " → ",
-		box: "──",
-		combining: "e\u0301",
-		variationSelector: "❤️",
-		zwj: "👨‍👩‍👧",
-		zeroWidthSpace: "a\u200bb",
-		softHyphen: "a\u00adb",
-		flag: "🇪🇸",
-	};
-	const shown = (tool, args, text, isError = false) => {
-		const row = toolRow(tool, args, compactRenderers(tool, undefined));
-		row.updateResult(settled(text, isError), false);
-		return row;
-	};
-
-	for (const width of [40, 20, 5]) {
-		for (const [name, glyph] of Object.entries(glyphs)) {
-			// A failed call paints its row and its error lines, both carrying the glyph.
-			const row = shown("bash", { command: `echo ${glyph}` }, `echo ${glyph}\n${glyph} again\n${glyph} last`, true);
-			const lines = row.render(width).slice(1);
-			assert.equal(lines.length, 4, `${name} keeps its row and three error lines`);
-			for (const line of lines) {
-				assert.equal(visibleWidth(line), width, `${name} fills its row at ${width} columns`);
-			}
-		}
-		// Every edit row counts with U+2212, the one glyph a summary always holds.
-		for (const line of shown("edit", { path: "a.ts" }, "ok").render(width).slice(1)) {
-			assert.equal(visibleWidth(line), width, `an edit row fills its row at ${width} columns`);
+		assert.ok(lines.length >= 4, "the rows above are all drawn");
+		for (const line of lines) {
+			const text = stripTerminalSequences(line);
+			assert.equal(painted.test(line), false, `no background is painted on ${JSON.stringify(text)}`);
+			assert.ok(visibleWidth(line) <= width, `${JSON.stringify(text)} stays within ${width} columns`);
 		}
 	}
-});
-
-test("gives every hand-picked tool a hue of its own", { skip }, () => {
-	const dark = themeFor("dark");
-	const picked = ["bash", "powershell", "codemode", "grep", "read", "find", "edit", "write", "subagent"];
-	const close = [];
-	for (let first = 0; first < picked.length; first++) {
-		for (let second = first + 1; second < picked.length; second++) {
-			const gap = deltaE(toolBackground(picked[first], dark), toolBackground(picked[second], dark));
-			if (gap < 0.02) close.push(`${picked[first]}~${picked[second]} ${gap.toFixed(4)}`);
-		}
-	}
-	assert.deepEqual(close, [], "every hand-picked pair is a just-noticeable step apart");
-});
-
-test("keeps a hashed hue clear of the hand-picked ones", { skip }, () => {
-	const dark = themeFor("dark");
-	const picked = ["bash", "powershell", "codemode", "grep", "read", "find", "edit", "write", "subagent"];
-	const named = ["fusion_reason", "todo", "question", "mcp__sh__search", "mcp__srv__do"];
-
-	for (const tool of named) {
-		for (const known of picked) {
-			const gap = deltaE(toolBackground(tool, dark), toolBackground(known, dark));
-			assert.ok(gap >= 0.02, `${tool} stays a step away from ${known} (${gap.toFixed(4)})`);
-		}
-	}
-	// The tools the review found sitting on each other's hue now read apart.
-	const hues = new Set(named.map((tool) => toolBackground(tool, dark).h));
-	assert.equal(new Set(["fusion_reason", "todo", "question"].map((tool) => toolBackground(tool, dark).h)).size, 3);
-	assert.ok(hues.size >= 3, `hashed tools spread over ${hues.size} of the slots the grid allows`);
-});
-
-test("separates the hand-picked tools as far as a 256color palette can", { skip }, () => {
-	const picked = ["bash", "powershell", "codemode", "grep", "read", "find", "edit", "write", "subagent"];
-	const themed = (name) => loadThemeFromPath(join(pi, "pi-coding-agent", "dist", "modes", "interactive", "theme", name), "256color");
-	// The emitted index is what the terminal paints, so it is the index that counts.
-	const indexes = (name) => {
-		const loaded = themed(name);
-		return new Set(
-			picked.map((tool) => {
-				const line = formatLine([{ color: "toolTitle", text: tool }], loaded, 20, toolBackground(tool, loaded));
-				assert.ok(line.startsWith("\u001b[48;5;"), `${name} paints ${tool} from the palette`);
-				return line.match(/\u001b\[48;5;(\d+)/)[1];
-			}),
-		);
-	};
-
-	// A 6x6x6 cube cannot resolve every subtle tint of a dark base: five of the nine
-	// keep a band of their own in light, four in dark, where every one of them but
-	// write/codemode/bashes shared a single index before the hues were spread apart.
-	const dark = [...indexes("dark.json")];
-	const light = [...indexes("light.json")];
-	assert.ok(dark.length >= 4, `dark keeps ${dark.length} bands (${dark.join(",")})`);
-	assert.ok(light.length >= 5, `light keeps ${light.length} bands (${light.join(",")})`);
 });
