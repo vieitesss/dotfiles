@@ -8,18 +8,11 @@
 
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { registerHooks } from "node:module";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-
-import {
-	compactRenderers,
-	errorLines,
-	formatLine,
-	keyArg,
-	summarize,
-	toolBackground,
-} from "../pi/agent/extensions/compact-tools.ts";
+import { pathToFileURL } from "node:url";
 
 /**
  * The `@earendil-works` package directory of the pi release on this machine: the
@@ -43,6 +36,28 @@ function piPackages() {
 }
 
 const pi = piPackages();
+
+/**
+ * The extension imports `visibleWidth` from pi-tui by name, the way pi hands it to
+ * every extension. Outside pi, node needs the same alias; with no pi install there
+ * is nothing to point it at, and since the painting tests skip, a stub that counts
+ * code points keeps the pure tests loadable.
+ */
+registerHooks({
+	resolve(specifier, context, next) {
+		if (specifier !== "@earendil-works/pi-tui") return next(specifier, context);
+		const installed = join(pi ?? "", "pi-tui", "dist", "index.js");
+		const url = pi
+			? pathToFileURL(installed).href
+			: "data:text/javascript,export const visibleWidth=(text)=>[...text].length;";
+		return { url, shortCircuit: true };
+	},
+});
+
+const { compactRenderers, errorLines, formatLine, keyArg, summarize, toolBackground } = await import(
+	"../pi/agent/extensions/compact-tools.ts"
+);
+
 const skip = pi
 	? false
 	: "no pi install found under ~/.pi/agent/install; skipping the tests that drive pi's ToolExecutionComponent";
@@ -95,6 +110,21 @@ function toolRow(tool, args, renderers) {
 /** A settled result whose text block holds `text`. */
 function settled(text, isError = false) {
 	return { content: [{ type: "text", text }], isError, durationMs: 12 };
+}
+
+/**
+ * The distance between two row backgrounds in OKLab, the space their tints live in:
+ * lightness first, then chroma and hue as a pair in the a/b plane.
+ */
+function deltaE(first, second) {
+	const axes = (color) => {
+		const radians = ((color.h ?? 0) * Math.PI) / 180;
+		const chroma = color.c ?? 0;
+		return [color.l ?? 0, chroma * Math.cos(radians), chroma * Math.sin(radians)];
+	};
+	const [l1, a1, b1] = axes(first);
+	const [l2, a2, b2] = axes(second);
+	return Math.hypot(l1 - l2, a1 - a2, b1 - b2);
 }
 
 /** The lines a row draws, with color removed. */
@@ -501,4 +531,94 @@ test("paints without throwing in a 256color theme", { skip }, () => {
 	const line = formatLine([{ color: "toolTitle", text: "bash" }], indexed, 20, toolBackground("bash", indexed));
 	assert.ok(line.startsWith("\u001b[48;5;"));
 	assert.equal(visibleWidth(line), 20);
+});
+
+test("paints a row to the width whatever glyphs it holds", { skip }, () => {
+	const glyphs = {
+		minus: "−",
+		quote: "’",
+		arrow: " → ",
+		box: "──",
+		combining: "e\u0301",
+		variationSelector: "❤️",
+		zwj: "👨‍👩‍👧",
+		zeroWidthSpace: "a\u200bb",
+		softHyphen: "a\u00adb",
+		flag: "🇪🇸",
+	};
+	const shown = (tool, args, text, isError = false) => {
+		const row = toolRow(tool, args, compactRenderers(tool, undefined));
+		row.updateResult(settled(text, isError), false);
+		return row;
+	};
+
+	for (const width of [40, 20, 5]) {
+		for (const [name, glyph] of Object.entries(glyphs)) {
+			// A failed call paints its row and its error lines, both carrying the glyph.
+			const row = shown("bash", { command: `echo ${glyph}` }, `echo ${glyph}\n${glyph} again\n${glyph} last`, true);
+			const lines = row.render(width).slice(1);
+			assert.equal(lines.length, 4, `${name} keeps its row and three error lines`);
+			for (const line of lines) {
+				assert.equal(visibleWidth(line), width, `${name} fills its row at ${width} columns`);
+			}
+		}
+		// Every edit row counts with U+2212, the one glyph a summary always holds.
+		for (const line of shown("edit", { path: "a.ts" }, "ok").render(width).slice(1)) {
+			assert.equal(visibleWidth(line), width, `an edit row fills its row at ${width} columns`);
+		}
+	}
+});
+
+test("gives every hand-picked tool a hue of its own", { skip }, () => {
+	const dark = themeFor("dark");
+	const picked = ["bash", "powershell", "codemode", "grep", "read", "find", "edit", "write", "subagent"];
+	const close = [];
+	for (let first = 0; first < picked.length; first++) {
+		for (let second = first + 1; second < picked.length; second++) {
+			const gap = deltaE(toolBackground(picked[first], dark), toolBackground(picked[second], dark));
+			if (gap < 0.02) close.push(`${picked[first]}~${picked[second]} ${gap.toFixed(4)}`);
+		}
+	}
+	assert.deepEqual(close, [], "every hand-picked pair is a just-noticeable step apart");
+});
+
+test("keeps a hashed hue clear of the hand-picked ones", { skip }, () => {
+	const dark = themeFor("dark");
+	const picked = ["bash", "powershell", "codemode", "grep", "read", "find", "edit", "write", "subagent"];
+	const named = ["fusion_reason", "todo", "question", "mcp__sh__search", "mcp__srv__do"];
+
+	for (const tool of named) {
+		for (const known of picked) {
+			const gap = deltaE(toolBackground(tool, dark), toolBackground(known, dark));
+			assert.ok(gap >= 0.02, `${tool} stays a step away from ${known} (${gap.toFixed(4)})`);
+		}
+	}
+	// The tools the review found sitting on each other's hue now read apart.
+	const hues = new Set(named.map((tool) => toolBackground(tool, dark).h));
+	assert.equal(new Set(["fusion_reason", "todo", "question"].map((tool) => toolBackground(tool, dark).h)).size, 3);
+	assert.ok(hues.size >= 3, `hashed tools spread over ${hues.size} of the slots the grid allows`);
+});
+
+test("separates the hand-picked tools as far as a 256color palette can", { skip }, () => {
+	const picked = ["bash", "powershell", "codemode", "grep", "read", "find", "edit", "write", "subagent"];
+	const themed = (name) => loadThemeFromPath(join(pi, "pi-coding-agent", "dist", "modes", "interactive", "theme", name), "256color");
+	// The emitted index is what the terminal paints, so it is the index that counts.
+	const indexes = (name) => {
+		const loaded = themed(name);
+		return new Set(
+			picked.map((tool) => {
+				const line = formatLine([{ color: "toolTitle", text: tool }], loaded, 20, toolBackground(tool, loaded));
+				assert.ok(line.startsWith("\u001b[48;5;"), `${name} paints ${tool} from the palette`);
+				return line.match(/\u001b\[48;5;(\d+)/)[1];
+			}),
+		);
+	};
+
+	// A 6x6x6 cube cannot resolve every subtle tint of a dark base: five of the nine
+	// keep a band of their own in light, four in dark, where every one of them but
+	// write/codemode/bashes shared a single index before the hues were spread apart.
+	const dark = [...indexes("dark.json")];
+	const light = [...indexes("light.json")];
+	assert.ok(dark.length >= 4, `dark keeps ${dark.length} bands (${dark.join(",")})`);
+	assert.ok(light.length >= 5, `light keeps ${light.length} bands (${light.join(",")})`);
 });
