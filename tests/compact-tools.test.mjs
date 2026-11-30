@@ -114,6 +114,36 @@ function rowLine(row, width = 80) {
 	return drawnLines(row, width).find((line) => line !== "");
 }
 
+/**
+ * How many visible columns of `line` are drawn outside any background. A component
+ * that closes the background early — a nested box ending in `\e[49m`, say — leaves
+ * holes `startsWith` cannot see. Extended colors carry parameters that look like
+ * codes, so a `48;…` sequence is walked past as one.
+ */
+function unpaintedColumns(line) {
+	let outside = 0;
+	let painted = false;
+	const tokens = /\x1b\[([0-9;]*)m|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|([^\x1b])/g;
+	for (let match = tokens.exec(line); match; match = tokens.exec(line)) {
+		if (match[2] !== undefined) {
+			if (!painted) outside += visibleWidth(match[2]);
+			continue;
+		}
+		if (match[1] === undefined) continue;
+		const params = match[1].split(";").map(Number);
+		for (let i = 0; i < params.length; i++) {
+			const param = params[i];
+			if (param === 0 || param === 49) painted = false;
+			else if (param === 48) {
+				painted = true;
+				const kind = params[i + 1];
+				i += kind === 5 ? 2 : kind === 2 ? 4 : 0;
+			}
+		}
+	}
+	return outside;
+}
+
 /** The render context pi passes to a slot renderer. */
 const context = (over) => ({
 	args: { path: "a.ts" },
@@ -359,19 +389,27 @@ test("an expanded row hands the tool its own renderers back", { skip }, () => {
 		["read", { path: "a.txt" }, "file body"],
 		["edit", { path: "a.txt", edits: [{ oldText: "a", newText: "b" }] }, "ok"],
 	];
-	for (const [tool, args, text] of calls) {
+	/** The lines a block carries, without the shell and the padding around it. */
+	const text = (drawn) => drawn.map((line) => line.trim()).filter((line) => line !== "");
+	for (const [tool, args, result] of calls) {
 		const next = renderers[tool];
 		const row = toolRow(tool, args, compactRenderers(tool, next));
-		row.updateResult(settled(text), false);
+		row.updateResult(settled(result), false);
 		row.render(80);
 		row.handleMouse({ type: "click", button: "left", x: 2, y: 1, width: 80, height: 1 });
 		const expanded = drawnLines(row);
 
 		// pi's own shell around the same renderers: the same block, pads and all.
 		const reference = toolRow(tool, args, next);
-		reference.updateResult(settled(text), false);
+		reference.updateResult(settled(result), false);
 		reference.setExpanded(true);
 
+		if (tool === "edit") {
+			// edit draws its own frame, so pi's shell nests it and this row hands the frame
+			// through: the same lines, drawn once.
+			assert.deepEqual(text(expanded), text(drawnLines(reference)), `${tool} expands into pi's own lines`);
+			continue;
+		}
 		assert.deepEqual(expanded, drawnLines(reference), `${tool} expands into pi's own frame`);
 		assert.ok(expanded.length > 2, `${tool} really expanded`);
 	}
@@ -677,10 +715,11 @@ test("a row that finishes swaps its pending band for the success band", { skip }
 test("an expanded row keeps the status background its state paints", { skip }, () => {
 	const themed = themeFor("dark");
 	const builtin = createAllToolRenderers();
+	// edit draws a frame of its own; "an expanded edit row is one frame" covers it.
 	const calls = [
 		["bash", { command: "echo hello" }, "hello"],
 		["read", { path: "a.txt" }, "file body"],
-		["edit", { path: "a.txt", edits: [{ oldText: "a", newText: "b" }] }, "ok"],
+		["write", { path: "w.txt", content: "one\ntwo" }, "ok"],
 		["mcp__srv__do", { query: "q" }, "first\nsecond"],
 	];
 	const states = [
@@ -706,10 +745,75 @@ test("an expanded row keeps the status background its state paints", { skip }, (
 				for (const line of lines) {
 					assert.equal(visibleWidth(line), width, `${tool} ${status} at ${width} fills every column`);
 					assert.ok(line.startsWith(paint), `${tool} ${status} at ${width} paints ${token}`);
+					assert.equal(unpaintedColumns(line), 0, `${tool} ${status} at ${width} leaves no column unpainted`);
 				}
 			}
 		}
 	}
+});
+
+test("an expanded edit row is one frame, edge to edge", { skip }, () => {
+	const builtin = createAllToolRenderers();
+	const args = { path: "a.txt", edits: [{ oldText: "alpha", newText: "ALPHA" }] };
+	const outputPad = 1;
+	const width = 40;
+
+	/** A row pi draws with this extension's renderers around the builtin edit ones. */
+	const editRow = (callArgs = args) => toolRow("edit", callArgs, compactRenderers("edit", builtin.edit));
+
+	// pi draws its own separator line above whatever the shell renders.
+	const block = (row) => row.render(width).slice(1);
+
+	/** Every fact a single-frame block has: one edge above, one below, no holes. */
+	const assertOneFrame = (lines, label) => {
+		const drawn = lines.map((line) => stripTerminalSequences(line));
+		assert.ok(drawn.length > 2, `${label} really expanded`);
+		assert.equal(drawn[0].trim(), "", `${label} has one blank line above`);
+		assert.equal(drawn[drawn.length - 1].trim(), "", `${label} has one blank line below`);
+		assert.notEqual(drawn[1].trim(), "", `${label} does not pad twice above`);
+		assert.notEqual(drawn[drawn.length - 2].trim(), "", `${label} does not pad twice below`);
+		const title = drawn.find((line) => line.trimStart().startsWith("edit"));
+		assert.ok(title, `${label} names the tool`);
+		assert.equal(
+			title.length - title.trimStart().length,
+			outputPad,
+			`${label} indents the call by outputPad, not twice`,
+		);
+		for (const [index, line] of lines.entries()) {
+			assert.equal(visibleWidth(line), width, `${label} line ${index} fills its ${width} columns`);
+			assert.equal(unpaintedColumns(line), 0, `${label} line ${index} is painted edge to edge`);
+		}
+	};
+
+	const streaming = editRow({});
+	streaming.setExpanded(true);
+	assertOneFrame(block(streaming), "streaming");
+
+	const row = editRow();
+	row.setArgsComplete();
+	row.setExpanded(true);
+	assertOneFrame(block(row), "running");
+
+	row.updateResult(settled("ok"), false);
+	const settledBlock = block(row);
+	assertOneFrame(settledBlock, "success");
+
+	const failed = editRow();
+	failed.setArgsComplete();
+	failed.updateResult(settled("boom", true), false);
+	failed.setExpanded(true);
+	assertOneFrame(block(failed), "error");
+
+	const click = () => row.handleMouse({ type: "click", button: "left", x: 2, y: 1, width: 40, height: 1 });
+	click();
+	assert.ok(
+		drawnLines(row, width).some((line) => line.includes(" ✓ edit")),
+		"a click collapses the block back to its band",
+	);
+	click();
+	const again = block(row);
+	assertOneFrame(again, "expanded again");
+	assert.deepEqual(again, settledBlock, "expanding again draws the same block");
 });
 
 test("an expanded row repaints when the result arrives, and expands again", { skip }, () => {
@@ -727,6 +831,7 @@ test("an expanded row repaints when the result arrives, and expands again", { sk
 	for (const line of done.slice(1)) {
 		assert.ok(line.startsWith(themed.getBgAnsi("toolSuccessBg")), "the block turns success");
 		assert.equal(line.includes(themed.getBgAnsi("toolPendingBg")), false, "no pending line is left behind");
+		assert.equal(unpaintedColumns(line), 0, "no column is left unpainted");
 	}
 
 	const click = () => row.handleMouse({ type: "click", button: "left", x: 2, y: 1, width, height: done.length });
