@@ -15,8 +15,10 @@
  * `renderShell: "self"` is kept for both states, so pi draws no frame of its own
  * around the row; an expanded row is painted here instead, in the same status
  * background: one blank painted line above the call part, one below the result
- * part, every line edge to edge. The result part, drawn after the call part, marks
- * the row's shared renderer state, so a row with no result part yet closes the
+ * part, every line edge to edge. A tool component that draws a frame of its own is
+ * handed through instead of wrapped, so it keeps its own edges rather than getting a
+ * second frame nested inside this one. The result part, drawn after the call part,
+ * marks the row's shared renderer state, so a row with no result part yet closes the
  * block itself. A component drawn here is never handed back to `next()` as
  * `lastComponent`: pi's renderers adopt that field as their own and would call
  * `.setText()` on it.
@@ -375,6 +377,13 @@ const nothing: Component = own({ render: () => [], invalidate: () => {} });
 const resultPart = "compactToolsResultPart";
 
 /**
+ * The row's shared renderer state, written by the call part and read by the result
+ * part: whether the call part was a component drawing its own frame, whose lower
+ * edge the block already ends on.
+ */
+const callFrame = "compactToolsCallFrame";
+
+/**
  * One part of an expanded row: `inner`'s lines painted edge to edge on
  * `background`, indented by `pad`, with a blank painted line on each edge `edges`
  * asks for when the part is drawn. Width 0 draws nothing.
@@ -384,7 +393,7 @@ function expandedPart(
 	theme: Theme,
 	pad: number,
 	background: ThemeBg,
-	edges: () => { top?: boolean; bottom?: boolean },
+	edges: (lines: string[]) => { top?: boolean; bottom?: boolean },
 ): Component {
 	const box = new Box(pad, 0, (text) => theme.bg(background, text));
 	box.addChild(inner);
@@ -392,7 +401,7 @@ function expandedPart(
 		render: (width: number) => {
 			if (width <= 0) return [];
 			const lines = box.render(width);
-			const { top, bottom } = edges();
+			const { top, bottom } = edges(lines);
 			const blank = theme.bg(background, " ".repeat(width));
 			return [...(top && lines.length > 0 ? [blank] : []), ...lines, ...(bottom ? [blank] : [])];
 		},
@@ -443,6 +452,11 @@ export function compactRenderers(toolName: string, next: ToolRenderers | undefin
 							0,
 							"toolTitle",
 						);
+				// A component that draws its own frame holds the block's edges already:
+				// wrapping it would nest a second frame around the same lines.
+				const framed = inner instanceof Box;
+				if (ctx.state) ctx.state[callFrame] = framed;
+				if (framed) return inner;
 				// The call part opens the block; a row with no result part closes it too.
 				return expandedPart(inner, theme, ctx.outputPad, statusBackground(ctx), () => ({
 					top: true,
@@ -461,10 +475,17 @@ export function compactRenderers(toolName: string, next: ToolRenderers | undefin
 					: text
 						? outputLines(text.split("\n"), theme, 0, "toolOutput")
 						: nothing;
+				// Set after the tool's own renderer returns: a renderer that throws must leave
+				// the call part closing the block, and pi draws its own fallback below it.
 				if (ctx.state) ctx.state[resultPart] = true;
+				// A framed component ends the block itself.
+				if (inner instanceof Box) return inner;
 				// The result part closes the block, drawing its lower blank line alone when
-				// the tool's own renderer has nothing to show.
-				return expandedPart(inner, theme, ctx.outputPad, statusBackground(ctx), () => ({ bottom: true }));
+				// the tool's own renderer has nothing to show — unless the call part's own
+				// frame already ended there.
+				return expandedPart(inner, theme, ctx.outputPad, statusBackground(ctx), (lines) => ({
+					bottom: lines.length > 0 || !ctx.state?.[callFrame],
+				}));
 			}
 			if (options.isPartial) return nothing;
 			const background = statusBackground(ctx);
