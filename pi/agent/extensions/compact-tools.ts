@@ -1,15 +1,16 @@
 /**
- * Every tool row, collapsed, is one line: a mark, the tool, the argument that
- * says what the call touches, a cheap summary, and how long it took. A left
- * click on the row, or ctrl+o, expands it into the tool's own rendering. The
- * line is painted edge to edge on the theme's status background — pending while
- * it runs, success when it is done, error when it failed — and a failed call
- * repeats its band under three lines of its own output.
+ * Every tool row, collapsed, is a band: one blank line, one row holding a mark, the
+ * tool, the argument that says what the call touches, a cheap summary, and how long
+ * it took, then one more blank line. A left click on the row, or ctrl+o, expands it
+ * into the tool's own rendering. The band is painted edge to edge on the theme's
+ * status background — pending while it runs, success when it is done, error when it
+ * failed — and a failed call puts up to three lines of its own output between the
+ * row and the lower blank line.
  *
- * The line lives in whichever slot can carry it: the call slot while the tool
+ * The band lives in whichever slot can carry it: the call slot while the tool
  * runs (its renderer never sees the result), the result slot once the result is
  * in (so the summary and duration can be read from it). The other slot returns
- * an empty component, so a collapsed row is one line and not two.
+ * an empty component, so a collapsed row is one band and not two.
  *
  * `renderShell: "self"` is kept for both states, so an expanded row loses the
  * Box frame the default shell would have drawn around it. A component drawn
@@ -306,26 +307,52 @@ function own(component: Component): Component {
 	return component;
 }
 
+/** The fixed `lines`, each indented by `pad` and painted, one per line of width. */
+function outputText(
+	lines: string[],
+	theme: Theme,
+	pad: number,
+	width: number,
+	color: Part["color"],
+	background?: ThemeBg,
+): string[] {
+	return lines.map((line) =>
+		formatLine([{ color: "dim", text: " ".repeat(pad) }, { color, text: line }], theme, width, background),
+	);
+}
+
 /** A component drawing fixed `lines` of one color, indented by `pad`. */
 function outputLines(lines: string[], theme: Theme, pad: number, color: Part["color"], background?: ThemeBg): Component {
 	const kept = lines.map(printable);
 	return own({
-		render: (width: number) =>
-			kept.map((line) =>
-				formatLine([{ color: "dim", text: " ".repeat(pad) }, { color, text: line }], theme, width, background),
-			),
+		render: (width: number) => outputText(kept, theme, pad, width, color, background),
 		invalidate: () => {},
 	});
 }
 
-/** A component drawing `parts` as one line, indented by `pad`. */
-function oneLine(parts: Part[], theme: Theme, pad: number, background?: ThemeBg): Component {
+/** The row as one line, indented by `pad`, painted edge to edge. */
+function rowText(parts: Part[], theme: Theme, pad: number, width: number, background: ThemeBg): string {
+	return formatLine([{ color: "dim", text: " ".repeat(pad) }, ...parts], theme, width, background);
+}
+
+/**
+ * A component drawing `rows` as a band: one blank line above them, one below, all
+ * painted on `background` so the band runs edge to edge. Width 0 draws nothing.
+ */
+function band(rows: (width: number) => string[], theme: Theme, background: ThemeBg): Component {
 	return own({
-		render: (width: number) => [
-			formatLine([{ color: "dim", text: " ".repeat(pad) }, ...parts], theme, width, background),
-		],
+		render: (width: number) => {
+			if (width <= 0) return [];
+			const blank = formatLine([], theme, width, background);
+			return [blank, ...rows(width), blank];
+		},
 		invalidate: () => {},
 	});
+}
+
+/** A component drawing `parts` as one banded line, indented by `pad`. */
+function oneLine(parts: Part[], theme: Theme, pad: number, background: ThemeBg): Component {
+	return band((width) => [rowText(parts, theme, pad, width, background)], theme, background);
 }
 
 /** The theme background of a row in this state: running, failed, or done. */
@@ -390,18 +417,19 @@ export function compactRenderers(toolName: string, next: ToolRenderers | undefin
 				return text ? outputLines(text.split("\n"), theme, ctx.outputPad, "toolOutput") : nothing;
 			}
 			if (options.isPartial) return nothing;
-			const line = oneLine(rowParts(toolName, ctx, result), theme, ctx.outputPad, statusBackground(ctx));
-			if (!ctx.isError) return line;
-			const failures = errorLines(result);
-			if (failures.length === 0) return line;
-			// One component, so the row keeps its single mark line above the output.
-			return own({
-				render: (width: number) => [
-					...line.render(width),
-					...outputLines(failures, theme, ctx.outputPad, "error", "toolErrorBg").render(width),
+			const background = statusBackground(ctx);
+			const parts = rowParts(toolName, ctx, result);
+			const failures = ctx.isError ? errorLines(result) : [];
+			if (failures.length === 0) return oneLine(parts, theme, ctx.outputPad, background);
+			// One band for the whole failure: the row, its output, and the lower blank line.
+			return band(
+				(width) => [
+					rowText(parts, theme, ctx.outputPad, width, background),
+					...outputText(failures.map(printable), theme, ctx.outputPad, width, "error", background),
 				],
-				invalidate: () => {},
-			});
+				theme,
+				background,
+			);
 		},
 	};
 }

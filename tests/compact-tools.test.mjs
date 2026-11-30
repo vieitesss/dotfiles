@@ -1,8 +1,8 @@
 // Test for pi/agent/extensions/compact-tools.ts. Run: node --test tests/compact-tools.test.mjs
 //
-// Covers the argument a collapsed row names, the summary it adds, the one line it
-// draws, the error lines under it, and how the row hands the two slots back to the
-// next renderer once it is expanded. The last half drives pi's own
+// Covers the argument a collapsed row names, the summary it adds, the padded band
+// it draws, the error lines under it, and how the row hands the two slots back to
+// the next renderer once it is expanded. The last half drives pi's own
 // ToolExecutionComponent, so a row is judged the way pi draws it; those tests skip
 // when no pi install is present on this machine.
 
@@ -107,6 +107,11 @@ function settled(text, isError = false) {
 /** The lines a row draws, with color removed. */
 function drawnLines(row, width = 80) {
 	return row.render(width).map((line) => stripTerminalSequences(line).trimEnd());
+}
+
+/** The row's own line: the first line of its band that carries text. */
+function rowLine(row, width = 80) {
+	return drawnLines(row, width).find((line) => line !== "");
 }
 
 /** The render context pi passes to a slot renderer. */
@@ -226,12 +231,13 @@ function trimmed(component, width = 80) {
 	return component.render(width).map((line) => line.trimEnd());
 }
 
-test("collapsed rows draw one line and never more", () => {
+test("collapsed rows draw one band and never more", () => {
 	const renderers = compactRenderers("read", undefined);
 	assert.equal(renderers.renderShell, "self");
 
 	const running = renderers.renderCall({ path: "a.ts" }, plain, context({}));
-	assert.deepEqual(trimmed(running), [" … read  a.ts"]);
+	assert.deepEqual(trimmed(running), ["", " … read  a.ts", ""], "a blank band line above and below the row");
+	assert.deepEqual(running.render(0), [], "width 0 draws no lines");
 
 	const settled = renderers.renderCall({ path: "a.ts" }, plain, context({ isPartial: false }));
 	assert.deepEqual(settled.render(80), []);
@@ -242,7 +248,7 @@ test("collapsed rows draw one line and never more", () => {
 		plain,
 		context({ isPartial: false, durationMs: 12 }),
 	);
-	assert.deepEqual(trimmed(done), [" ✓ read  a.ts · 3 lines · 12ms"]);
+	assert.deepEqual(trimmed(done), ["", " ✓ read  a.ts · 3 lines · 12ms", ""]);
 
 	const streaming = renderers.renderResult(
 		result("l1"),
@@ -253,7 +259,7 @@ test("collapsed rows draw one line and never more", () => {
 	assert.deepEqual(streaming.render(80), []);
 });
 
-test("collapsed errors keep the line and three lines of output", () => {
+test("collapsed errors keep the row and three lines of output in one band", () => {
 	const renderers = compactRenderers("bash", undefined);
 	const failed = renderers.renderResult(
 		result("one\ntwo\nthree\nfour"),
@@ -262,10 +268,12 @@ test("collapsed errors keep the line and three lines of output", () => {
 		context({ args: { command: "make" }, isPartial: false, isError: true, durationMs: 5 }),
 	);
 	assert.deepEqual(trimmed(failed), [
+		"",
 		" ✗ bash  make · 5ms",
 		" one",
 		" two",
 		" three",
+		"",
 	]);
 });
 
@@ -374,7 +382,7 @@ test("a failed command reports only the exit code pi appended", { skip }, () => 
 	const line = (text, isError) => {
 		const row = toolRow("bash", { command: "make" }, compactRenderers("bash", undefined));
 		row.updateResult(settled(text, isError), false);
-		return drawnLines(row)[1];
+		return rowLine(row);
 	};
 	assert.equal(line("Command aborted", true).includes("exit"), false);
 	assert.equal(line("Command timed out after 5 seconds", true).includes("exit"), false);
@@ -385,7 +393,7 @@ test("a failed command reports only the exit code pi appended", { skip }, () => 
 test("a search that found nothing counts zero matches", { skip }, () => {
 	const row = toolRow("find", { pattern: "*.zzz" }, compactRenderers("find", undefined));
 	row.updateResult(settled("No files found matching pattern"), false);
-	assert.ok(drawnLines(row)[1].includes("· 0 matches ·"));
+	assert.ok(rowLine(row).includes("· 0 matches ·"));
 });
 
 test("arguments of the wrong type still draw one compact line", { skip }, () => {
@@ -398,22 +406,22 @@ test("arguments of the wrong type still draw one compact line", { skip }, () => 
 		const row = toolRow(tool, args, compactRenderers(tool, undefined));
 		row.updateResult(settled("l1\nl2\nl3\nl4\nl5"), false);
 		const lines = drawnLines(row);
-		assert.equal(lines.length, 2, `${tool} stays blank plus one line`);
-		assert.equal(lines[0], "");
-		assert.ok(lines[1].includes(` ${tool}`));
+		assert.equal(lines.length, 4, `${tool} stays one band under pi's separator`);
+		assert.deepEqual([lines[0], lines[1], lines[3]], ["", "", ""], `${tool} pads the row with blank lines`);
+		assert.ok(lines[2].includes(` ${tool}`));
 	}
 });
 
 test("escape sequences and carriage returns never reach a row", { skip }, () => {
 	const colored = toolRow("bash", { command: "test" }, compactRenderers("bash", undefined));
 	colored.updateResult(settled("1234567890\u001b[38;2;255;0;0mRED\u001b[0m", true), false);
-	const error = colored.render(15)[2];
+	const error = colored.render(15)[3];
 	assert.equal(error.includes("\u001b[38;2;255"), false, "no fragment of the source sequence is drawn");
 	assert.equal(stripTerminalSequences(error).trimEnd(), " 1234567890RED");
 
 	const cr = toolRow("bash", { command: "hello\rworld" }, compactRenderers("bash", undefined));
 	cr.updateResult(settled("ok"), false);
-	const line = cr.render(80)[1];
+	const line = cr.render(80)[2];
 	assert.equal(line.includes("\r"), false, "no carriage return is drawn");
 	assert.ok(stripTerminalSequences(line).trimEnd().includes("hello world"));
 });
@@ -443,7 +451,7 @@ test("draws everything after the tool name in the border-muted color", { skip },
 			themed,
 			context({ args, isPartial: false, durationMs: 12 }),
 		);
-		const line = row.render(80)[0];
+		const line = row.render(80)[1];
 
 		for (const text of ["  src/a.ts", " · 3 lines", " · 12ms"]) {
 			assert.ok(
@@ -482,7 +490,7 @@ test("bolds the tool name and nothing else", { skip }, () => {
 			themed,
 			context({ args, isPartial: false, durationMs: 12 }),
 		);
-		const line = row.render(40)[0];
+		const line = row.render(40)[1];
 
 		// The whole row still reads as one line of text: bold adds no glyph.
 		assert.equal(
@@ -507,7 +515,7 @@ test("bolds the tool name and nothing else", { skip }, () => {
 		}
 
 		// A running row carries the same bold name, and error lines carry none.
-		const running = renderers.renderCall(args, themed, context({ args })).render(40)[0];
+		const running = renderers.renderCall(args, themed, context({ args })).render(40)[1];
 		assert.equal(stripTerminalSequences(between(running, boldOpen, boldClose).inside).trim(), "read", `${name} bolds a running row`);
 		const failed = renderers
 			.renderResult(
@@ -518,7 +526,8 @@ test("bolds the tool name and nothing else", { skip }, () => {
 			)
 			.render(40);
 		assert.ok(failed.length > 1, `${name} shows the error lines under the row`);
-		for (const drawn of failed.slice(1)) {
+		assert.equal(failed.length, 5, `${name} keeps one blank line around the row and its two error lines`);
+		for (const drawn of failed.slice(2)) {
 			assert.equal(drawn.split(boldOpen).length - 1, 0, `${name} leaves error lines unbolded`);
 		}
 	}
@@ -534,7 +543,7 @@ test("keeps a clipped tool name bold", { skip }, () => {
 		themeFor("dark"),
 		context({ args: {}, isPartial: false, durationMs: 5 }),
 	);
-	const line = row.render(12)[0];
+	const line = row.render(12)[1];
 	const plain = stripTerminalSequences(line);
 
 	assert.ok(plain.includes("…"), "the name is clipped");
@@ -579,8 +588,14 @@ test("paints every collapsed line edge to edge in its status background", { skip
 		for (const status of ["pending", "success", "error"]) {
 			for (const width of [80, 40, 20, 5, 1]) {
 				const lines = rows[status].render(width);
-				const expected = status === "error" ? 3 : 1;
+				const expected = status === "error" ? 5 : 3;
 				assert.equal(lines.length, expected, `${name} ${status} draws ${expected} lines at ${width}`);
+				assert.equal(stripTerminalSequences(lines[0]).trim(), "", `${name} ${status} opens with a blank line`);
+				assert.equal(
+					stripTerminalSequences(lines[lines.length - 1]).trim(),
+					"",
+					`${name} ${status} closes with a blank line`,
+				);
 				for (const line of lines) {
 					const text = stripTerminalSequences(line);
 					assert.equal(visibleWidth(line), width, `${name} ${status} at ${width}: ${JSON.stringify(text)} is ${width} columns`);
@@ -597,6 +612,66 @@ test("paints every collapsed line edge to edge in its status background", { skip
 				}
 			}
 		}
+	}
+});
+
+test("a collapsed row is a blank line, the row, and a blank line, in every state", { skip }, () => {
+	const themed = themeFor("dark");
+	const width = 40;
+	const cases = [
+		["running", "toolPendingBg", () => {}, 3],
+		["success", "toolSuccessBg", (row) => row.updateResult(settled("l1\nl2"), false), 3],
+		["error", "toolErrorBg", (row) => row.updateResult(settled("one\ntwo\nthree", true), false), 6],
+	];
+
+	for (const [status, token, arrive, expected] of cases) {
+		const row = toolRow("read", { path: "a.ts" }, compactRenderers("read", undefined));
+		arrive(row);
+		const lines = row.render(width);
+
+		assert.equal(lines.length, expected + 1, `${status} draws pi's separator plus ${expected} band lines`);
+		const band = lines.slice(1);
+		for (const line of band) {
+			assert.equal(visibleWidth(line), width, `${status} fills its ${width} columns`);
+			assert.ok(line.startsWith(themed.getBgAnsi(token)), `${status} paints the line in ${token}`);
+		}
+		const text = band.map((line) => stripTerminalSequences(line).trim());
+		assert.equal(text[0], "", `${status} pads above the row`);
+		assert.equal(text[text.length - 1], "", `${status} pads below the row`);
+		assert.ok(band[1].includes(" read"), `${status} draws the row under the blank line`);
+		assert.deepEqual(
+			text.slice(2, -1),
+			status === "error" ? ["one", "two", "three"] : [],
+			`${status} keeps only the error lines between the row and the lower pad`,
+		);
+	}
+
+	// Width 0 draws nothing at all, not even the padding.
+	const narrow = toolRow("read", { path: "a.ts" }, compactRenderers("read", undefined));
+	assert.deepEqual(narrow.render(0), []);
+});
+
+test("a row that finishes swaps its pending band for the success band", { skip }, () => {
+	const themed = themeFor("dark");
+	const width = 40;
+	const row = toolRow("read", { path: "a.ts" }, compactRenderers("read", undefined));
+
+	for (const line of row.render(width).slice(1)) {
+		assert.ok(line.startsWith(themed.getBgAnsi("toolPendingBg")), "the running row is a pending band");
+	}
+
+	row.updateResult(settled("l1\nl2"), false);
+	const done = row.render(width);
+	const text = done.map((line) => stripTerminalSequences(line));
+
+	assert.equal(done.length, 4, "still one band: no second row and no second pad");
+	assert.equal(text[0], "", "pi's own separator stays as it was");
+	assert.equal(text[1], " ".repeat(width));
+	assert.ok(text[2].includes(" read"), "the row is drawn once, in the result slot");
+	assert.equal(text[3], " ".repeat(width));
+	for (const line of done.slice(1)) {
+		assert.ok(line.startsWith(themed.getBgAnsi("toolSuccessBg")), "the band turns success");
+		assert.equal(line.includes(themed.getBgAnsi("toolPendingBg")), false, "no pending line is left behind");
 	}
 });
 
