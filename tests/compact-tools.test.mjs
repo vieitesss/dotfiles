@@ -8,17 +8,11 @@
 
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { registerHooks } from "node:module";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-
-import {
-	compactRenderers,
-	errorLines,
-	formatLine,
-	keyArg,
-	summarize,
-} from "../pi/agent/extensions/compact-tools.ts";
+import { pathToFileURL } from "node:url";
 
 /**
  * The `@earendil-works` package directory of the pi release on this machine: the
@@ -42,6 +36,28 @@ function piPackages() {
 }
 
 const pi = piPackages();
+
+/**
+ * The extension imports `visibleWidth` from pi-tui by name, the way pi hands it to
+ * every extension. Outside pi, node needs the same alias; with no pi install there
+ * is nothing to point it at, and since the painting tests skip, a stub that counts
+ * code points keeps the pure tests loadable.
+ */
+registerHooks({
+	resolve(specifier, context, next) {
+		if (specifier !== "@earendil-works/pi-tui") return next(specifier, context);
+		const installed = join(pi ?? "", "pi-tui", "dist", "index.js");
+		const url = pi
+			? pathToFileURL(installed).href
+			: "data:text/javascript,export const visibleWidth=(text)=>[...text].length;";
+		return { url, shortCircuit: true };
+	},
+});
+
+const { compactRenderers, errorLines, formatLine, keyArg, summarize } = await import(
+	"../pi/agent/extensions/compact-tools.ts"
+);
+
 const skip = pi
 	? false
 	: "no pi install found under ~/.pi/agent/install; skipping the tests that drive pi's ToolExecutionComponent";
@@ -60,6 +76,7 @@ const { initTheme, loadThemeFromPath, theme } = pi
 	? await import(`${pi}/pi-coding-agent/dist/modes/interactive/theme/theme.js`)
 	: {};
 const { stripTerminalSequences, visibleWidth } = pi ? await import(`${pi}/pi-tui/dist/index.js`) : {};
+const { loadExtensions } = pi ? await import(`${pi}/pi-coding-agent/dist/core/extensions/index.js`) : {};
 if (pi) initTheme("dark", false);
 
 /** The theme pi hands a renderer after `initTheme` picked `name`. */
@@ -69,7 +86,7 @@ function themeFor(name) {
 }
 
 /** A theme that keeps the text and drops the color. */
-const plain = { fg: (_color, text) => text, bold: (text) => text };
+const plain = { fg: (_color, text) => text, bg: (_color, text) => text, bold: (text) => text };
 
 /** A tool result whose text blocks hold `text`. */
 const result = (text) => ({ content: [{ type: "text", text }] });
@@ -204,12 +221,17 @@ test("caps the error output at three lines", () => {
 	assert.deepEqual(errorLines(result("\u001b[1ma\u001b[0m\nline\r")), ["a", "line"]);
 });
 
+/** The lines a component draws, with the row's right padding removed. */
+function trimmed(component, width = 80) {
+	return component.render(width).map((line) => line.trimEnd());
+}
+
 test("collapsed rows draw one line and never more", () => {
 	const renderers = compactRenderers("read", undefined);
 	assert.equal(renderers.renderShell, "self");
 
 	const running = renderers.renderCall({ path: "a.ts" }, plain, context({}));
-	assert.deepEqual(running.render(80), [" … read  a.ts"]);
+	assert.deepEqual(trimmed(running), [" … read  a.ts"]);
 
 	const settled = renderers.renderCall({ path: "a.ts" }, plain, context({ isPartial: false }));
 	assert.deepEqual(settled.render(80), []);
@@ -220,7 +242,7 @@ test("collapsed rows draw one line and never more", () => {
 		plain,
 		context({ isPartial: false, durationMs: 12 }),
 	);
-	assert.deepEqual(done.render(80), [" ✓ read  a.ts · 3 lines · 12ms"]);
+	assert.deepEqual(trimmed(done), [" ✓ read  a.ts · 3 lines · 12ms"]);
 
 	const streaming = renderers.renderResult(
 		result("l1"),
@@ -239,7 +261,7 @@ test("collapsed errors keep the line and three lines of output", () => {
 		plain,
 		context({ args: { command: "make" }, isPartial: false, isError: true, durationMs: 5 }),
 	);
-	assert.deepEqual(failed.render(80), [
+	assert.deepEqual(trimmed(failed), [
 		" ✗ bash  make · 5ms",
 		" one",
 		" two",
@@ -523,46 +545,80 @@ test("keeps a clipped tool name bold", { skip }, () => {
 	assert.ok(!plain.includes("bash_longish_name"), "and the name is cut short");
 });
 
-test("leaves every collapsed line free of a background", { skip }, () => {
-	const painted = /\u001b\[(?:48;|49m)/;
-	const width = 40;
+test("paints every collapsed line edge to edge in its status background", { skip }, () => {
+	const themePath = (name) =>
+		join(pi, "pi-coding-agent", "dist", "modes", "interactive", "theme", name);
 	const themes = [
-		themeFor("dark"),
-		themeFor("light"),
-		loadThemeFromPath(
-			join(pi, "pi-coding-agent", "dist", "modes", "interactive", "theme", "dark.json"),
-			"256color",
-		),
+		["dark", themeFor("dark")],
+		["light", themeFor("light")],
+		["256color", loadThemeFromPath(themePath("dark.json"), "256color")],
 	];
-	const args = { command: "make" };
+	const open = { pending: "toolPendingBg", success: "toolSuccessBg", error: "toolErrorBg" };
+	// A path and an edit summary holding what the terminal draws narrower than this
+	// extension's own measurer counts: `−`, `’`, `→`, a combining mark and an emoji.
+	const args = { path: "src/a−b’c→d e\u0301 🚀.ts", edits: [{ oldText: "a\nb", newText: "a\nb\nc" }] };
 
-	for (const themed of themes) {
-		const renderers = compactRenderers("bash", undefined);
-		const lines = [
-			...renderers.renderCall(args, themed, context({ args })).render(width),
-			...renderers
-				.renderResult(
-					result("ok"),
-					{ expanded: false, isPartial: false },
-					themed,
-					context({ args, isPartial: false, durationMs: 5 }),
-				)
-				.render(width),
-			...renderers
-				.renderResult(
-					result("one\ntwo"),
-					{ expanded: false, isPartial: false },
-					themed,
-					context({ args, isPartial: false, isError: true }),
-				)
-				.render(width),
-		];
+	for (const [name, themed] of themes) {
+		const renderers = compactRenderers("edit", undefined);
+		const rows = {
+			pending: renderers.renderCall(args, themed, context({ args })),
+			success: renderers.renderResult(
+				result("ok"),
+				{ expanded: false, isPartial: false },
+				themed,
+				context({ args, isPartial: false, durationMs: 12 }),
+			),
+			error: renderers.renderResult(
+				result("one\ntwo"),
+				{ expanded: false, isPartial: false },
+				themed,
+				context({ args, isPartial: false, isError: true, durationMs: 12 }),
+			),
+		};
 
-		assert.ok(lines.length >= 4, "the rows above are all drawn");
-		for (const line of lines) {
-			const text = stripTerminalSequences(line);
-			assert.equal(painted.test(line), false, `no background is painted on ${JSON.stringify(text)}`);
-			assert.ok(visibleWidth(line) <= width, `${JSON.stringify(text)} stays within ${width} columns`);
+		for (const status of ["pending", "success", "error"]) {
+			for (const width of [80, 40, 20, 5, 1]) {
+				const lines = rows[status].render(width);
+				const expected = status === "error" ? 3 : 1;
+				assert.equal(lines.length, expected, `${name} ${status} draws ${expected} lines at ${width}`);
+				for (const line of lines) {
+					const text = stripTerminalSequences(line);
+					assert.equal(visibleWidth(line), width, `${name} ${status} at ${width}: ${JSON.stringify(text)} is ${width} columns`);
+					assert.ok(
+						line.startsWith(themed.getBgAnsi(open[status])),
+						`${name} ${status} opens in ${open[status]}`,
+					);
+					// One close, at the end: the foreground and bold resets inside do not close it.
+					assert.equal(
+						line.lastIndexOf("\u001b[49m"),
+						line.length - 5,
+						`${name} ${status} closes the background once, at the end`,
+					);
+				}
+			}
 		}
 	}
+});
+
+test("leaves an expanded row free of a status background", { skip }, () => {
+	const renderers = compactRenderers("mcp__srv__do", undefined);
+	const themed = themeFor("dark");
+	const expanded = renderers
+		.renderResult(result("first\nsecond"), { expanded: true, isPartial: false }, themed, context({ expanded: true }))
+		.render(40);
+
+	assert.deepEqual(
+		expanded.map((line) => stripTerminalSequences(line)),
+		[" first", " second"],
+	);
+	for (const line of expanded) assert.equal(line.includes("\u001b[48"), false);
+});
+
+test("loads through pi's own extension loader", { skip }, async () => {
+	const extension = new URL("../pi/agent/extensions/compact-tools.ts", import.meta.url).pathname;
+	const cwd = new URL("..", import.meta.url).pathname;
+	const loaded = await loadExtensions([extension], cwd);
+
+	assert.deepEqual(loaded.errors, []);
+	assert.equal(loaded.extensions.length, 1);
 });
