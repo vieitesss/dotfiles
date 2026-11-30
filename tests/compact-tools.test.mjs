@@ -123,6 +123,7 @@ const context = (over) => ({
 	isError: false,
 	durationMs: undefined,
 	outputPad: 1,
+	state: {},
 	invalidate: () => {},
 	...over,
 });
@@ -284,24 +285,21 @@ test("expanded rows hand both slots to the next renderer", () => {
 		renderResult: () => component("inner result"),
 	};
 	const renderers = compactRenderers("read", inner);
+	// One row, both slots: pi runs the call renderer, then the result renderer, then
+	// draws what the two components hand back.
+	const ctx = context({ expanded: true, state: {} });
+	const call = renderers.renderCall({ path: "a.ts" }, plain, ctx);
+	const settled = renderers.renderResult(result("x"), { expanded: true, isPartial: false }, plain, ctx);
 
-	assert.deepEqual(
-		renderers.renderCall({ path: "a.ts" }, plain, context({ expanded: true })).render(80),
-		["inner call"],
-	);
-	assert.deepEqual(
-		renderers
-			.renderResult(result("x"), { expanded: true, isPartial: false }, plain, context({ expanded: true }))
-			.render(80),
-		["inner result"],
-	);
+	assert.deepEqual(trimmed(call), ["", " inner call"], "the call part opens the block");
+	assert.deepEqual(trimmed(settled), [" inner result", ""], "the result part closes it");
 });
 
 test("expanded rows fall back to plain text when nothing renders the slot", () => {
 	const renderers = compactRenderers("mcp__srv__do", undefined);
 	const call = renderers.renderCall({ query: "q" }, plain, context({ args: { query: "q" }, expanded: true }));
-	const lines = call.render(80);
-	assert.equal(lines[0], " mcp__srv__do");
+	const lines = trimmed(call);
+	assert.equal(lines[1], " mcp__srv__do");
 	assert.ok(lines.join("\n").includes('"query": "q"'));
 
 	const fallback = renderers.renderResult(
@@ -310,7 +308,7 @@ test("expanded rows fall back to plain text when nothing renders the slot", () =
 		plain,
 		context({ expanded: true }),
 	);
-	assert.deepEqual(fallback.render(80), [" first", " second"]);
+	assert.deepEqual(trimmed(fallback), [" first", " second", ""]);
 });
 
 test("expanding hands the next renderer its own component, never this row's", () => {
@@ -369,11 +367,12 @@ test("an expanded row hands the tool its own renderers back", { skip }, () => {
 		row.handleMouse({ type: "click", button: "left", x: 2, y: 1, width: 80, height: 1 });
 		const expanded = drawnLines(row);
 
-		const reference = toolRow(tool, args, { ...next, renderShell: "self" });
+		// pi's own shell around the same renderers: the same block, pads and all.
+		const reference = toolRow(tool, args, next);
 		reference.updateResult(settled(text), false);
 		reference.setExpanded(true);
 
-		assert.deepEqual(expanded, drawnLines(reference), `${tool} expands into its own rendering`);
+		assert.deepEqual(expanded, drawnLines(reference), `${tool} expands into pi's own frame`);
 		assert.ok(expanded.length > 2, `${tool} really expanded`);
 	}
 });
@@ -675,18 +674,66 @@ test("a row that finishes swaps its pending band for the success band", { skip }
 	}
 });
 
-test("leaves an expanded row free of a status background", { skip }, () => {
-	const renderers = compactRenderers("mcp__srv__do", undefined);
+test("an expanded row keeps the status background its state paints", { skip }, () => {
 	const themed = themeFor("dark");
-	const expanded = renderers
-		.renderResult(result("first\nsecond"), { expanded: true, isPartial: false }, themed, context({ expanded: true }))
-		.render(40);
+	const builtin = createAllToolRenderers();
+	const calls = [
+		["bash", { command: "echo hello" }, "hello"],
+		["read", { path: "a.txt" }, "file body"],
+		["edit", { path: "a.txt", edits: [{ oldText: "a", newText: "b" }] }, "ok"],
+		["mcp__srv__do", { query: "q" }, "first\nsecond"],
+	];
+	const states = [
+		["running", "toolPendingBg", () => {}],
+		["success", "toolSuccessBg", (row, text) => row.updateResult(settled(text), false)],
+		["error", "toolErrorBg", (row, text) => row.updateResult(settled(text, true), false)],
+	];
 
-	assert.deepEqual(
-		expanded.map((line) => stripTerminalSequences(line)),
-		[" first", " second"],
-	);
-	for (const line of expanded) assert.equal(line.includes("\u001b[48"), false);
+	for (const [tool, args, text] of calls) {
+		for (const [status, token, arrive] of states) {
+			const row = toolRow(tool, args, compactRenderers(tool, builtin[tool]));
+			arrive(row, text);
+			row.setExpanded(true);
+			const paint = themed.getBgAnsi(token);
+
+			for (const width of [80, 40]) {
+				// pi draws its own separator line above whatever the shell renders.
+				const lines = row.render(width).slice(1);
+				const drawn = lines.map((line) => stripTerminalSequences(line));
+				assert.ok(lines.length > 2, `${tool} ${status} expanded at ${width}`);
+				assert.equal(drawn[0].trim(), "", `${tool} ${status} pads above the block`);
+				assert.equal(drawn[drawn.length - 1].trim(), "", `${tool} ${status} pads below the block`);
+				for (const line of lines) {
+					assert.equal(visibleWidth(line), width, `${tool} ${status} at ${width} fills every column`);
+					assert.ok(line.startsWith(paint), `${tool} ${status} at ${width} paints ${token}`);
+				}
+			}
+		}
+	}
+});
+
+test("an expanded row repaints when the result arrives, and expands again", { skip }, () => {
+	const themed = themeFor("dark");
+	const width = 40;
+	const row = toolRow("read", { path: "a.txt" }, compactRenderers("read", createAllToolRenderers().read));
+	row.setExpanded(true);
+
+	for (const line of row.render(width).slice(1)) {
+		assert.ok(line.startsWith(themed.getBgAnsi("toolPendingBg")), "a running expanded row is pending");
+	}
+
+	row.updateResult(settled("l1\nl2"), false);
+	const done = row.render(width);
+	for (const line of done.slice(1)) {
+		assert.ok(line.startsWith(themed.getBgAnsi("toolSuccessBg")), "the block turns success");
+		assert.equal(line.includes(themed.getBgAnsi("toolPendingBg")), false, "no pending line is left behind");
+	}
+
+	const click = () => row.handleMouse({ type: "click", button: "left", x: 2, y: 1, width, height: done.length });
+	click();
+	assert.deepEqual(drawnLines(row, width), ["", "", " ✓ read  a.txt · 2 lines · 12ms", ""], "a click collapses it");
+	click();
+	assert.deepEqual(row.render(width), done, "a second click expands the same block again");
 });
 
 test("loads through pi's own extension loader", { skip }, async () => {
