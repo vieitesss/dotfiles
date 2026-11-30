@@ -347,8 +347,8 @@ test("expanding hands the next renderer its own component, never this row's", ()
 	);
 
 	assert.deepEqual(collapsedCall.render(80), []);
-	assert.deepEqual(expandedCall.render(80), ["inner call"]);
-	assert.deepEqual(expandedResult.render(80), ["inner result"]);
+	assert.deepEqual(trimmed(expandedCall), ["", " inner call", ""]);
+	assert.deepEqual(trimmed(expandedResult), [" inner result", ""]);
 	assert.deepEqual(seen, [undefined, undefined]);
 });
 

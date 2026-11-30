@@ -12,15 +12,19 @@
  * in (so the summary and duration can be read from it). The other slot returns
  * an empty component, so a collapsed row is one band and not two.
  *
- * `renderShell: "self"` is kept for both states, so an expanded row loses the
- * Box frame the default shell would have drawn around it. A component drawn
- * here is never handed back to `next()` as `lastComponent`: pi's renderers adopt
- * that field as their own and would call `.setText()` on it.
+ * `renderShell: "self"` is kept for both states, so pi draws no frame of its own
+ * around the row; an expanded row is painted here instead, in the same status
+ * background: one blank painted line above the call part, one below the result
+ * part, every line edge to edge. The result part, drawn after the call part, marks
+ * the row's shared renderer state, so a row with no result part yet closes the
+ * block itself. A component drawn here is never handed back to `next()` as
+ * `lastComponent`: pi's renderers adopt that field as their own and would call
+ * `.setText()` on it.
  */
 import { homedir } from "node:os";
 import { isAbsolute, relative, sep } from "node:path";
 import type { AgentToolResult, ExtensionAPI, Theme, ThemeBg, ToolRenderers } from "@earendil-works/pi-coding-agent";
-import { visibleWidth, type Component } from "@earendil-works/pi-tui";
+import { Box, visibleWidth, type Component } from "@earendil-works/pi-tui";
 
 /** The render context fields a row reads; pi passes more. */
 export interface RowContext {
@@ -364,6 +368,39 @@ function statusBackground(ctx: RowContext): ThemeBg {
 const nothing: Component = own({ render: () => [], invalidate: () => {} });
 
 /**
+ * The row's shared renderer state, written by the result part and read by the call
+ * part: pi runs both renderers before it draws either component, and the call part
+ * closes the expanded block only when no result part follows it.
+ */
+const resultPart = "compactToolsResultPart";
+
+/**
+ * One part of an expanded row: `inner`'s lines painted edge to edge on
+ * `background`, indented by `pad`, with a blank painted line on each edge `edges`
+ * asks for when the part is drawn. Width 0 draws nothing.
+ */
+function expandedPart(
+	inner: Component,
+	theme: Theme,
+	pad: number,
+	background: ThemeBg,
+	edges: () => { top?: boolean; bottom?: boolean },
+): Component {
+	const box = new Box(pad, 0, (text) => theme.bg(background, text));
+	box.addChild(inner);
+	return own({
+		render: (width: number) => {
+			if (width <= 0) return [];
+			const lines = box.render(width);
+			const { top, bottom } = edges();
+			const blank = theme.bg(background, " ".repeat(width));
+			return [...(top && lines.length > 0 ? [blank] : []), ...lines, ...(bottom ? [blank] : [])];
+		},
+		invalidate: () => box.invalidate(),
+	});
+}
+
+/**
  * The context `next()` gets. Its renderers reuse `lastComponent` as their own, so
  * a row this extension drew must arrive as if no component had been drawn yet.
  */
@@ -398,13 +435,19 @@ export function compactRenderers(toolName: string, next: ToolRenderers | undefin
 		renderShell: "self",
 		renderCall(args, theme, ctx) {
 			if (ctx.expanded) {
-				if (next?.renderCall) return next.renderCall(args, theme, handoff(ctx));
-				return outputLines(
-					[toolName, ...JSON.stringify(args ?? {}, null, 2).split("\n")],
-					theme,
-					ctx.outputPad,
-					"toolTitle",
-				);
+				const inner = next?.renderCall
+					? next.renderCall(args, theme, handoff(ctx))
+					: outputLines(
+							[toolName, ...JSON.stringify(args ?? {}, null, 2).split("\n")],
+							theme,
+							0,
+							"toolTitle",
+						);
+				// The call part opens the block; a row with no result part closes it too.
+				return expandedPart(inner, theme, ctx.outputPad, statusBackground(ctx), () => ({
+					top: true,
+					bottom: !ctx.state?.[resultPart],
+				}));
 			}
 			// A settled row is the result renderer's line; this one only draws the mark.
 			if (!ctx.isPartial) return nothing;
@@ -412,9 +455,16 @@ export function compactRenderers(toolName: string, next: ToolRenderers | undefin
 		},
 		renderResult(result, options, theme, ctx) {
 			if (options.expanded) {
-				if (next?.renderResult) return next.renderResult(result, options, theme, handoff(ctx));
 				const text = resultText(result);
-				return text ? outputLines(text.split("\n"), theme, ctx.outputPad, "toolOutput") : nothing;
+				const inner = next?.renderResult
+					? next.renderResult(result, options, theme, handoff(ctx))
+					: text
+						? outputLines(text.split("\n"), theme, 0, "toolOutput")
+						: nothing;
+				if (ctx.state) ctx.state[resultPart] = true;
+				// The result part closes the block, drawing its lower blank line alone when
+				// the tool's own renderer has nothing to show.
+				return expandedPart(inner, theme, ctx.outputPad, statusBackground(ctx), () => ({ bottom: true }));
 			}
 			if (options.isPartial) return nothing;
 			const background = statusBackground(ctx);
