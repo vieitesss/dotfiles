@@ -1,7 +1,10 @@
 /**
  * Every tool row, collapsed, is one line: a mark, the tool, the argument that
  * says what the call touches, a cheap summary, and how long it took. A left
- * click on the row, or ctrl+o, expands it into the tool's own rendering.
+ * click on the row, or ctrl+o, expands it into the tool's own rendering. The
+ * line is painted edge to edge on the theme's status background — pending while
+ * it runs, success when it is done, error when it failed — and a failed call
+ * repeats its band under three lines of its own output.
  *
  * The line lives in whichever slot can carry it: the call slot while the tool
  * runs (its renderer never sees the result), the result slot once the result is
@@ -15,8 +18,8 @@
  */
 import { homedir } from "node:os";
 import { isAbsolute, relative, sep } from "node:path";
-import type { AgentToolResult, ExtensionAPI, Theme, ToolRenderers } from "@earendil-works/pi-coding-agent";
-import type { Component } from "@earendil-works/pi-tui";
+import type { AgentToolResult, ExtensionAPI, Theme, ThemeBg, ToolRenderers } from "@earendil-works/pi-coding-agent";
+import { visibleWidth, type Component } from "@earendil-works/pi-tui";
 
 /** The render context fields a row reads; pi passes more. */
 export interface RowContext {
@@ -113,6 +116,9 @@ export function printable(text: string): string {
  * Visible width of plain text. Anything past the Hangul Jamo block may be drawn
  * two columns wide, and counting it as two can only shorten a row: the terminal
  * refuses a line wider than itself, so overcounting is the safe direction.
+ * Padding is measured with pi-tui's `visibleWidth` instead, the way the terminal
+ * counts, so a row holding a `−`, `’`, `→`, a combining mark or an emoji still
+ * reaches the last column.
  */
 export function textWidth(text: string): number {
 	let width = 0;
@@ -138,26 +144,43 @@ function clip(text: string, width: number): string {
 	return kept;
 }
 
-/** Draws the parts as one line, colored, clipped to `width` with an ellipsis. */
-export function formatLine(parts: Part[], theme: Theme, width: number): string {
+/**
+ * Draws the parts as one line, colored, clipped to `width` with an ellipsis, and
+ * spread edge to edge over `background` when the row has one. `theme.fg` and the
+ * bold codes close only their own attribute, so the band an outer `theme.bg` opens
+ * stays open underneath them.
+ */
+export function formatLine(parts: Part[], theme: Theme, width: number, background?: ThemeBg): string {
 	if (width <= 0) return "";
 	const total = parts.reduce((sum, part) => sum + textWidth(part.text), 0);
 	const clipped = total > width;
 	const budget = clipped ? Math.max(0, width - 1) : width;
 	let line = "";
+	let plain = "";
 	let used = 0;
 	for (const part of parts) {
 		const partWidth = textWidth(part.text);
 		if (used + partWidth <= budget) {
 			line += painted(part, part.text, theme);
+			plain += part.text;
 			used += partWidth;
 			continue;
 		}
 		const kept = clip(part.text, budget - used);
-		if (kept) line += painted(part, kept, theme);
+		if (kept) {
+			line += painted(part, kept, theme);
+			plain += kept;
+		}
 		break;
 	}
-	return clipped ? `${line}…` : line;
+	if (clipped) {
+		line += "…";
+		plain += "…";
+	}
+	if (!background) return line;
+	// `textWidth` may have overstated the row, which is safe to clip by, but padding
+	// by it stops the band short of the last column.
+	return theme.bg(background, line + " ".repeat(Math.max(0, width - visibleWidth(plain))));
 }
 
 /** `path` seen from `cwd`, then from home, and otherwise as it came. */
@@ -284,25 +307,30 @@ function own(component: Component): Component {
 }
 
 /** A component drawing fixed `lines` of one color, indented by `pad`. */
-function outputLines(lines: string[], theme: Theme, pad: number, color: Part["color"]): Component {
+function outputLines(lines: string[], theme: Theme, pad: number, color: Part["color"], background?: ThemeBg): Component {
 	const kept = lines.map(printable);
 	return own({
 		render: (width: number) =>
 			kept.map((line) =>
-				formatLine([{ color: "dim", text: " ".repeat(pad) }, { color, text: line }], theme, width),
+				formatLine([{ color: "dim", text: " ".repeat(pad) }, { color, text: line }], theme, width, background),
 			),
 		invalidate: () => {},
 	});
 }
 
 /** A component drawing `parts` as one line, indented by `pad`. */
-function oneLine(parts: Part[], theme: Theme, pad: number): Component {
+function oneLine(parts: Part[], theme: Theme, pad: number, background?: ThemeBg): Component {
 	return own({
 		render: (width: number) => [
-			formatLine([{ color: "dim", text: " ".repeat(pad) }, ...parts], theme, width),
+			formatLine([{ color: "dim", text: " ".repeat(pad) }, ...parts], theme, width, background),
 		],
 		invalidate: () => {},
 	});
+}
+
+/** The theme background of a row in this state: running, failed, or done. */
+function statusBackground(ctx: RowContext): ThemeBg {
+	return ctx.isError ? "toolErrorBg" : ctx.isPartial ? "toolPendingBg" : "toolSuccessBg";
 }
 
 /** A component with no lines: the slot it fills adds nothing to the row. */
@@ -352,7 +380,8 @@ export function compactRenderers(toolName: string, next: ToolRenderers | undefin
 				);
 			}
 			// A settled row is the result renderer's line; this one only draws the mark.
-			return ctx.isPartial ? oneLine(rowParts(toolName, ctx, undefined), theme, ctx.outputPad) : nothing;
+			if (!ctx.isPartial) return nothing;
+			return oneLine(rowParts(toolName, ctx, undefined), theme, ctx.outputPad, statusBackground(ctx));
 		},
 		renderResult(result, options, theme, ctx) {
 			if (options.expanded) {
@@ -361,7 +390,7 @@ export function compactRenderers(toolName: string, next: ToolRenderers | undefin
 				return text ? outputLines(text.split("\n"), theme, ctx.outputPad, "toolOutput") : nothing;
 			}
 			if (options.isPartial) return nothing;
-			const line = oneLine(rowParts(toolName, ctx, result), theme, ctx.outputPad);
+			const line = oneLine(rowParts(toolName, ctx, result), theme, ctx.outputPad, statusBackground(ctx));
 			if (!ctx.isError) return line;
 			const failures = errorLines(result);
 			if (failures.length === 0) return line;
@@ -369,7 +398,7 @@ export function compactRenderers(toolName: string, next: ToolRenderers | undefin
 			return own({
 				render: (width: number) => [
 					...line.render(width),
-					...outputLines(failures, theme, ctx.outputPad, "error").render(width),
+					...outputLines(failures, theme, ctx.outputPad, "error", "toolErrorBg").render(width),
 				],
 				invalidate: () => {},
 			});
