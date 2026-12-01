@@ -1,4 +1,7 @@
 # Caveman proxy config, read from $CAVEMAN_HOME/caveman.yaml (~/.caveman).
+# record: pass traffic through without compressing or eliding it. Elision
+# forced a caveman_retrieve round trip for most Reads and saved little.
+mode: record
 compat:
   opencode-go:
     # The built-in mount is the retired https://opencode.ai/zen/go. Pi's
