@@ -56,7 +56,15 @@ gog --account daniel.vieites@prefapp.es --readonly chat messages list spaces/AAA
 
 Paginate with `--page <nextPageToken>` until `createTime` is before the Chat-range start. Keep messages whose `sender` is `users/102872558289962052911`. Convert `createTime` to `Europe/Madrid`.
 
-Map message text to events:
+Classify the kept messages with Jev instead of matching keywords:
+
+```bash
+echo '[{"text":"buenas"},{"text":"paro a comer"}]' | node "$HOME/.agents/skills/clockify-fill/scripts/classify.mjs" events
+```
+
+(First run: `npm install` in `scripts/`.) Each result carries `event` (`start_of_day`, `lunch_start`, `lunch_end`, `end_of_day`, `none`) and `flagged`. Show every `flagged` message to the user and ask; never skip or trust it silently. Exit 3 or 4 means Jev is unavailable: use the table below.
+
+Event meanings (also the manual fallback):
 
 - "buenas" / greeting → **start of workday** (login)
 - "paro a comer" → **lunch break start** (logout)
@@ -86,6 +94,8 @@ The user may also report a work event conversationally, as a duration relative t
 - "he vuelto" / "de vuelta" → **back from lunch** (login)
 - "salí" / "hasta mañana" → **end of workday** (logout)
 
+Classify a relative statement with the same `events` command (pass the user's message as `text`). Jev only picks the event; the duration arithmetic stays here.
+
 To resolve a relative statement:
 1. Get the current real time (e.g. `date "+%Y-%m-%d %H:%M"`) — never guess "now" from context.
 2. Subtract the stated duration from the current time to get the absolute event time.
@@ -99,7 +109,7 @@ For each workday in the range:
 
 1. Cross-reference commits, PRs, and issues to identify distinct work items
 2. Group related activity (e.g. multiple commits to the same issue/PR = one entry)
-3. Use the default Clockify project unless the user specifies another
+3. Pick the project per repo with `classify.mjs project` (stdin `{"repo","titles","projects"}`; `projects` from `clockify-cli project list`). Results are cached per repo and reused until the project list changes. Use the default Clockify project when Jev is unavailable or the result is `flagged` and the user does not choose, and always when the user names one
 4. Fit entries into the **actual work sessions** from Step 2.5 (or default 8h/day for a day with no Chat events)
 5. Split time proportionally across work items within the real time blocks
 6. Build a description for each entry summarizing the work (repo, issue/PR number, brief description)

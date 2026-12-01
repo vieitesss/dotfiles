@@ -27,3 +27,17 @@ A parsing script between step 2.5 and step 3: chat messages in, typed work-event
 - Confidence handling for ambiguous chat messages: default to `none` (skip) or flag for the user?
 - Where does the repo→project cache live, and how is it invalidated when projects change?
 - Conversational relative-time parsing still needs the duration arithmetic in code — Jev only classifies the event; confirm that split.
+
+## Status: built (2026-12-01)
+
+`agents/skills/clockify-fill/scripts/classify.mjs`, wired into SKILL.md.
+
+- `events` covers `work_event` and `relative_event` (same choice set). Jev classifies only; rounding and relative-time arithmetic stay in the skill.
+- `project` asks once per repo and caches in `${XDG_CACHE_HOME:-~/.cache}/clockify-fill/projects.json`. An entry is reused until the Clockify project list's hash changes; flagged guesses are never cached.
+
+Decisions on the open questions: ambiguous messages (confidence < 0.7) are flagged
+for the user, not defaulted to `none`; the cache lives in the XDG cache dir and
+invalidates on a project-list hash change; Jev only classifies the event, the
+duration arithmetic stays in the skill.
+
+Not built: `same_work_item` (Step 3 grouping stays with the agent).

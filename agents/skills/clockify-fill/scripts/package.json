@@ -1,0 +1,13 @@
+{
+  "name": "clockify-fill-classify",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Jev classification for clockify-fill: work events and repo-to-project mapping",
+  "dependencies": {
+    "@typesafe-ai/sdk": "^0.6.0"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}
