@@ -212,6 +212,14 @@ hs.hotkey.bind({ "alt", "shift" }, "N", function()
 	validWindows[nextIndex]:focus()
 end)
 
+-- Screen recording: open the capture toolbar in video mode. Pick "Record
+-- Selected Portion", drag the area, then Record. Stop from the menu bar ■ or
+-- Ctrl+Cmd+Esc. Saves a timestamped .mov to the Desktop.
+hs.hotkey.bind({ "alt", "shift" }, "V", function()
+	local path = os.getenv("HOME") .. "/Desktop/recording-" .. os.date("%Y-%m-%d_%H-%M-%S") .. ".mov"
+	hs.task.new("/usr/sbin/screencapture", nil, { "-i", "-U", "-J", "video", path }):start()
+end)
+
 require("keyboard-layout")
 
 hs.alert.show("Config loaded")
