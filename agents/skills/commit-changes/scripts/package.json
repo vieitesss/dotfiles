@@ -1,0 +1,13 @@
+{
+  "name": "commit-changes-verify",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Jev guardrail for commit-changes: message_matches / has_secrets / commit_type",
+  "dependencies": {
+    "@typesafe-ai/sdk": "^0.6.0"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}

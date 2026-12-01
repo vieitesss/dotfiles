@@ -14,3 +14,9 @@ description: Create conventional, one-line commits from current git changes, spl
 - Do not add yourself as co-author.
 - Leave secrets and sensitive files unstaged (`.env`, keys, credentials). The
   guard's local pattern screen is a backstop, not exhaustive detection.
+- Before each commit, stage the group, draft the message, then run the Jev
+  guardrail: `node ~/.agents/skills/commit-changes/scripts/verify.mjs "<message>"`
+  (first run: `npm install` in `scripts/`). Exit 0 commits. Exit 1 means
+  `revise` (fix the message or regroup) or `secrets` (unstage the file, never
+  commit). Exit 2 is a usage or git error. Exit 3 or 4 means Jev is
+  unavailable: skip the check and say so.
