@@ -1,5 +1,5 @@
 {
-  "lastChangelogVersion": "1.6.1",
+  "lastChangelogVersion": "1.7.0",
   "hideThinkingBlock": true,
   "defaultProvider": "opencode-go",
   "defaultModel": "deepseek-v4.1-flash",
