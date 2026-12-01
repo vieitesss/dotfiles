@@ -134,7 +134,7 @@ load_stage() { # load_stage STAGE [AXIS]: load its skills, model role and prompt
             ;;
         review)
             skill_names=review
-            model_role=writer
+            model_role=critic
             stage_axes=(spec standards debt break)
             if [ "${2:-}" = break ]; then
                 skill_names=interrogate
@@ -189,8 +189,8 @@ load_profile() { # load_profile ROLE: set profile_harness, profile_model, profil
             ;;
         critic)
             profile_harness=agy
-            profile_model=gemini-4-neon-medium
-            profile_effort=medium
+            profile_model=gemini-4-neon-low
+            profile_effort=low
             ;;
         *) return 1 ;;
     esac
