@@ -11,7 +11,7 @@ acceptance of each Subagent's work, and the final report.
 
 You always delegate implementation. A Subagent makes every edit, even a
 one-line fix. You may read files, run tests and lint, and merge finished
-branches. You never edit repo files; the Ledger and brief files are session
+branches. You never edit repo files; the Ledger (through `subagent ledger`) and brief files are session
 files outside git.
 
 Each Subagent runs one Stage of one Work Item in its own Rex window, whether
@@ -71,7 +71,10 @@ outlives `/clear`, compaction, a handoff, a restart, and resuming on another
 device. The `git/ignore` manifest keeps it, `.agents/handoff.md`,
 `.agents/briefs/`, and `.agents/reports/` out of git.
 
-The `subagent` CLI owns the Work Item table rows — never edit table rows by hand:
+The `subagent` CLI is the only writer of the Ledger: every change goes through
+`subagent ledger ...`, never your file-edit tools, which race the CLI's writes
+and fail with "File has been modified since read". It owns the Work Item table
+rows:
 
 - `subagent launch` creates or updates the item's row to `running` with the
   Subagent name, window (and axis for Review), Stage, and worktree.
@@ -83,25 +86,29 @@ The `subagent` CLI owns the Work Item table rows — never edit table rows by ha
   decides: `accepted`, `sent back`, `merged`, `question`, `blocked on user`,
   `done` (capped at 200 characters; put detail in the report and point to it).
 
-Hand-write only the non-table sections with your file-edit tools (`edit` /
-`write` / `edit_file` / `write_file`, not shell scripts), following the
-structure in `LEDGER_EXAMPLE.md`:
+The other sections follow the structure in `LEDGER_EXAMPLE.md` and change only
+through the CLI:
 
-- **`Goal:`**: write this line when starting a new goal (and clear completed
-  rows and stale decisions from earlier goals so the Ledger holds only the
-  active goal). Once more than 10 rows accumulate, archive merged rows into a
-  single `Merged: ...` summary line.
-- **`## Decisions`**: one line each, with the answer and its date. Check this
-  section before asking the user anything.
-- **`## Open questions to user`**: write a pending question here before asking
-  the user. Remove the line once answered and move the answer to
-  `## Decisions`.
-- **`## Operations`**: date each line and prune it when the fact stops holding.
+- **`Goal:`**: `subagent ledger --goal TEXT` when starting a new goal.
+- **`## Decisions`**: `subagent ledger --add decisions TEXT`, one line each,
+  with the answer and its date. Check this section before asking the user
+  anything.
+- **`## Open questions to user`**: `subagent ledger --add questions TEXT`
+  before asking the user. Once answered, `--remove questions TEXT` and add the
+  answer to decisions.
+- **`## Operations`**: `--add operations TEXT`, dated; `--remove operations
+  TEXT` when the fact stops holding.
+
+`--remove SECTION TEXT` drops the bullets containing TEXT.
+
+Rows with a terminal status (`accepted`, `merged`, `done`) and no open
+Subagent move automatically to `.agents/ledger-archive.md` beside the Ledger,
+so the Ledger holds only live rows. Read the archive only when you need a
+finished item's record. A late `wait` never overwrites a terminal status.
 
 Update the Ledger at every change: `launch`, `wait`, and `close` handle row
 bookkeeping automatically; call `subagent ledger` for Manager decisions
-(Question, acceptance, sent back, merged), and edit the sections above only
-for `Goal:`, open questions, decisions, and operations.
+(Question, acceptance, sent back, merged) and for the sections above.
 
 Handing the session to another Manager goes through the `handoff` skill. Save
 its document as `.agents/handoff.md` beside the Ledger, not in `$TMPDIR`: a

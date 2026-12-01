@@ -112,8 +112,8 @@ poll loops, and never by reading another Subagent's session status.
 Each launched Subagent gets `$RECADO_MANAGER` in its environment, and its
 prompt's `recado send` / `recado ask` commands reference `"$RECADO_MANAGER"` so
 it never has to copy a UUID. To guard against a Subagent writing its report and
-going idle without waking you, you can run `subagent wait WINDOW [--idle-seconds N]`
-(default 60) as a background command: it exits 0 with
+going idle without waking you, you can run `subagent wait WINDOW|NAME [--idle-seconds N]`
+(default 60; `NAME` is the `name` launch prints) as a background command: it exits 0 with
 `{"window","name","report","reason"}` once the report file is non-empty and
 either a completion message is in `recado inbox`, the process has exited, or
 the agent has stayed `idle` in `recado agents` for `N` seconds.
@@ -123,7 +123,7 @@ window: tell the user to answer it there.
 
 ## Close
 
-Once you accept the report, run `subagent close WINDOW`. That can come right
+Once you accept the report, run `subagent close WINDOW|NAME`. That can come right
 after TASK COMPLETE. For Stage Subagents, `close` also removes that window from
 the item's Subagent cell in `.agents/ledger.md` (setting it to `-` when no
 Subagent remains open for the item).
@@ -139,6 +139,22 @@ subagent ledger [--cwd DIR] [--stage STAGE] ITEM STATUS [NOTE]
 `wait` sets `reported` / `stalled` / `exited`, `close` clears the Subagent
 cell). Use `subagent ledger` for Manager-owned status transitions such as
 `accepted`, `sent back`, `merged`, `question`, or `blocked on user`.
+
+The CLI is the only writer of `.agents/ledger.md`; a hand edit races its
+writes. Beyond rows, it edits the other sections:
+
+```bash
+subagent ledger [--cwd DIR] --goal TEXT
+subagent ledger [--cwd DIR] --add decisions|questions|operations TEXT
+subagent ledger [--cwd DIR] --remove decisions|questions|operations TEXT
+```
+
+`--remove` drops the bullets containing TEXT. A late `wait` never overwrites a
+terminal status (`accepted`, `merged`, `done`).
+
+Archive: a row with a terminal status and no open Subagent moves to
+`.agents/ledger-archive.md` beside the Ledger (same table columns), so the
+Ledger keeps only live rows. A `launch` for the item later starts a fresh row.
 
 `close` also stops what the Subagent left running: the processes still alive in
 its window's process tree, with a working directory inside its worktree — the

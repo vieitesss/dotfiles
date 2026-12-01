@@ -6,9 +6,10 @@
 #   subagent stages
 #   subagent launch [--stage STAGE [--axis AXIS]] --item ITEM [--cwd DIR]
 #                   [--harness HARNESS] [--model ROLE|MODEL] [--effort EFFORT] < BRIEF
-#   subagent wait WINDOW [--idle-seconds N]
-#   subagent close WINDOW
+#   subagent wait WINDOW|NAME [--idle-seconds N]
+#   subagent close WINDOW|NAME
 #   subagent ledger [--cwd DIR] [--stage STAGE] ITEM STATUS [NOTE]
+#   subagent ledger [--cwd DIR] --goal TEXT | --add|--remove SECTION TEXT
 #   subagent ls
 #   subagent cap [N|off]
 #
@@ -71,14 +72,14 @@ Usage:
           off, minimal, low, medium, high, xhigh, or max. agy ignores it:
           each agy model id carries its effort (gemini-4-neon-high).
 
-  subagent wait WINDOW [--idle-seconds SECONDS]
-      Wait until WINDOW's report file is non-empty and either a completion
+  subagent wait WINDOW|NAME [--idle-seconds SECONDS]
+      Wait until the window's report file is non-empty and either a completion
       message arrives in recado inbox, the Subagent process exits, or the
       Subagent stays idle in recado agents for SECONDS (default 60). Updates
       the item's Ledger row to reported, stalled, or exited, and prints
       {"window", "name", "report", "reason"} as JSON.
 
-  subagent close WINDOW
+  subagent close WINDOW|NAME
       Close the Subagent's Rex window, clear its entry from the Ledger's
       Subagent cell, then stop the processes the window left running in its
       worktree (SIGINT, then SIGTERM after 3 seconds), printing every pid and
@@ -88,6 +89,15 @@ Usage:
       Update ITEM's row in .agents/ledger.md at the main checkout root with
       STATUS (and optional NOTE), creating the row if missing. Use for
       Manager-owned transitions such as accepted, sent back, or merged.
+      A row whose status is accepted, merged, or done and that has no open
+      Subagent moves to .agents/ledger-archive.md. A late wait never
+      overwrites such a status.
+  subagent ledger [--cwd DIR] --goal TEXT
+  subagent ledger [--cwd DIR] --add decisions|questions|operations TEXT
+  subagent ledger [--cwd DIR] --remove decisions|questions|operations TEXT
+      Edit the Goal line, or add or remove a bullet in a ledger section
+      (--remove drops the bullets containing TEXT). The CLI is the only
+      writer of .agents/ledger.md.
 
   subagent ls
       List every open Subagent on this machine: name, Stage (- when ad-hoc),
@@ -289,7 +299,7 @@ skill_path() { # skill_path NAME CWD MAIN: the skill's SKILL.md, or nothing
 # close needs the worktree and block of the window it closes, and ls and the
 # cap need who launched it and for what, so launch records them once per
 # window, in a file of its own to keep concurrent launches off each other: cwd,
-# block, name, Stage (- when ad-hoc), item, and caller, one per line. The
+# block, name, Stage (- when ad-hoc), item, caller, report, and the window id, one per line. The
 # record lives outside any checkout: the Manager often closes a window from a
 # different repo than the one that launched it.
 subagent_state_dir() {
@@ -301,6 +311,24 @@ subagent_state_dir() {
     esac
 }
 
+resolve_window() { # resolve_window TARGET: the window id, given a window id or a Subagent name
+    if [ -f "$(window_state_file "$1")" ]; then
+        printf '%s\n' "$1"
+        return 0
+    fi
+    for rw_file in "$(subagent_state_dir)"/*; do
+        [ -f "$rw_file" ] || continue
+        if [ "$(sed -n 3p "$rw_file")" = "$1" ]; then
+            # Line 8 is the real id; records from before it kept only the file name.
+            rw_id=$(sed -n 8p "$rw_file")
+            [ -n "$rw_id" ] || rw_id=$(printf '%s' "${rw_file##*/}" | sed 's/^window_/window:/')
+            printf '%s\n' "$rw_id"
+            return 0
+        fi
+    done
+    return 1
+}
+
 window_state_file() { # window_state_file WINDOW
     printf '%s/%s\n' "$(subagent_state_dir)" "$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')"
 }
@@ -308,7 +336,7 @@ window_state_file() { # window_state_file WINDOW
 record_window_state() { # record_window_state WINDOW CWD BLOCK NAME STAGE ITEM CALLER REPORT
     rs_file=$(window_state_file "$1")
     mkdir -p "${rs_file%/*}" || return 0
-    printf '%s\n' "$2" "$3" "$4" "$5" "$6" "$7" "$8" >"$rs_file.$$" && mv "$rs_file.$$" "$rs_file"
+    printf '%s\n' "$2" "$3" "$4" "$5" "$6" "$7" "$8" "$1" >"$rs_file.$$" && mv "$rs_file.$$" "$rs_file"
 }
 
 subagent_home() { # the folder above the window records: the cap and the launch lock
@@ -404,6 +432,71 @@ if action in ("wait", "close") and not os.path.exists(ledger_path):
 os.makedirs(agents_dir, exist_ok=True)
 
 HEADERS = ["Item", "Stage", "Status", "Subagent", "Worktree"]
+TERMINAL = ("accepted", "merged", "done")
+SECTIONS = {
+    "decisions": "## Decisions",
+    "questions": "## Open questions to user",
+    "operations": "## Operations",
+}
+archive_path = os.path.join(agents_dir, "ledger-archive.md")
+
+
+def is_terminal(status):
+    return status.split(";")[0].strip().lower() in TERMINAL
+
+
+def archive_rows(rows):
+    """Move finished rows (terminal status, no open Subagent) to the archive file."""
+    done = [r for r in rows if is_terminal(r[2]) and r[3] in ("", "-")]
+    if not done:
+        return rows
+    if os.path.exists(archive_path):
+        with open(archive_path, "r", encoding="utf-8") as fh:
+            text = fh.read()
+    else:
+        text = "# Ledger archive\n\n" + "\n".join(format_table(HEADERS, [])) + "\n"
+    if not text.endswith("\n"):
+        text += "\n"
+    for r in done:
+        text += "| " + " | ".join(r[: len(HEADERS)]) + " |\n"
+    write_atomic(archive_path, text)
+    return [r for r in rows if r not in done]
+
+
+def edit_text(lines, action, item, rest):
+    """Goal, Decisions, Open questions, Operations: the hand-written parts."""
+    if action == "goal":
+        goal = "Goal: " + " ".join(rest[0].split())
+        for i, line in enumerate(lines):
+            if line.startswith("Goal:"):
+                lines[i] = goal
+                return lines
+        at = 1 if lines and lines[0].startswith("# ") else 0
+        tail = lines[at:] if lines[at : at + 1] == [""] else [""] + lines[at:]
+        return lines[:at] + ["", goal] + tail
+    heading = SECTIONS[rest[0]]
+    text = " ".join(rest[1].split())
+    start = next((i for i, l in enumerate(lines) if l.strip() == heading), None)
+    if action == "add":
+        if start is None:
+            while lines and lines[-1] == "":
+                lines.pop()
+            return lines + ["", heading, "", "- " + text]
+        end = start + 1
+        while end < len(lines) and not lines[end].startswith("## "):
+            end += 1
+        last = end - 1
+        while last > start and lines[last].strip() == "":
+            last -= 1
+        add = ["", "- " + text] if last == start else ["- " + text]
+        return lines[: last + 1] + add + lines[last + 1 :]
+    if start is None:
+        return lines
+    end = start + 1
+    while end < len(lines) and not lines[end].startswith("## "):
+        end += 1
+    keep = [l for l in lines[start + 1 : end] if not (l.startswith("- ") and rest[1] in l)]
+    return lines[: start + 1] + keep + lines[end:]
 
 
 def clean_cell(val, limit=None):
@@ -496,6 +589,10 @@ with open(lock_path, "a+", encoding="utf-8") as lock_fh:
     else:
         lines = ["# Ledger", ""]
 
+    if action in ("goal", "add", "remove"):
+        write_atomic(ledger_path, "\n".join(edit_text(lines, action, item, rest)) + "\n")
+        sys.exit(0)
+
     found = find_table(lines)
     if found is None:
         if action in ("wait", "close"):
@@ -549,7 +646,8 @@ with open(lock_path, "a+", encoding="utf-8") as lock_fh:
         changed = True
     elif action == "wait":
         status_val, report_rel = rest
-        if row_idx is not None:
+        # A late wait must not undo a terminal status the Manager already set.
+        if row_idx is not None and not is_terminal(rows[row_idx][2]):
             full = f"{status_val}; see {report_rel}" if report_rel else status_val
             rows[row_idx][2] = clean_cell(full, limit=200)
             changed = True
@@ -580,6 +678,7 @@ with open(lock_path, "a+", encoding="utf-8") as lock_fh:
     if not changed:
         sys.exit(0)
 
+    rows = archive_rows(rows)
     table_lines = format_table(hdr, rows)
     if created_table:
         before = lines[:start]
@@ -863,7 +962,8 @@ print(json.load(sys.stdin)["block_ids"][0])') || die "cannot read rex window new
         else
             wt_label=$cwd
         fi
-        update_ledger "$main" launch "$item" "$stage" "$axis" "$name" "$window" "$wt_label"
+        update_ledger "$main" launch "$item" "$stage" "$axis" "$name" "$window" "$wt_label" ||
+            printf '[subagent] cannot update the ledger for %s; %s is running\n' "$item" "$name" >&2
     fi
 
     python3 -c 'import json, sys
@@ -951,8 +1051,13 @@ group_peers() { # group_peers "PIDS": PIDS plus same-pgid/session peers outside 
         # macOS BSD ps -o sess= prints a kernel pointer rather than a session id.
         gp_ps=$(ps -axo pid=,pgid= 2>/dev/null) || return 1
     fi
-    gp_out=$(printf '%s\n' "$gp_ps" | awk -v seeds="$gp_seeds" -v keep="$gp_keep" -v use_sess="$gp_use_sess" '
+    # Through the environment, not awk -v: BSD awk rejects a newline in a -v value,
+    # and both pid lists are one pid per line.
+    gp_out=$(printf '%s\n' "$gp_ps" | gp_seeds=$gp_seeds gp_keep=$gp_keep gp_use_sess=$gp_use_sess awk '
         BEGIN {
+            seeds = ENVIRON["gp_seeds"]
+            keep = ENVIRON["gp_keep"]
+            use_sess = ENVIRON["gp_use_sess"] + 0
             n = split(seeds, arr, /[[:space:]]+/)
             for (i = 1; i <= n; i++) {
                 if (arr[i] != "") {
@@ -1106,7 +1211,7 @@ $reap_pid
 
 cmd_close() {
     [ $# -eq 1 ] || die "close needs exactly one WINDOW"
-    window=$1
+    window=$(resolve_window "$1") || window=$1
     rex_cmd=$(find_rex) || die "rex not found on PATH or in REX_BIN_DIR"
 
     # Snapshot the window's process tree before Rex tears the window down.
@@ -1165,7 +1270,8 @@ cmd_close() {
         esac
     fi
     if [ -n "$ledger_main" ] && [ -n "$close_item" ] && [ "$close_stage" != "-" ]; then
-        update_ledger "$ledger_main" close "$close_item" "$window"
+        update_ledger "$ledger_main" close "$close_item" "$window" ||
+            printf '[subagent] cannot update the ledger for %s\n' "$close_item" >&2
     fi
 
     if [ -z "$worktree" ]; then
@@ -1260,8 +1366,9 @@ cmd_wait() {
     [ -n "$window" ] || die "wait needs a WINDOW"
 
     rex_cmd=$(find_rex) || die "rex not found on PATH or in REX_BIN_DIR"
+    target=$window
+    window=$(resolve_window "$target") || die "unknown window or Subagent name: $target"
     state_file=$(window_state_file "$window")
-    [ -f "$state_file" ] || die "unknown window: $window"
 
     worktree=$(sed -n 1p "$state_file")
     block=$(sed -n 2p "$state_file")
@@ -1298,7 +1405,8 @@ cmd_wait() {
         if [ ! -s "$report" ]; then
             if [ "$alive" -eq 0 ]; then
                 if [ -n "$ledger_main" ] && [ -n "$item" ] && [ "$stage_label" != "-" ]; then
-                    update_ledger "$ledger_main" wait "$item" "exited (no report)" ""
+                    update_ledger "$ledger_main" wait "$item" "exited (no report)" "" ||
+                        printf '[subagent] cannot update the ledger for %s\n' "$item" >&2
                 fi
                 die "subagent $name ($window) exited without writing report $report"
             fi
@@ -1334,7 +1442,8 @@ cmd_wait() {
             exited) ledger_status=exited ;;
             *) ledger_status=$reason ;;
         esac
-        update_ledger "$ledger_main" wait "$item" "$ledger_status" "$report_rel"
+        update_ledger "$ledger_main" wait "$item" "$ledger_status" "$report_rel" ||
+            printf '[subagent] cannot update the ledger for %s\n' "$item" >&2
     fi
 
     python3 -c 'import json, sys
@@ -1347,6 +1456,8 @@ print(json.dumps(dict(zip(("window", "name", "report", "reason"), sys.argv[1:]))
 cmd_ledger() {
     ledger_cwd=
     ledger_stage=
+    ledger_text_action=
+    ledger_text_args=()
     while [ $# -gt 0 ]; do
         case $1 in
             --cwd | --stage)
@@ -1364,6 +1475,22 @@ cmd_ledger() {
                 esac
                 shift
                 ;;
+            --goal)
+                [ $# -eq 2 ] || die "ledger: --goal takes exactly one TEXT"
+                ledger_text_action=goal
+                ledger_text_args=("$2")
+                shift 2
+                ;;
+            --add | --remove)
+                [ $# -eq 3 ] || die "ledger: $1 takes SECTION and TEXT"
+                case $2 in
+                    decisions | questions | operations) ;;
+                    *) die "ledger: $1 SECTION is decisions, questions, or operations, not $2" ;;
+                esac
+                ledger_text_action=${1#--}
+                ledger_text_args=("$2" "$3")
+                shift 3
+                ;;
             -h | --help)
                 usage
                 exit 0
@@ -1380,6 +1507,15 @@ cmd_ledger() {
                 ;;
         esac
     done
+    if [ -n "$ledger_text_action" ]; then
+        [ $# -eq 0 ] || die "ledger: --$ledger_text_action takes no ITEM or STATUS"
+        ledger_cwd=$(CDPATH='' cd "${ledger_cwd:-$PWD}" && pwd -P) ||
+            die "cwd is not a directory: ${ledger_cwd:-$PWD}"
+        ledger_main=$(main_checkout "$ledger_cwd")
+        [ -n "$ledger_main" ] || ledger_main=$ledger_cwd
+        update_ledger "$ledger_main" "$ledger_text_action" - "${ledger_text_args[@]}"
+        return 0
+    fi
     [ $# -ge 2 ] || die "ledger needs ITEM and STATUS"
     ledger_item=$1
     ledger_status=$2
