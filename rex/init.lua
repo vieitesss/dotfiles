@@ -94,6 +94,10 @@ rex.action{
 }
 bind("p", "popup_shell")
 
+-- Ladybird tabs with Vimium-style keys, from ladybird-mux.
+package.path = os.getenv("HOME") .. "/personal/ladybird-mux/rex/?.lua;" .. package.path
+require("ladybird_mux")
+
 -- macOS Option composes characters (alt+a -> å); forward Alt+letter to the
 -- terminal as Alt so TUIs like paseito get their alt bindings.
 for _, k in ipairs({ "a", "e", "m", "o", "p" }) do
