@@ -94,7 +94,7 @@ rex.action{
 }
 bind("p", "popup_shell")
 
--- Ladybird tabs with Vimium-style keys, from ladybird-mux.
+-- Ladybird tabs from ladybird-mux; options live in ~/.config/ladybird-mux/config.toml.
 package.path = os.getenv("HOME") .. "/personal/ladybird-mux/rex/?.lua;" .. package.path
 require("ladybird_mux")
 
