@@ -1716,15 +1716,18 @@ expect_status 0
 expect_file_contains "$ledger_file" "ledger" "exited; see .agents/reports/widget-build.md"
 fixture_exited=
 
-# 4. Manager marks accepted via `subagent ledger`, then closes build window -> Subagent becomes '-'.
+# 4. Manager marks accepted via `subagent ledger`, then closes build window -> Subagent becomes '-'
+#    and the finished row moves to the archive.
+archive_file="$fixture_repo/.agents/ledger-archive.md"
 run_subagent ledger --cwd "$worktree" widget accepted "Verdict VERIFIED" </dev/null
 expect_status 0
 expect_file_contains "$ledger_file" "ledger" "accepted; Verdict VERIFIED"
 
 run_subagent close win-1 </dev/null
 expect_status 0
+expect_file_not_contains "$ledger_file" "ledger" "| widget"
 checks=$((checks + 1))
-python3 - "$ledger_file" <<'PY' || fail "close did not clear Subagent cell to '-'"
+python3 - "$archive_file" <<'PY' || fail "close did not archive the row with its Subagent cell cleared to '-'"
 import sys
 for line in open(sys.argv[1]):
     if line.startswith("| widget"):
@@ -1762,10 +1765,12 @@ run_subagent close "$r2_win" </dev/null
 expect_status 0
 expect_file_not_contains "$ledger_file" "ledger" "$r2_win"
 
-# 6. Manager marks merged via `subagent ledger` (and tests creating a missing row + validation).
+# 6. Manager marks merged via `subagent ledger`: the row, with no open Subagent, moves to the
+#    archive (and tests creating a missing row + validation).
 run_subagent ledger widget merged "PR #99" </dev/null
 expect_status 0
-expect_file_contains "$ledger_file" "ledger" "merged; PR #99"
+expect_file_contains "$archive_file" "archive" "merged; PR #99"
+expect_file_not_contains "$ledger_file" "ledger" "| widget"
 
 run_subagent ledger --stage build other "sent back" "missing test" </dev/null
 expect_status 0
@@ -1786,6 +1791,64 @@ expect_file_contains "$ledger_file" "ledger" "# Ledger"
 expect_file_contains "$ledger_file" "ledger" "| docs"
 expect_file_contains "$ledger_file" "ledger" "| write"
 expect_file_contains "$ledger_file" "ledger" "| running"
+
+rm -rf "$fixture_tmp"
+
+# --- ledger: --add/--remove keep one blank line around a section's bullets ----
+
+new_fixture
+ledger_file="$fixture_repo/.agents/ledger.md"
+mkdir -p "$fixture_repo/.agents"
+# The blank lines that asked-and-answered questions used to leave behind.
+cat > "$ledger_file" <<'LEDGER'
+# Ledger
+
+Goal: Ship the widget cleanly.
+
+## Open questions to user
+
+
+
+
+## Decisions
+
+- keep the existing API (user, 2026-11-25).
+
+## Operations
+
+- 2026-11-25: staging flushes nightly.
+LEDGER
+
+run_subagent ledger --add questions "first?" </dev/null
+expect_status 0
+run_subagent ledger --remove questions "first" </dev/null
+expect_status 0
+run_subagent ledger --add questions "second?" </dev/null
+expect_status 0
+run_subagent ledger --add questions "third?" </dev/null
+expect_status 0
+run_subagent ledger --remove questions "second" </dev/null
+expect_status 0
+run_subagent ledger --remove operations "flushes" </dev/null
+expect_status 0
+
+checks=$((checks + 1))
+expected='# Ledger
+
+Goal: Ship the widget cleanly.
+
+## Open questions to user
+
+- third?
+
+## Decisions
+
+- keep the existing API (user, 2026-11-25).
+
+## Operations'
+[ "$(cat "$ledger_file")" = "$expected" ] ||
+    fail "ledger --add/--remove left stray blank lines:
+$(cat "$ledger_file")"
 
 rm -rf "$fixture_tmp"
 

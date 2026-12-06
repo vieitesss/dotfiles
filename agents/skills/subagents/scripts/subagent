@@ -477,26 +477,40 @@ def edit_text(lines, action, item, rest):
     heading = SECTIONS[rest[0]]
     text = " ".join(rest[1].split())
     start = next((i for i, l in enumerate(lines) if l.strip() == heading), None)
-    if action == "add":
-        if start is None:
-            while lines and lines[-1] == "":
-                lines.pop()
-            return lines + ["", heading, "", "- " + text]
-        end = start + 1
-        while end < len(lines) and not lines[end].startswith("## "):
-            end += 1
-        last = end - 1
-        while last > start and lines[last].strip() == "":
-            last -= 1
-        add = ["", "- " + text] if last == start else ["- " + text]
-        return lines[: last + 1] + add + lines[last + 1 :]
     if start is None:
-        return lines
+        if action == "remove":
+            return lines
+        while lines and lines[-1] == "":
+            lines.pop()
+        lines = lines + ["", heading]
+        start = len(lines) - 1
     end = start + 1
     while end < len(lines) and not lines[end].startswith("## "):
         end += 1
-    keep = [l for l in lines[start + 1 : end] if not (l.startswith("- ") and rest[1] in l)]
-    return lines[: start + 1] + keep + lines[end:]
+    body = lines[start + 1 : end]
+    if action == "add":
+        body.append("- " + text)
+    else:
+        body = [l for l in body if not (l.startswith("- ") and rest[1] in l)]
+    return lines[: start + 1] + tidy_section(body, end < len(lines)) + lines[end:]
+
+
+def tidy_section(body, more):
+    """One blank line after the heading and before the next one, none in runs.
+
+    Without this, every question asked and then answered left a blank line behind."""
+    out = []
+    for line in body:
+        if line.strip() == "":
+            if out and out[-1] != "":
+                out.append("")
+        else:
+            out.append(line)
+    while out and out[-1] == "":
+        out.pop()
+    if not out:
+        return [""] if more else []
+    return [""] + out + ([""] if more else [])
 
 
 def clean_cell(val, limit=None):
