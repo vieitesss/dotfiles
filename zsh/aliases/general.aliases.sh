@@ -91,6 +91,10 @@ alias nvd='cd "$HOME/.config/nvim"'
 # pi
 alias pia='pi -e npm:pi-subagents'
 
+# Claude Code as a Manager: CAVEMAN_CORE=0 drops the per-prompt lean-build context, which only
+# helps an agent that edits code itself.
+alias claude-manager='CAVEMAN_CORE=0 claude'
+
 # c makefile
 alias makec='make -f "$HOME/.mac_config/makefiles/c/Makefile"'
 
