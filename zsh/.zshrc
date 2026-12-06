@@ -293,6 +293,10 @@ else
     path=("$GOPATH/bin" $path)
 fi
 
+# Ladybird ships its `ladybird` CLI inside the app bundle.
+[[ $IS_DARWIN -eq 1 && -d /Applications/Ladybird.app/Contents/MacOS ]] &&
+    path+=(/Applications/Ladybird.app/Contents/MacOS)
+
 # Dagger completion (cross-platform) - defer regeneration work
 if exists_command "dagger"; then
     if [[ $IS_DARWIN -eq 1 ]]; then
