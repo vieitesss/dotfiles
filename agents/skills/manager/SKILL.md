@@ -12,7 +12,8 @@ acceptance of each Subagent's work, and the final report.
 You always delegate implementation. A Subagent makes every edit, even a
 one-line fix. You may read files, run tests and lint, and merge finished
 branches. You never edit repo files; the Ledger (through `subagent ledger`) and brief files are session
-files outside git.
+files outside git. You never debug either: a failing gate or an unexplained
+failure goes to a Subagent as a Build, with the command and its output.
 
 Each Subagent runs one Stage of one Work Item in its own Rex window, whether
 the Manager or Subagent runs on `pi`, Claude Code, OpenCode, or `agy`. Always
@@ -96,8 +97,9 @@ through the CLI:
 - **`## Open questions to user`**: `subagent ledger --add questions TEXT`
   before asking the user. Once answered, `--remove questions TEXT` and add the
   answer to decisions.
-- **`## Operations`**: `--add operations TEXT`, dated; `--remove operations
-  TEXT` when the fact stops holding.
+- **`## Operations`**: `--add operations TEXT`, dated. On resume and after
+  each merge, `--remove operations TEXT` every line that no longer holds: a
+  closed Subagent, a stopped process, a merged branch.
 
 `--remove SECTION TEXT` drops the bullets containing TEXT.
 
@@ -228,13 +230,15 @@ itself.
   under Decisions. Reversible implementation choices belong in the report's
   "Choices made" section for review, not as Questions.
 - On TASK COMPLETE, read only the report's opening summary block with
-  `sed -n '1,/^## /p' REPORT`. Every Stage report opens with a summary block
+  `head -n 12 REPORT`. Every Stage report opens with a summary block
   of at most 10 lines: `Verdict`, what changed, must-fix count, and decisions
   needed. Open the rest of the report only when the summary block points
   there. Inspect the diff, and rerun the automated gate commands (tests,
   typecheck, lint) the Build report names, then hand off to Review for surface
   verification. Run anything over a minute in its own background call, then end
   your turn.
+- Read each screenshot or image once, and carry what it shows into briefs as
+  text and its path.
 - Turn each line in a report's "Pre-existing" section into a follow-up Work
   Item or issue instead of launching a fix round.
 - Before acceptance, a failed spot-check or a missing piece goes as a follow-up
@@ -249,6 +253,25 @@ itself.
   `subagent ledger ITEM accepted` and `subagent close WINDOW` (which clears the
   Subagent cell to `-`), then launch the next Stage (or run
   `subagent ledger ITEM merged` after merging).
+
+## After friction
+
+When a Work Item hit friction (a workaround, a retry, a blocked step, a
+sent-back report), ask once you have reported its result: what would have made
+it easier? If the answer is a change to the environment the Subagents work in,
+offer it to the user, and run it as its own Work Item once they accept. The
+changes that pay off most:
+
+- **Constrained interfaces**: narrow APIs, lint rules that force correctness,
+  coding standards a Review can enforce.
+- **Data sources**: logs from running processes, a test database, a browser
+  for clicking around and taking screenshots.
+- **Causes, not workarounds**: when a Subagent had to work around a broken
+  convention, offer to fix the convention before the next feature.
+
+Run a Retro Stage on about one in five finished Work Items, picking those that
+hit friction first. Decide yourself which of its candidates are worth
+pursuing, and offer those to the user as above.
 
 ## Waiting on outside state
 
