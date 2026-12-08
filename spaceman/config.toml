@@ -1,5 +1,5 @@
 # Spaceman configuration.
-# Mirrors workspace-to-monitor assignments from aerospace/aerospace.toml.
+# Assigns workspaces 1-5 to monitor 1 and 6-9 to monitor 2.
 version = 1
 
 [settings]
