@@ -97,6 +97,8 @@ bind("p", "popup_shell")
 -- Ladybird tabs from ladybird-mux; options live in ~/.config/ladybird-mux/config.toml.
 package.path = os.getenv("HOME") .. "/personal/ladybird-mux/rex/?.lua;" .. package.path
 require("ladybird_mux")
+require("ladybird_mux").bind_cmd_keys("ctrl+alt")
+bind("b", "ladybird_tab")
 
 -- macOS Option composes characters (alt+a -> å); forward Alt+letter to the
 -- terminal as Alt so TUIs like paseito get their alt bindings.
