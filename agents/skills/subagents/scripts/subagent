@@ -146,9 +146,14 @@ load_stage() { # load_stage STAGE [AXIS]: load its skills, model role and prompt
             skill_names=review
             model_role=critic
             stage_axes=(spec standards debt break)
+            # A drive that fails because the verification skill is stale is drift in
+            # that skill, not a finding against the diff.
+            verify_drift="When a drive fails because the verification skill itself is stale (a renamed selector, an outdated launch command), not the app, list it under \"Pre-existing\"."
             if [ "${2:-}" = break ]; then
                 skill_names=interrogate
-                role="You run the Review stage, break axis: you are the break-axis adversary the interrogate skill describes, so apply its brief yourself. Exercise the real surface a user touches (CLI, HTTP, or browser via the repo's \`verify-*\` skill when one exists). Change no files."
+                role="You run the Review stage, break axis: you are the break-axis adversary the interrogate skill describes, so apply its brief yourself. Exercise the real surface a user touches (CLI, HTTP, or browser via the verification skill the brief names, when it names one). $verify_drift Change no files."
+            elif [ "${2:-}" = spec ]; then
+                role="You run the Review stage, spec axis: you are the spec sub-agent the review skill describes, so apply its brief yourself. When the brief names a verification skill and the diff changes a user-facing surface, prove each acceptance criterion by driving it through that skill, and cite the evidence it captures. When the brief says there is none, skip the drive and write \"surface drive skipped: no verify-* skill\" in the report. $verify_drift Change no files."
             else
                 role="You run the Review stage, ${2:-} axis: you are the ${2:-} sub-agent the review skill describes, so apply its brief yourself. Change no files."
             fi

@@ -82,3 +82,6 @@ _Avoid_: Final response handoff, done message
 The closing status of a Build report (`VERIFIED`, `NOT VERIFIED`, or `INCONCLUSIVE`) backed by a rerunnable command and its observed output; `INCONCLUSIVE` is not a pass.
 _Avoid_: Pass/fail, test result, sign-off
 
+**Verification skill**:
+A project-local skill (`verify-<app>`) that launches, checks, and drives the real app the way a user does, with a feature map of what it can exercise.
+_Avoid_: Control skill, test harness, verify script

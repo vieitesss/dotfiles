@@ -198,7 +198,13 @@ Retro. Each round gets fresh Subagents, one per axis:
      rather than collapsing them into `--axis spec`.
    Each brief carries the diff command, the commit list, and the spec or
    standards sources.
-3. Rerun the command behind each `--axis break` finding before accepting it,
+3. Once per session, look for a verification skill in the worktree with
+   `ls .agents/skills/verify-*/SKILL.md`, and name its path in every Review
+   brief so Spec drives the acceptance criteria and Break exercises the
+   surface through it. When there is none, the brief says "no verify skill:
+   skip the surface drive"; never create one or block on it. When several
+   exist, pick the one for the surface the diff changes, or ask the user.
+4. Rerun the command behind each `--axis break` finding before accepting it,
    and drop any finding you cannot reproduce. Present the reports side by side.
 
 Group accepted findings by file or theme, at most five per group. Every fix
@@ -240,7 +246,9 @@ itself.
 - Read each screenshot or image once, and carry what it shows into briefs as
   text and its path.
 - Turn each line in a report's "Pre-existing" section into a follow-up Work
-  Item or issue instead of launching a fix round.
+  Item or issue instead of launching a fix round. A drive that failed because
+  the verification skill is stale becomes a Work Item that runs
+  `maintain-verification-skill`.
 - Before acceptance, a failed spot-check or a missing piece goes as a follow-up
   to the same Subagent (`recado send NAME`, see `subagents`). It answers with a
   fresh TASK COMPLETE, read again as above.
@@ -292,5 +300,7 @@ decision-first:
    risk.
 4. List branches not yet merged into main and what each waits on, or "none"
    when all are merged, plus skipped Stages and why, and any uncommitted work.
+5. When Review skipped the surface drive for want of a verification skill, end
+   with one line suggesting `/create-verification-skill`.
 
 Point at the Ledger for the full record.

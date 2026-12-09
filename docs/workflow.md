@@ -73,6 +73,13 @@ Defaults the flow leaves implicit:
   change runtime behaviour; it loads `interrogate`, keeps only findings proven
   by a rerunnable command, and the Manager reruns each finding's command before
   accepting it.
+- Every Review brief names the repo's verification skill (`verify-*`) when one
+  exists. Spec drives each acceptance criterion through it when the diff
+  changes a user-facing surface, and Break exercises the surface through it.
+  Without one, Review skips the surface drive and says so, and the Manager's
+  report suggests `/create-verification-skill`. A drive that fails because the
+  verification skill is stale goes under Pre-existing and becomes a
+  `maintain-verification-skill` Work Item.
 - Retro runs a read-only retrospective of a session and writes one report; it
   never edits code and skips Review.
 - Refine is a standalone `zero-tech-debt` cleanup pass on an existing Work Item
