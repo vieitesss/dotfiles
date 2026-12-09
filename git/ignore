@@ -5,3 +5,4 @@
 .agents/briefs/
 .agents/handoff.md
 .agents/.ledger.lock
+.agents/usability/
