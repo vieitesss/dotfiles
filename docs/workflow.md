@@ -59,7 +59,8 @@ flowchart TD
 Defaults the flow leaves implicit:
 
 - The Manager is invoked only when the user is ready to implement. Shaping,
-  design, diagnosis, planning, and shipping happen outside it. After the
+  design, diagnosis (including a `usability` audit, whose findings become Work
+  Items), planning, and shipping happen outside it. After the
   Manager reports, `babysit` owns shipping the PR through conflicts, review
   threads, and CI.
 - Every Build report ends with a Verdict (`VERIFIED`, `NOT VERIFIED`, or
