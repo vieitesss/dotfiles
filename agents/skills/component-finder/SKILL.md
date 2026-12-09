@@ -1,7 +1,6 @@
 ---
 name: component-finder
-description: Find UI elements styled inconsistently across web pages and recommend one shared style for each element kind.
-disable-model-invocation: true
+description: "Find UI elements styled inconsistently across web pages and recommend one shared style for each element kind. Use for /component-finder, 'inconsistent styles', or when two pages style the same element kind differently."
 ---
 
 # Component Finder

@@ -1,7 +1,6 @@
 ---
 name: unslop
-description: Cut AI tells from any writing.
-disable-model-invocation: true
+description: "Cut AI tells from any writing. Use for /unslop, 'unslop this', 'make it sound less AI', or before publishing prose."
 ---
 
 # Unslop

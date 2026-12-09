@@ -1,7 +1,6 @@
 ---
 name: interrogate
-description: "Adversarial review for the Review break axis: try to break a change by running it and report only findings proven by rerunnable command output."
-disable-model-invocation: true
+description: "Adversarial review for the Review break axis: try to break a change by running it and report only findings proven by rerunnable command output. Use for 'try to break this change' outside Review too."
 ---
 
 # Interrogate

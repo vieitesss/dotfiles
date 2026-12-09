@@ -1,7 +1,6 @@
 ---
 name: grilling-frontend-prototyping
-description: Converge on a frontend look through rounds of prototypes and grilling verdicts.
-disable-model-invocation: true
+description: "Converge on a frontend look through rounds of prototypes and grilling verdicts. Use when the user wants to iterate on how a UI should look with throwaway prototypes."
 ---
 
 Run a `/grilling` session, using the `/prototype` skill — each question is asked with prototypes, not words:

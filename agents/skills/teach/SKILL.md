@@ -1,7 +1,6 @@
 ---
 name: teach
-description: Teach the user a new skill or concept, within this workspace.
-disable-model-invocation: true
+description: "Teach the user a new skill or concept, within this workspace. Use for /teach, 'teach me X', or 'explain X so I can do it myself'."
 argument-hint: "What would you like to learn about?"
 ---
 
