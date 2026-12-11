@@ -9,7 +9,7 @@
 #   subagent wait WINDOW|NAME [--idle-seconds N]
 #   subagent close WINDOW|NAME
 #   subagent ledger [--cwd DIR] [--stage STAGE] ITEM STATUS [NOTE]
-#   subagent ledger [--cwd DIR] --goal TEXT | --add|--remove SECTION TEXT
+#   subagent ledger [--cwd DIR] --goal TEXT | --show | --add|--remove SECTION TEXT
 #   subagent ls
 #   subagent cap [N|off]
 #
@@ -107,6 +107,7 @@ Usage:
       Subagent moves to .agents/ledger-archive.md. A late wait never
       overwrites such a status.
   subagent ledger [--cwd DIR] --goal TEXT
+  subagent ledger [--cwd DIR] --show
   subagent ledger [--cwd DIR] --add decisions|questions|operations TEXT
   subagent ledger [--cwd DIR] --add decisions [--item ITEM] TEXT
   subagent ledger [--cwd DIR] --remove decisions|questions|operations TEXT
@@ -114,6 +115,11 @@ Usage:
       (--remove drops the bullets containing TEXT; --item ties a Decision to
       one Work Item, so it archives with that item's row). The CLI is the only
       writer of .agents/ledger.md.
+
+      --show prints the compact Ledger only: the Goal line, the Work Item table,
+      the open Questions, and the Decisions that are session-wide or tagged with
+      an item still in the table. Operations and the Decisions of archived items
+      stay out of it; `cat .agents/ledger.md` prints everything.
 
   subagent ls
       List every open Subagent on this machine: name, Stage (- when ad-hoc),
@@ -452,6 +458,7 @@ update_ledger() { # update_ledger MAIN ACTION ITEM [ARGS...]
     python3 - "$ul_main" "$@" <<'PY'
 import fcntl
 import os
+import re
 import sys
 import tempfile
 
@@ -656,6 +663,40 @@ def format_table(hdr, rows):
     return out
 
 
+def section_body(lines, heading):
+    """The non-blank lines under a `## ` heading of the Ledger."""
+    start = next((i for i, l in enumerate(lines) if l.strip() == heading), None)
+    if start is None:
+        return []
+    end = start + 1
+    while end < len(lines) and not lines[end].startswith("## "):
+        end += 1
+    return [l for l in lines[start + 1 : end] if l.strip()]
+
+
+def compact(lines):
+    """The Ledger's live part: Goal, table, open questions, live Decisions.
+
+    The Manager re-reads this after every compaction. Operations, and the
+    Decisions of items that already left the table, stay one `cat` away."""
+    found = find_table(lines)
+    hdr, rows = (found[2], found[3]) if found else (HEADERS, [])
+    live = [r[0] for r in rows]
+    decisions = []
+    for bullet in section_body(lines, SECTIONS["decisions"]):
+        tag = re.match(r"- \[([^\]]+)\] ", bullet)
+        if tag is None or tag.group(1) in live:
+            decisions.append(bullet)
+    out = [l for l in lines if l.startswith("Goal:")][:1]
+    out += [""] + format_table(hdr, rows)
+    for heading, body in (
+        (SECTIONS["questions"], section_body(lines, SECTIONS["questions"])),
+        (SECTIONS["decisions"], decisions),
+    ):
+        out += ["", heading] + body
+    return "\n".join(out)
+
+
 def write_atomic(path, content):
     fd, tmp = tempfile.mkstemp(prefix=".ledger.", dir=os.path.dirname(path))
     try:
@@ -682,6 +723,10 @@ with open(lock_path, "a+", encoding="utf-8") as lock_fh:
         lines = text.splitlines()
     else:
         lines = ["# Ledger", ""]
+
+    if action == "show":
+        print(compact(lines))
+        sys.exit(0)
 
     if action in ("goal", "add", "remove"):
         write_atomic(ledger_path, "\n".join(edit_text(lines, action, item, rest)) + "\n")
@@ -1657,9 +1702,14 @@ cmd_ledger() {
     ledger_stage=
     ledger_text_action=
     ledger_text_args=()
-    ledger_tag=-
+    ledger_tag=- # a Decision tied to one Work Item; '-' means session-wide
+    ledger_show=
     while [ $# -gt 0 ]; do
         case $1 in
+            --show)
+                ledger_show=1
+                shift
+                ;;
             --cwd | --stage)
                 [ $# -ge 2 ] || die "ledger: $1 needs a value"
                 case $1 in
@@ -1722,6 +1772,18 @@ cmd_ledger() {
                 ;;
         esac
     done
+    if [ -n "$ledger_show" ]; then
+        [ -z "$ledger_text_action" ] && [ $# -eq 0 ] ||
+            die "ledger: --show takes no other argument"
+        ledger_cwd=$(CDPATH='' cd "${ledger_cwd:-$PWD}" && pwd -P) ||
+            die "cwd is not a directory: ${ledger_cwd:-$PWD}"
+        ledger_main=$(main_checkout "$ledger_cwd")
+        [ -n "$ledger_main" ] || ledger_main=$ledger_cwd
+        [ -f "$ledger_main/.agents/ledger.md" ] ||
+            die "no ledger at $ledger_main/.agents/ledger.md"
+        update_ledger "$ledger_main" show -
+        return 0
+    fi
     if [ -n "$ledger_text_action" ]; then
         [ $# -eq 0 ] || die "ledger: --$ledger_text_action takes no ITEM or STATUS"
         ledger_cwd=$(CDPATH='' cd "${ledger_cwd:-$PWD}" && pwd -P) ||

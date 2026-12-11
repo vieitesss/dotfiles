@@ -166,10 +166,17 @@ writes. Beyond rows, it edits the other sections:
 
 ```bash
 subagent ledger [--cwd DIR] --goal TEXT
+subagent ledger [--cwd DIR] --show
 subagent ledger [--cwd DIR] --add decisions|questions|operations TEXT
 subagent ledger [--cwd DIR] --add decisions [--item ITEM] TEXT
 subagent ledger [--cwd DIR] --remove decisions|questions|operations TEXT
 ```
+
+`--show` prints the compact Ledger: the Goal line, the Work Item table, the open
+questions, and only the Decisions that are session-wide or tagged with an item
+still in the table. Read it instead of `cat .agents/ledger.md` after a
+compaction; `cat` stays the way to get Operations and the archived items'
+Decisions too.
 
 `--remove` drops the bullets containing TEXT. `--item` tags a Decision with that
 Work Item, so it moves to the archive with the item's row; an untagged Decision

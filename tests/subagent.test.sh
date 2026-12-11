@@ -400,6 +400,15 @@ $output" ;;
     esac
 }
 
+expect_not_contains() {
+    checks=$((checks + 1))
+    case "$output" in
+        *"$1"*) fail "expected stdout not to contain '$1'; got:
+$output" ;;
+        *) ;;
+    esac
+}
+
 expect_stderr_contains() {
     checks=$((checks + 1))
     case "$error" in
@@ -2031,6 +2040,57 @@ Goal: Ship the widget cleanly.
 [ "$(cat "$ledger_file")" = "$expected" ] ||
     fail "ledger --add/--remove left stray blank lines:
 $(cat "$ledger_file")"
+
+rm -rf "$fixture_tmp"
+
+# --- ledger --show prints Goal, table, open questions, and live Decisions ---
+
+new_fixture
+ledger_file="$fixture_repo/.agents/ledger.md"
+mkdir -p "$fixture_repo/.agents"
+# A live item (widget) and a Decision tagged with one that already archived
+# (gone) sit in the same file: --show keeps the first and drops the second.
+cat > "$ledger_file" <<'LEDGER'
+# Ledger
+
+Goal: Ship the widget cleanly.
+
+| Item   | Stage | Status  | Subagent      | Worktree  |
+| ------ | ----- | ------- | ------------- | --------- |
+| widget | build | running | build-7 win-1 | wt-widget |
+
+## Open questions to user
+
+- which store backend?
+
+## Decisions
+
+- keep the existing API (user, 2026-11-25).
+- [widget] widget uses sqlite (build, 2026-11-25).
+- [gone] gone item picked postgres (build, 2026-11-25).
+
+## Operations
+
+- 2026-11-25: staging flushes nightly.
+LEDGER
+
+run_subagent ledger --show </dev/null
+expect_status 0
+expect_contains 'Goal: Ship the widget cleanly.'
+expect_contains '| widget'
+expect_contains 'which store backend?'
+expect_contains 'keep the existing API'
+expect_contains '[widget] widget uses sqlite'
+expect_not_contains '[gone]'
+expect_not_contains 'staging flushes nightly'
+
+# The compact view is a view only: the file still holds everything, and a
+# stray ITEM is refused rather than quietly ignored.
+expect_file_contains "$ledger_file" ledger '[gone] gone item picked postgres'
+expect_file_contains "$ledger_file" ledger 'staging flushes nightly'
+run_subagent ledger --show widget </dev/null
+expect_nonzero
+expect_stderr_contains 'ledger: --show takes no other argument'
 
 rm -rf "$fixture_tmp"
 
