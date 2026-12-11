@@ -25,10 +25,13 @@ the messages. This skill does not repeat it.
 
 ## Start
 
-1. Read `.agents/ledger.md` at the main checkout's root before any other
-   fetch. If it exists, you are resuming: take up each Work Item at the Stage
-   and status it records. Pull only what the Ledger leaves open, with narrow
-   queries: `gh issue view N --json body,state`,
+1. Before any other fetch, check for `.agents/ledger.md` at the main
+   checkout's root. If it exists, you are resuming: read it with
+   `subagent ledger --show`, not the whole file, and do the same after every
+   compaction. It prints the Goal, the live table, open Questions, and the
+   Decisions that are session-wide or tagged with a live item. Take up each
+   Work Item at the Stage and status it records. Pull only what the Ledger
+   leaves open, with narrow queries: `gh issue view N --json body,state`,
    `gh pr view N --json state,headRefName,statusCheckRollup`. Fetch comments
    only when the Ledger or the body points to one.
 2. Otherwise, in your first message, restate the user's goal and the smallest
@@ -160,6 +163,10 @@ Ledger row automatically. The brief carries:
   as in Review;
 - the decisions it brings back as a Question instead of making.
 
+Name sketch and screenshot paths in the brief for the Subagent to read, with
+what each shows as text. Load an image yourself only when you must judge it,
+and then once.
+
 Leave out what `subagent launch` already tells every Subagent: tool use, free
 ports, processes and secrets it must not touch, and the non-interactive git
 environment (`GIT_EDITOR=true` and the rest). A rule copied into each brief by
@@ -174,7 +181,11 @@ diff base, and the worktree.
 ## Parallel Work Items
 
 Work Items on disjoint code run in parallel, one worktree each. Work Items that
-overlap run in series in one worktree. At most one Subagent edits a worktree at
+overlap run in series in one worktree. Before launching parallel Builds whose
+items may touch the same files, check each pair of branches with
+`git merge-tree --write-tree BRANCH_A BRANCH_B` (exit status 1 means a
+conflict), or predict overlap from the files the briefs name when a branch has
+no commits yet. Run overlapping items in series. At most one Subagent edits a worktree at
 a time; read-only Stages (Research, Review, Retro) may share one. Run at most
 two concurrent builds per provider, or stagger launches, to avoid rate limits.
 A cap on open Subagents across Managers is `subagent cap`, enforced at launch
@@ -204,11 +215,16 @@ Retro. Each round gets fresh Subagents, one per axis:
      `--axis spec` so a spec pass cannot mask a code-shape failure.
    Each brief carries the diff command, the commit list, and the spec or
    standards sources.
-3. Once per session, look for a verify skill at the main checkout's root with
-   `ls "$(git rev-parse --path-format=absolute --git-common-dir)/../.agents/skills/verify-"*/SKILL.md`
-   and in the worktree in case it is tracked. Name the skill by absolute path
-   in every Review brief, because worktrees have no untracked `.agents/` files.
-   Review drives the app from the Work Item's worktree, its `--cwd`, so it runs
+3. Once per session, find the verify skill. Look in the worktree first, at
+   `.claude/skills/verify-*/SKILL.md` and `.agents/skills/verify-*/SKILL.md`.
+   Fall back to the main checkout's untracked copy with
+   `ls "$(git rev-parse --path-format=absolute --git-common-dir)/../.agents/skills/verify-"*/SKILL.md`.
+   Name the skill in every Review brief: by worktree-relative path when it is
+   tracked, by absolute path when it is untracked, because worktrees have no
+   untracked files. Before the first Review that drives the app, run the
+   skill's selftest when it has one (for forge-view, `fvv selftest`). A FAIL
+   becomes a Work Item that runs `maintain-verification-skill`, and no Review
+   drives the app until it is merged. Review drives the app from the Work Item's worktree, its `--cwd`, so it runs
    the branch's code and its own sandbox or store, never main's or another
    front end's. When none exists, the brief says "no verify skill: skip the
    surface drive"; never create one or block on it. When several exist, pick
@@ -219,7 +235,9 @@ Retro. Each round gets fresh Subagents, one per axis:
 Group accepted findings by file or theme, at most five per group. Every fix
 group goes to **Build** (Spec and quality alike), must-fix groups
 first, in a fresh Subagent whose brief points at the review report, the diff
-base, and the worktree. When Review proved a must-fix with a browser or
+base, and the worktree. Every fix-round brief starts with "merge main into the
+branch first", so the fix lands on current main and no Build runs only to
+merge. When Review proved a must-fix with a browser or
 scripted repro spec, tell Build to move it into the repo's committed e2e suite
 next to the code fix so the gate or e2e run checks it. Pre-existing bugs that
 already behaved the same on `main` (not regressions of this diff) become a
@@ -229,7 +247,9 @@ Run **one** verification Review whenever a fix round addressed must-fix
 findings, scoped strictly to whether the fix diff resolved the original
 findings without regressing them (do not skip it on multi-file fixes, and never
 launch `r3`/`r4` Review rounds). When the fix moved a spec into the repo's e2e
-suite, tell verification Review to run that suite. If that verification Review
+suite, tell verification Review to run that suite. When the round's diff,
+merge included, only changes import blocks or appends tests, the verification
+Review checks `git diff --stat` and the gate instead of driving the app. If that verification Review
 still returns findings:
 
 - **Non-blocking findings:** create one follow-up issue listing them and merge.
@@ -259,8 +279,6 @@ itself.
   in its own background call, then end your turn.
 - Check for processes a Stage left running by exact name, `pgrep -x NAME`; a
   bare `pgrep NAME` also matches every process whose name contains it.
-- Read each screenshot or image once, and carry what it shows into briefs as
-  text and its path.
 - Turn each line in a report's "Pre-existing" section into a follow-up Work
   Item or issue instead of launching a fix round. A drive that failed because
   the verification skill is stale becomes a Work Item that runs
