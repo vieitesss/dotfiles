@@ -72,9 +72,11 @@ median=$(pick $(( (count + 1) / 2 )))
 p95=$(pick $(( count > 0 ? (count * 95 + 99) / 100 : 1 )))
 max=$(pick "$count")
 
+json_str() { local s=${1//\\/\\\\}; printf '%s' "${s//\"/\\\"}"; }
+
 printf '{\n'
-printf '  "command": "%s",\n' "$(sed 's/["\\]/\\&/g' <<<"$*")"
-printf '  "size": "%s",\n  "ready": "%s",\n' "$size" "$(sed 's/["\\]/\\&/g' <<<"$ready")"
+printf '  "command": "%s",\n' "$(json_str "$*")"
+printf '  "size": "%s",\n  "ready": "%s",\n' "$size" "$(json_str "$ready")"
 printf '  "runs": %s,\n  "neverUsable": %s,\n' "$runs" "$failed"
 printf '  "timeToUsableMs": {"median": %s, "p95": %s, "max": %s},\n' "$median" "$p95" "$max"
 printf '  "fullWidthLines": %s' "$full_lines"
