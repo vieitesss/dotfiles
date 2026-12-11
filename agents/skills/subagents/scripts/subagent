@@ -9,7 +9,7 @@
 #   subagent wait WINDOW|NAME [--idle-seconds N]
 #   subagent close WINDOW|NAME
 #   subagent ledger [--cwd DIR] [--stage STAGE] ITEM STATUS [NOTE]
-#   subagent ledger [--cwd DIR] --goal TEXT | --add|--remove SECTION TEXT
+#   subagent ledger [--cwd DIR] --goal TEXT | --show | --add|--remove SECTION TEXT
 #   subagent ls
 #   subagent cap [N|off]
 #
@@ -26,6 +26,19 @@ STARTUP_POLLS=12 # three seconds the Rex child must survive to count as launched
 REAP_GRACE=3    # seconds a leftover process gets between SIGINT and SIGTERM
 REAP_POLL=0.2
 
+# What a harness prints when it cannot work: quota and rate limits, provider and
+# network failures, and Claude's folder-trust prompt. The strings are sampled
+# from the installed agy, claude, and pi binaries.
+#
+# Only the harness's own error lines count, so each alternative starts the line:
+# agy and Claude print their quota and trust sentences on their own, and pi,
+# claude, and opencode frame a provider failure with `Error:` or `API Error:`.
+# Ordinary work that merely contains a pattern word - a test name such as
+# `PASS test_api_error_mapping (API Error 500 fixture)`, a `grep -n overloaded`
+# hit - does not start that way, so it keeps the window alive, not stalled.
+HARNESS_ERROR_PATTERN='^[[:space:]]*(quota (has been exceeded|exceeded|exhausted)|do you trust (this folder|the files in this folder)|(error|api error)[: ].*(quota|rate.?limit|usage limit|insufficient_quota|overloaded|network error|fetch failed|econnreset|etimedout|server error|service unavailable|invalid api key|unauthori[sz]ed|forbidden))'
+HARNESS_ERROR_LINES=20 # the window's last lines: where the harness itself prints
+
 # The prompt travels through a temp file because Rex rejects over-long
 # commands. The child reads it, deletes it, then execs the agent with the
 # prompt as its last argument; a trailing -- (where the harness supports it)
@@ -38,7 +51,7 @@ CHILD_SCRIPT='if ! prompt=$(cat "$1"); then printf "%s\n" "[subagent] cannot rea
 HOUSE_RULES="Use the read and edit tools for files (not python heredocs or bash cat). Scope diffs and batched reads (\`git diff --stat\` first, bounded line ranges); in codemode, summarize or filter in JS so each call returns under ~10 KB (matching lines or <=80-line slices, never raw multi-file dumps). Start a server only on a port the OS picks (port 0), never on a fixed one; never stop a process you did not start; never print \`.env\` or another secrets file. Never use \`git stash\`: the stash is shared by every worktree of the repo; set work aside with a commit on your branch or a copy outside the repo."
 
 # What every Stage Subagent is told, whichever Stage it runs.
-SUBAGENT_RULES="The Manager runs the workflow; you run this one Stage and report. Open the report with a summary block of at most 10 lines: verdict (or outcome), what changed, must-fix count, decisions needed, environment problems count; then \`## \` sections carrying the detail. Send the Manager two kinds of message only: the completion report, and questions. The brief's done criterion is the whole bar: add no gate, check, or scope above it. A problem that behaves the same on the diff base goes in the report under \"Pre-existing\", one line each, never as a finding or a fix. A tool, command, credential, file, or service that failed, hung, or misbehaved while you worked, even one you worked around, goes in the report under \"Environment problems\", one line each with the command and the output it gave; one that blocks the Stage is a question instead. A reversible implementation choice is yours to make: make it and list it under \"Choices made\" with its reason. Product and irreversible choices stay questions: ask, end your turn, and wait for the answer, which arrives as your next prompt. After you report, a new prompt from the Manager is a follow-up: apply it, update your report file, and report again. Delegating belongs to the Manager, so do every part of this Stage yourself. Reporting is part of every Stage, a read-only one included: run the reporting command even though it writes temporary files. Do not use intercom or your harness's built-in subagent, swarm, or messaging tools, do not poll, and do not read other sessions. $HOUSE_RULES"
+SUBAGENT_RULES="The Manager runs the workflow; you run this one Stage and report. Open the report with a summary block of at most 10 lines: verdict (or outcome), what changed, must-fix count, decisions needed, environment problems count; then \`## \` sections carrying the detail. Send the Manager two kinds of message only: the completion report, and questions. The brief's done criterion is the whole bar: add no gate, check, or scope above it. A problem that behaves the same on the diff base goes in the report under \"Pre-existing\", one line each, never as a finding or a fix. Every report carries a fixed \`## Environment problems\` heading, with \`none\` under it when there are none: a tool, command, credential, file, or service that failed, hung, or misbehaved while you worked, even one you worked around, goes there, one line each with the command and the output it gave; one that blocks the Stage is a question instead. A reversible implementation choice is yours to make: make it and list it under \"Choices made\" with its reason. Product and irreversible choices stay questions: ask, end your turn, and wait for the answer, which arrives as your next prompt. After you report, a new prompt from the Manager is a follow-up: apply it, update your report file, and report again. Delegating belongs to the Manager, so do every part of this Stage yourself. Reporting is part of every Stage, a read-only one included: run the reporting command even though it writes temporary files. Do not use intercom or your harness's built-in subagent, swarm, or messaging tools, do not poll, and do not read other sessions. $HOUSE_RULES"
 
 # What an ad-hoc Subagent (launched without --stage) is told.
 ADHOC_RULES="The calling agent coordinates the work; you run this task and report. Send it two kinds of message only: the completion report, and questions. A decision the brief leaves open is a question: ask it, end your turn, and wait for the answer, which arrives as your next prompt. After you report, a new prompt is a follow-up: apply it, update your report file, and report again. Do every part of this task yourself. Reporting is part of every task, a read-only one included: run the reporting command even though it writes temporary files. Do not use intercom or your harness's built-in subagent, swarm, or messaging tools, do not poll, and do not read other sessions. $HOUSE_RULES"
@@ -54,7 +67,8 @@ Prepare and launch a Subagent in a Rex window.
 
 Usage:
   subagent stages
-      Print each Stage with its default harness, model, effort and skills.
+      Print each Stage with its default harness, model, effort, fallback
+      profile, and skills.
 
   subagent launch [--stage STAGE [--axis AXIS]] --item ITEM [--cwd DIR]
                   [--harness HARNESS] [--model ROLE|MODEL] [--effort EFFORT] < BRIEF
@@ -62,6 +76,15 @@ Usage:
       {"name", "window", "block", "report"} as JSON. The brief comes on stdin.
       --stage selects a Stage's skills, role prompt, and default model profile.
           Omit --stage for an ad-hoc Subagent with no Stage skills injected.
+      A preflight runs before the window opens: when the resolved harness cannot
+      work now (agy quota spent), the launch switches to the Stage's fallback
+      profile, or fails with the reason when the Stage has none or the caller
+      chose a harness or a model id. A fallback keeps an explicit --effort; a
+      role given with --model only loads a profile, so it does not block one.
+      A fallback is recorded: the JSON gains
+      "fallback":{"from":"HARNESS/MODEL/EFFORT","to":...,"reason":...}
+      for the switch, and the Ledger's Operations section gains one dated line
+      through the same call `subagent ledger --add operations` makes.
       --axis is required by --stage review, and rejected otherwise.
       --cwd defaults to the current directory.
       --harness overrides the harness: pi, agy, claude, or opencode.
@@ -77,7 +100,12 @@ Usage:
       message arrives in recado inbox, the Subagent process exits, or the
       Subagent stays idle in recado agents for SECONDS (default 60). Updates
       the item's Ledger row to reported, stalled, or exited, and prints
-      {"window", "name", "report", "reason"} as JSON.
+      {"window", "name", "report", "reason"} as JSON. It returns early with
+      reason harness-error and the matching "line" when the window's final
+      screen shows a quota, rate-limit, provider, network, or folder-trust
+      error on a line the harness itself printed; ordinary work that merely
+      contains such a word keeps the wait going. "line" is present for a
+      harness-error result only.
 
   subagent close WINDOW|NAME
       Close the Subagent's Rex window, clear its entry from the Ledger's
@@ -93,6 +121,7 @@ Usage:
       Subagent moves to .agents/ledger-archive.md. A late wait never
       overwrites such a status.
   subagent ledger [--cwd DIR] --goal TEXT
+  subagent ledger [--cwd DIR] --show
   subagent ledger [--cwd DIR] --add decisions|questions|operations TEXT
   subagent ledger [--cwd DIR] --add decisions [--item ITEM] TEXT
   subagent ledger [--cwd DIR] --remove decisions|questions|operations TEXT
@@ -100,6 +129,11 @@ Usage:
       (--remove drops the bullets containing TEXT; --item ties a Decision to
       one Work Item, so it archives with that item's row). The CLI is the only
       writer of .agents/ledger.md.
+
+      --show prints the compact Ledger only: the Goal line, the Work Item table,
+      the open Questions, and the Decisions that are session-wide or tagged with
+      an item still in the table. Operations and the Decisions of archived items
+      stay out of it; `cat .agents/ledger.md` prints everything.
 
   subagent ls
       List every open Subagent on this machine: name, Stage (- when ad-hoc),
@@ -192,7 +226,10 @@ model_value_known() { # model_value_known TEXT: non-empty, no whitespace
     esac
 }
 
-load_profile() { # load_profile ROLE: set profile_harness, profile_model, profile_effort
+load_profile() { # load_profile ROLE: set profile_* and, if it has one, profile_fallback_*
+    profile_fallback_harness=
+    profile_fallback_model=
+    profile_fallback_effort=
     case $1 in
         builder)
             profile_harness=pi
@@ -203,6 +240,11 @@ load_profile() { # load_profile ROLE: set profile_harness, profile_model, profil
             profile_harness=agy
             profile_model=gemini-4-neon-medium
             profile_effort=medium
+            # The owner's choice on 2026-12-11, when the agy Gemini quota ran
+            # out: writing does not need agy, and Claude can still write.
+            profile_fallback_harness=claude
+            profile_fallback_model=claude-opus-5-5
+            profile_fallback_effort=medium
             ;;
         critic)
             profile_harness=claude
@@ -213,6 +255,15 @@ load_profile() { # load_profile ROLE: set profile_harness, profile_model, profil
     esac
 }
 
+fallback_label() { # fallback_label: the profile a Stage falls back to, or -
+    if [ -n "$profile_fallback_harness" ]; then
+        printf '%s/%s/%s' "$profile_fallback_harness" "$profile_fallback_model" \
+            "$profile_fallback_effort"
+    else
+        printf '%s' -
+    fi
+}
+
 print_stages() {
     for stage in research build write refine review retro; do
         load_stage "$stage"
@@ -221,9 +272,9 @@ print_stages() {
             [ -z "$axis" ] || load_stage "$stage" "$axis"
             label=$stage
             [ -z "$axis" ] || label="$stage --axis $axis"
-            printf '%-24s harness %-10s model %-36s effort %-8s skills %s\n' \
+            printf '%-24s harness %-10s model %-36s effort %-8s fallback %-30s skills %s\n' \
                 "$label" "$profile_harness" "$profile_model" "$profile_effort" \
-                "${skill_names// /, }"
+                "$(fallback_label)" "${skill_names// /, }"
         done
     done
 }
@@ -421,6 +472,7 @@ update_ledger() { # update_ledger MAIN ACTION ITEM [ARGS...]
     python3 - "$ul_main" "$@" <<'PY'
 import fcntl
 import os
+import re
 import sys
 import tempfile
 
@@ -625,6 +677,40 @@ def format_table(hdr, rows):
     return out
 
 
+def section_body(lines, heading):
+    """The non-blank lines under a `## ` heading of the Ledger."""
+    start = next((i for i, l in enumerate(lines) if l.strip() == heading), None)
+    if start is None:
+        return []
+    end = start + 1
+    while end < len(lines) and not lines[end].startswith("## "):
+        end += 1
+    return [l for l in lines[start + 1 : end] if l.strip()]
+
+
+def compact(lines):
+    """The Ledger's live part: Goal, table, open questions, live Decisions.
+
+    The Manager re-reads this after every compaction. Operations, and the
+    Decisions of items that already left the table, stay one `cat` away."""
+    found = find_table(lines)
+    hdr, rows = (found[2], found[3]) if found else (HEADERS, [])
+    live = [r[0] for r in rows]
+    decisions = []
+    for bullet in section_body(lines, SECTIONS["decisions"]):
+        tag = re.match(r"- \[([^\]]+)\] ", bullet)
+        if tag is None or tag.group(1) in live:
+            decisions.append(bullet)
+    out = [l for l in lines if l.startswith("Goal:")][:1]
+    out += [""] + format_table(hdr, rows)
+    for heading, body in (
+        (SECTIONS["questions"], section_body(lines, SECTIONS["questions"])),
+        (SECTIONS["decisions"], decisions),
+    ):
+        out += ["", heading] + body
+    return "\n".join(out)
+
+
 def write_atomic(path, content):
     fd, tmp = tempfile.mkstemp(prefix=".ledger.", dir=os.path.dirname(path))
     try:
@@ -651,6 +737,10 @@ with open(lock_path, "a+", encoding="utf-8") as lock_fh:
         lines = text.splitlines()
     else:
         lines = ["# Ledger", ""]
+
+    if action == "show":
+        print(compact(lines))
+        sys.exit(0)
 
     if action in ("goal", "add", "remove"):
         write_atomic(ledger_path, "\n".join(edit_text(lines, action, item, rest)) + "\n")
@@ -763,6 +853,39 @@ with open(lock_path, "a+", encoding="utf-8") as lock_fh:
 PY
 }
 
+# --------------------------------------------------------------- preflight
+
+# A harness that cannot work right now must not get a window and a Stage to
+# fail in later: the agy Gemini quota ran out mid-session. Claude's folder-trust
+# prompt is not preflighted: ~/.claude.json does not say which folders Claude
+# will accept, and `wait` sees the prompt on the screen when it does appear.
+harness_preflight() { # harness_preflight HARNESS MODEL: '' when usable now
+    case $1 in
+        agy) agy_preflight "$2" ;;
+        *) return 0 ;;
+    esac
+}
+
+agy_preflight() { # agy_preflight MODEL: '' when the account has quota left for MODEL
+    if ! ap_usage=$(agy usage 2>&1); then
+        printf 'agy usage failed: %s\n' "$(printf '%s\n' "$ap_usage" | head -n 1)"
+        return 0
+    fi
+    # `agy usage` prints one tab-separated row per quota bucket, for example
+    #   Gemini Models<TAB>Weekly Limit Remaining<TAB>0%<TAB>2026-12-12T21:54:19Z
+    if ap_bucket=$(printf '%s\n' "$ap_usage" | python3 -c 'import sys
+model = sys.argv[1].split("-", 1)[0].lower()
+for row in sys.stdin:
+    group, metric, remaining = (row.rstrip("\n").split("\t") + ["", "", ""])[:3]
+    if model in group.lower() and "limit remaining" in metric.lower():
+        if remaining.strip() == "0%":
+            print(group + " " + metric)
+            sys.exit(0)
+sys.exit(1)' "$1"); then
+        printf 'agy quota exhausted: %s\n' "$ap_bucket"
+    fi
+}
+
 # ------------------------------------------------------------------ launch
 
 cmd_launch() {
@@ -775,8 +898,12 @@ cmd_launch() {
     override_harness_set=0
     override_model=
     override_model_set=0
+    override_model_role=0
     override_effort=
     override_effort_set=0
+    fallback_from=
+    fallback_to=
+    fallback_reason=
     while [ $# -gt 0 ]; do
         flag=
         value=
@@ -833,6 +960,7 @@ cmd_launch() {
             harness=$profile_harness
             model=$profile_model
             effort=$profile_effort
+            override_model_role=1
         elif model_value_known "$override_model"; then
             model=$override_model
         else
@@ -876,6 +1004,42 @@ cmd_launch() {
 "
     done
     [ -z "$missing" ] || die "skills not installed for $cwd:$missing"
+
+    # Cheap, and before any window opens: a harness that cannot work now fails
+    # here in seconds, with the reason, instead of in the window minutes later.
+    # A Stage whose profile the caller did not choose switches to its fallback.
+    # A harness or a model id on the command line is a choice of the caller's,
+    # never quietly replaced; a role name only loads a profile, so it does not
+    # stand in the way of that profile's fallback.
+    chosen=0
+    if [ "$override_harness_set" -eq 1 ]; then
+        chosen=1
+    elif [ "$override_model_set" -eq 1 ] && [ "$override_model_role" -eq 0 ]; then
+        chosen=1
+    fi
+    preflight_reason=$(harness_preflight "$harness" "$model")
+    if [ -n "$preflight_reason" ] && [ "$chosen" -eq 0 ] &&
+        [ -n "$profile_fallback_harness" ]; then
+        # The profile the caller was about to get is what the record calls
+        # "from"; what runs is "to".
+        fallback_from="$harness/$model/$effort"
+        fallback_reason=$preflight_reason
+        harness=$profile_fallback_harness
+        model=$profile_fallback_model
+        # The harness and the model switch; an explicit --effort stays, because
+        # it is the caller's own choice.
+        [ "$override_effort_set" -eq 1 ] || effort=$profile_fallback_effort
+        fallback_to="$harness/$model/$effort"
+        printf '[subagent] %s; falling back to %s/%s/%s\n' "$preflight_reason" \
+            "$harness" "$model" "$effort" >&2
+        preflight_reason=$(harness_preflight "$harness" "$model")
+    fi
+    if [ -n "$preflight_reason" ]; then
+        if [ "$chosen" -eq 1 ] && [ -n "$profile_fallback_harness" ]; then
+            preflight_reason="$preflight_reason (chosen on the command line, not replaced by the fallback)"
+        fi
+        die "harness preflight failed: $preflight_reason"
+    fi
 
     rex_cmd=$(find_rex) || die "rex not found on PATH or in REX_BIN_DIR"
     [ -n "${REX_BLOCK:-}" ] ||
@@ -1034,9 +1198,22 @@ print(json.load(sys.stdin)["block_ids"][0])') || die "cannot read rex window new
             printf '[subagent] cannot update the ledger for %s; %s is running\n' "$item" "$name" >&2
     fi
 
+    # The switch outlives the launch line: a dated Operations line says which
+    # profile could not run and what ran instead, through the same call
+    # `subagent ledger --add operations` makes.
+    if [ -n "$fallback_from" ]; then
+        update_ledger "$main" add - operations \
+            "$(date +%Y-%m-%d): $item ${stage_label:-ad-hoc} fell back from $fallback_from to $fallback_to: $fallback_reason" ||
+            printf '[subagent] cannot record the fallback for %s in the ledger\n' "$item" >&2
+    fi
+
     python3 -c 'import json, sys
-print(json.dumps(dict(zip(("name", "window", "block", "report"), sys.argv[1:])), separators=(",", ":")))' \
-        "$name" "$window" "$block" "$report"
+out = dict(zip(("name", "window", "block", "report"), sys.argv[1:5]))
+if sys.argv[5]:
+    out["fallback"] = {"from": sys.argv[5], "to": sys.argv[6], "reason": sys.argv[7]}
+print(json.dumps(out, separators=(",", ":")))' \
+        "$name" "$window" "$block" "$report" \
+        "$fallback_from" "$fallback_to" "$fallback_reason"
 }
 
 # ------------------------------------------------------------------- close
@@ -1361,6 +1538,16 @@ cmd_close() {
 
 # -------------------------------------------------------------------- wait
 
+harness_error_line() { # harness_error_line BLOCK: the error line on the block's final screen
+    he_screen=$("$rex_cmd" --autostart=false capture -b "$1" --trim --unwrap 2>/dev/null) ||
+        return 1
+    [ -n "$he_screen" ] || return 1
+    # Only the end of the visible screen, never scrollback: a Subagent that
+    # prints "quota exceeded" while reading code must not trip this.
+    printf '%s\n' "$he_screen" | tail -n "$HARNESS_ERROR_LINES" |
+        grep -Eim1 "$HARNESS_ERROR_PATTERN"
+}
+
 wait_inbox_complete() { # wait_inbox_complete CALLER NAME REPORT
     wi_json=$(recado inbox --as "$1" --json 2>/dev/null) || return 1
     [ -n "$wi_json" ] || return 1
@@ -1467,10 +1654,19 @@ cmd_wait() {
     poll_interval=${SUBAGENT_WAIT_POLL:-2}
     idle_since=
     reason=
+    error_line=
     while :; do
         alive=1
         still_alive "$block" || alive=0
         if [ ! -s "$report" ]; then
+            # A harness that cannot work waits forever, and the idle timeout
+            # needs a report, so read the final screen on every poll and name the
+            # error now. It outranks "exited without a report": the screen says
+            # why it never got that far.
+            if error_line=$(harness_error_line "$block"); then
+                reason='harness-error'
+                break
+            fi
             if [ "$alive" -eq 0 ]; then
                 if [ -n "$ledger_main" ] && [ -n "$item" ] && [ "$stage_label" != "-" ]; then
                     update_ledger "$ledger_main" wait "$item" "exited (no report)" "" ||
@@ -1506,7 +1702,7 @@ cmd_wait() {
     if [ -n "$ledger_main" ] && [ -n "$item" ] && [ "$stage_label" != "-" ]; then
         case $reason in
             inbox) ledger_status=reported ;;
-            idle) ledger_status=stalled ;;
+            idle | harness-error) ledger_status=stalled ;;
             exited) ledger_status=exited ;;
             *) ledger_status=$reason ;;
         esac
@@ -1515,8 +1711,37 @@ cmd_wait() {
     fi
 
     python3 -c 'import json, sys
-print(json.dumps(dict(zip(("window", "name", "report", "reason"), sys.argv[1:])), separators=(",", ":")))' \
-        "$window" "$name" "$report" "$reason"
+
+def env_problems(path):
+    """Environment problem lines in the report: 0 when the heading is absent."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return 0
+    count = 0
+    inside = False
+    for line in lines:
+        if line.startswith("## "):
+            inside = line[3:].strip().lower() == "environment problems"
+        elif inside:
+            # Fence lines, list markers, emphasis and trailing punctuation are
+            # formatting, not problems: normalise them away before deciding.
+            text = line.strip()
+            if text.startswith("```"):
+                continue
+            text = text.lstrip("-*>").strip().strip("_*").rstrip(".!:;,").strip().lower()
+            if text and text not in ("none", "none found", "no problems"):
+                count += 1
+    return count
+
+out = dict(zip(("window", "name", "report", "reason"), sys.argv[1:5]))
+out["env_problems"] = env_problems(sys.argv[3])
+# Only a harness error names a line; every other result has no line to report.
+if len(sys.argv) > 5 and sys.argv[5]:
+    out["line"] = sys.argv[5]
+print(json.dumps(out, separators=(",", ":")))' \
+        "$window" "$name" "$report" "$reason" "${error_line:-}"
 }
 
 # ------------------------------------------------------------------ ledger
@@ -1526,9 +1751,14 @@ cmd_ledger() {
     ledger_stage=
     ledger_text_action=
     ledger_text_args=()
-    ledger_tag=-
+    ledger_tag=- # a Decision tied to one Work Item; '-' means session-wide
+    ledger_show=
     while [ $# -gt 0 ]; do
         case $1 in
+            --show)
+                ledger_show=1
+                shift
+                ;;
             --cwd | --stage)
                 [ $# -ge 2 ] || die "ledger: $1 needs a value"
                 case $1 in
@@ -1591,6 +1821,18 @@ cmd_ledger() {
                 ;;
         esac
     done
+    if [ -n "$ledger_show" ]; then
+        [ -z "$ledger_text_action" ] && [ $# -eq 0 ] ||
+            die "ledger: --show takes no other argument"
+        ledger_cwd=$(CDPATH='' cd "${ledger_cwd:-$PWD}" && pwd -P) ||
+            die "cwd is not a directory: ${ledger_cwd:-$PWD}"
+        ledger_main=$(main_checkout "$ledger_cwd")
+        [ -n "$ledger_main" ] || ledger_main=$ledger_cwd
+        [ -f "$ledger_main/.agents/ledger.md" ] ||
+            die "no ledger at $ledger_main/.agents/ledger.md"
+        update_ledger "$ledger_main" show -
+        return 0
+    fi
     if [ -n "$ledger_text_action" ]; then
         [ $# -eq 0 ] || die "ledger: --$ledger_text_action takes no ITEM or STATUS"
         ledger_cwd=$(CDPATH='' cd "${ledger_cwd:-$PWD}" && pwd -P) ||

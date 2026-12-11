@@ -37,10 +37,14 @@ new_fixture() {
     fixture_claude_log="$fixture_tmp/claude.log"
     fixture_claude_env="$fixture_tmp/claude-env"
     fixture_opencode_log="$fixture_tmp/opencode.log"
+    fixture_capture=
+    fixture_agy_usage=
+    fixture_agy_usage_fail=
     fixture_stderr="$fixture_tmp/stderr"
     fixture_state="$fixture_tmp/state"
     fixture_process=
     fixture_exited=
+    fixture_alive_polls=
     fixture_close_fail=
     fixture_close_error=
     fixture_close_refusal=
@@ -100,6 +104,18 @@ case "$1 ${2:-}" in
         printf '{"window_id":"win-%s","block_ids":["blk-%s"]}\n' "$n" "$n"
         ;;
     'block call')
+        # REX_STUB_ALIVE_POLLS keeps every block alive for N calls, then exits
+        # them: a window that stays busy for a while and then dies.
+        if [ -n "${REX_STUB_ALIVE_POLLS:-}" ]; then
+            calls=$(($(cat "$REX_STUB_LOG.calls" 2>/dev/null || echo 0) + 1))
+            printf '%s\n' "$calls" >"$REX_STUB_LOG.calls"
+            if [ "$calls" -le "$REX_STUB_ALIVE_POLLS" ]; then
+                printf '{"last_exit":null}\n'
+            else
+                printf '{"last_exit":0}\n'
+            fi
+            exit 0
+        fi
         # REX_STUB_EXITED names the blocks whose agent has exited.
         case " ${REX_STUB_EXITED:-} " in
             *" ${4:-} "*)
@@ -114,7 +130,12 @@ case "$1 ${2:-}" in
         fi
         ;;
     'capture '*)
-        printf 'simulated agent crash on startup\n'
+        # REX_STUB_CAPTURE stands in for what the window's final screen shows.
+        if [ -n "${REX_STUB_CAPTURE:-}" ]; then
+            printf '%s\n' "$REX_STUB_CAPTURE"
+        else
+            printf 'simulated agent crash on startup\n'
+        fi
         ;;
     'window close')
         if [ "${REX_STUB_CLOSE_FAIL:-}" = 1 ]; then
@@ -173,11 +194,27 @@ exit 1
 STUB
 
     # agy stub: record what the child delivers, its environment, and whether
-    # the prompt arrives as the value of -i.
+    # the prompt arrives as the value of -i. `agy usage` answers the preflight's
+    # quota question; the default sample is real, with quota left.
     cat > "$fixture_bin/agy" <<'STUB'
 #!/usr/bin/env bash
 set -eu
 [ "${PATH%%:*}" = "$STUB_BIN" ] || exit 99
+if [ "${1:-}" = usage ]; then
+    if [ "${AGY_STUB_USAGE_FAIL:-}" = 1 ]; then
+        printf 'Error: cannot reach the quota service\n' >&2
+        exit 1
+    fi
+    if [ -n "${AGY_STUB_USAGE:-}" ]; then
+        printf '%s\n' "$AGY_STUB_USAGE"
+    else
+        printf 'Gemini Models\tWeekly Limit Remaining\t100%%\t1970-01-01T00:00:00Z\n'
+        printf 'Gemini Models\tFive Hour Limit Remaining\tdisabled\t\n'
+        printf 'Claude and GPT models\tWeekly Limit Remaining\t100%%\t1970-01-01T00:00:00Z\n'
+        printf 'Claude and GPT models\tFive Hour Limit Remaining\t100%%\t1970-01-01T00:00:00Z\n'
+    fi
+    exit 0
+fi
 prompt=
 while [ "$#" -gt 0 ]; do
     case $1 in
@@ -307,6 +344,9 @@ run_subagent() { # run_subagent ARGS... < BRIEF
             AGY_STUB_LOG="$fixture_agy_log" \
             AGY_STUB_PROMPT="$fixture_prompt" \
             AGY_STUB_ENV="$fixture_agy_env" \
+            AGY_STUB_USAGE="$fixture_agy_usage" \
+            AGY_STUB_USAGE_FAIL="$fixture_agy_usage_fail" \
+            REX_STUB_CAPTURE="$fixture_capture" \
             CLAUDE_STUB_LOG="$fixture_claude_log" \
             CLAUDE_STUB_PROMPT="$fixture_prompt" \
             CLAUDE_STUB_ENV="$fixture_claude_env" \
@@ -314,6 +354,7 @@ run_subagent() { # run_subagent ARGS... < BRIEF
             OPENCODE_STUB_PROMPT="$fixture_prompt" \
             REX_STUB_PROCESS="$fixture_process" \
             REX_STUB_EXITED="$fixture_exited" \
+            REX_STUB_ALIVE_POLLS="$fixture_alive_polls" \
             REX_STUB_CLOSE_FAIL="$fixture_close_fail" \
             REX_STUB_CLOSE_ERROR="$fixture_close_error" \
             REX_STUB_CLOSE_REFUSAL="$fixture_close_refusal" \
@@ -348,6 +389,15 @@ expect_contains() {
         *"$1"*) ;;
         *) fail "expected stdout to contain '$1'; got:
 $output" ;;
+    esac
+}
+
+expect_not_contains() {
+    checks=$((checks + 1))
+    case "$output" in
+        *"$1"*) fail "expected stdout not to contain '$1'; got:
+$output" ;;
+        *) ;;
     esac
 }
 
@@ -506,6 +556,16 @@ expect_row_contains build 'skills tdd, coding'
 expect_row_contains write 'skills writing-for-agents, unslop'
 expect_row_contains refine 'skills zero-tech-debt, principles'
 expect_row_contains 'review --axis break' 'skills interrogate'
+# A Stage's fallback profile is printed beside it, so a Manager can see what a
+# preflight failure will launch instead. The writer role has one, so the Stages
+# that run it do; the others have none.
+for label in write retro; do
+    expect_row_contains "$label" 'fallback claude/claude-opus-5-5/medium'
+done
+for label in research build refine 'review --axis spec' 'review --axis quality' \
+    'review --axis break'; do
+    expect_row_contains "$label" 'fallback -'
+done
 
 rm -rf "$fixture_tmp"
 
@@ -647,7 +707,13 @@ for stage_pair in research: build: write: refine: review:spec review:quality rev
     expect_prompt_contains 'add no gate, check, or scope above it'
     expect_prompt_contains 'Pre-existing'
     expect_prompt_contains 'one line each, never as a finding or a fix'
-    expect_prompt_contains 'goes in the report under "Environment problems"'
+    # Environment trouble is the evidence the Manager's friction pass and Retro
+    # work from, so every report carries a fixed heading for it and says "none"
+    # when there is nothing to report; `wait` counts those lines.
+    # shellcheck disable=SC2016 # the backticks are the rule's own text.
+    expect_prompt_contains 'Every report carries a fixed `## Environment problems` heading'
+    # shellcheck disable=SC2016 # the backticks are the rule's own text.
+    expect_prompt_contains 'with `none` under it when there are none'
     expect_prompt_contains 'even one you worked around'
     expect_prompt_contains 'make it and list it under "Choices made" with its reason'
     expect_prompt_contains 'Product and irreversible choices stay questions: ask, end your turn, and wait for the answer'
@@ -1538,6 +1604,180 @@ expect_stderr_contains 'ran in the main checkout'
 
 rm -rf "$fixture_tmp"
 
+# --- launch does not preflight Claude's folder trust -----------------------
+
+# Claude Code records folder trust per start directory in ~/.claude.json, but a
+# folder with no record is one Claude already runs in and asks nothing about,
+# so launch preflights nothing for claude. A trust prompt that does appear is
+# caught by wait.
+new_fixture
+printf '{"projects":{}}\n' >"$fixture_home/.claude.json"
+run_subagent launch --stage refine --item widget <<'BRIEF'
+Remove the legacy path.
+BRIEF
+expect_status 0
+expect_claude_option --model claude-opus-5-5
+checks=$((checks + 1))
+case $error in
+    *preflight* | *trust*) fail "a claude launch preflighted folder trust:
+$error" ;;
+esac
+
+# No record at all is the same: not a reason to refuse.
+rm -f "$fixture_home/.claude.json"
+rm -f "$fixture_claude_log"
+run_subagent launch --stage refine --item widget <<'BRIEF'
+Remove the legacy path.
+BRIEF
+expect_status 0
+expect_claude_option --model claude-opus-5-5
+
+rm -rf "$fixture_tmp"
+
+# --- launch falls back when a Stage's own profile cannot run --------------
+
+# The agy Gemini quota ran out on 2026-12-11 and blocked a whole Stage, so the
+# writer profile falls back to Claude. The sample is the real `agy usage`
+# output from that day.
+new_fixture
+fixture_agy_usage=$(printf 'Gemini Models\tWeekly Limit Remaining\t0%%\t2026-12-12T21:54:19Z\nGemini Models\tFive Hour Limit Remaining\tdisabled\t\nClaude and GPT models\tWeekly Limit Remaining\t100%%\t1970-01-01T00:00:00Z\n')
+run_subagent launch --stage write --item changelog <<'BRIEF'
+Write the changelog.
+BRIEF
+expect_status 0
+expect_stderr_contains 'agy quota exhausted: Gemini Models Weekly Limit Remaining'
+expect_stderr_contains 'falling back to claude/claude-opus-5-5/medium'
+checks=$((checks + 1))
+[ "$(printf '%s\n' "$error" | grep -c 'falling back to')" -eq 1 ] ||
+    fail "the fallback should be one line, not:
+$error"
+# The switched profile is what actually ran, and agy never started.
+expect_claude_option --model claude-opus-5-5
+expect_claude_option --effort medium
+checks=$((checks + 1))
+[ ! -s "$fixture_agy_log" ] || fail "agy ran after the fallback:
+$(cat "$fixture_agy_log")"
+expect_contains '"name":"subagent-write-'
+
+# The quota of another model family is not this Stage's business.
+rm -f "$fixture_agy_log" "$fixture_claude_log"
+fixture_agy_usage=$(printf 'Gemini Models\tWeekly Limit Remaining\t100%%\t1970-01-01T00:00:00Z\nClaude and GPT models\tWeekly Limit Remaining\t0%%\t2026-12-12T21:54:19Z\n')
+run_subagent launch --stage write --item changelog <<'BRIEF'
+Write the changelog.
+BRIEF
+expect_status 0
+expect_agy_option --model gemini-4-neon-medium
+checks=$((checks + 1))
+[ ! -s "$fixture_claude_log" ] || fail "agy was usable but claude ran:
+$(cat "$fixture_claude_log")"
+
+# A quota report agy cannot produce is a reason too, not a free pass.
+fixture_agy_usage_fail=1
+run_subagent launch --stage write --item changelog2 <<'BRIEF'
+Write the follow-up.
+BRIEF
+expect_status 0
+expect_stderr_contains 'agy usage failed: Error: cannot reach the quota service'
+expect_stderr_contains 'falling back to claude/claude-opus-5-5/medium'
+
+# The harness and the model switch; an explicit --effort is the caller's and
+# stays, so the launch runs (and says) claude/claude-opus-5-5/high.
+rm -f "$fixture_claude_log" "$fixture_agy_log"
+fixture_agy_usage=$(printf 'Gemini Models\tWeekly Limit Remaining\t0%%\t2026-12-12T21:54:19Z\nClaude and GPT models\tWeekly Limit Remaining\t100%%\t1970-01-01T00:00:00Z\n')
+fixture_agy_usage_fail=
+run_subagent launch --stage write --item changelog --effort high <<'BRIEF'
+Write the changelog.
+BRIEF
+expect_status 0
+expect_stderr_contains 'falling back to claude/claude-opus-5-5/high'
+expect_claude_option --model claude-opus-5-5
+expect_claude_option --effort high
+
+rm -rf "$fixture_tmp"
+
+# --- an explicit --harness or --model never falls back silently ------------
+
+new_fixture
+fixture_agy_usage=$(printf 'Gemini Models\tWeekly Limit Remaining\t0%%\t2026-12-12T21:54:19Z\nClaude and GPT models\tWeekly Limit Remaining\t100%%\t1970-01-01T00:00:00Z\n')
+run_subagent launch --stage write --item changelog --harness agy <<'BRIEF'
+Write the changelog.
+BRIEF
+expect_nonzero
+expect_stderr_contains 'harness preflight failed: agy quota exhausted'
+expect_stderr_contains 'chosen on the command line, not replaced by the fallback'
+expect_no_rex_command
+
+# --model is a choice of the harness's model too, so it refuses as well.
+rm -f "$fixture_claude_log"
+run_subagent launch --stage write --item changelog --model gemini-4-neon-high <<'BRIEF'
+Write the changelog.
+BRIEF
+expect_nonzero
+expect_stderr_contains 'harness preflight failed: agy quota exhausted'
+checks=$((checks + 1))
+[ ! -s "$fixture_claude_log" ] || fail "a refused launch still fell back:
+$(cat "$fixture_claude_log")"
+
+# --model with a role name only loads the profile the Stage already had: it is
+# no model of the caller's own, so the profile's fallback still applies.
+rm -f "$fixture_claude_log"
+run_subagent launch --stage write --item changelog --model writer <<'BRIEF'
+Write the changelog.
+BRIEF
+expect_status 0
+expect_stderr_contains 'falling back to claude/claude-opus-5-5/medium'
+expect_claude_option --model claude-opus-5-5
+expect_not_contains 'chosen on the command line'
+
+rm -rf "$fixture_tmp"
+
+# --- a fallback is recorded on the launch line and in the Ledger -----------
+
+# A Manager that reads only launch's stdout has to see the switch, and the
+# Ledger keeps the dated record its `## Operations` section is for.
+new_fixture
+fixture_agy_usage=$(printf 'Gemini Models\tWeekly Limit Remaining\t0%%\t2026-12-12T21:54:19Z\nClaude and GPT models\tWeekly Limit Remaining\t100%%\t1970-01-01T00:00:00Z\n')
+run_subagent launch --stage write --item changelog <<'BRIEF'
+Write the changelog.
+BRIEF
+expect_status 0
+checks=$((checks + 1))
+printf '%s' "$output" | python3 -c '
+import json, sys
+want = {
+    "from": "agy/gemini-4-neon-medium/medium",
+    "to": "claude/claude-opus-5-5/medium",
+    "reason": "agy quota exhausted: Gemini Models Weekly Limit Remaining",
+}
+got = json.load(sys.stdin).get("fallback")
+sys.exit(0 if got == want else 1)' ||
+    fail "the launch line does not record the fallback; got:
+$output"
+checks=$((checks + 1))
+operations=$(awk '/^## Operations$/{inside = 1; next} /^## /{inside = 0} inside' \
+    "$fixture_repo/.agents/ledger.md" 2>/dev/null || true)
+case "$operations" in
+    *"- $(date +%Y-%m-%d): changelog write fell back from agy/gemini-4-neon-medium/medium to claude/claude-opus-5-5/medium: agy quota exhausted: Gemini Models Weekly Limit Remaining"*) ;;
+    *) fail "the Ledger's Operations section does not carry the switch; got:
+$operations" ;;
+esac
+
+# A launch that switches nothing says nothing: no field, no Operations line.
+fixture_agy_usage=
+run_subagent launch --stage write --item changelog2 <<'BRIEF'
+Write the follow-up.
+BRIEF
+expect_status 0
+expect_not_contains '"fallback"'
+checks=$((checks + 1))
+operations=$(awk '/^## Operations$/{inside = 1; next} /^## /{inside = 0} inside' \
+    "$fixture_repo/.agents/ledger.md" 2>/dev/null || true)
+fell_backs=$(printf '%s\n' "$operations" | grep -c 'fell back' || true)
+[ "$fell_backs" -eq 1 ] || fail "the second launch recorded a fallback that did not happen; got:
+$operations"
+
+rm -rf "$fixture_tmp"
+
 # --- wait exits on inbox, exited, idle, and fails if exited without report --
 
 new_fixture
@@ -1567,6 +1807,8 @@ expect_contains '"window":"win-1"'
 expect_contains "\"name\":\"$watch_name\""
 expect_contains "\"report\":\"$watch_report\""
 expect_contains '"reason":"exited"'
+# "line" belongs to a harness error only, not to every result.
+expect_not_contains '"line":'
 
 # 4. Report exists + inbox complete message -> reason: inbox.
 fixture_exited=
@@ -1581,6 +1823,80 @@ fixture_agents="{\"agents\":[{\"name\":\"$watch_name\",\"address\":\"recado://lo
 run_subagent wait win-1 --idle-seconds 1 </dev/null
 expect_status 0
 expect_contains '"reason":"idle"'
+
+rm -rf "$fixture_tmp"
+
+# --- wait returns early when the window shows a harness error --------------
+
+new_fixture
+run_subagent launch --stage build --item watch <<'BRIEF'
+Build watch.
+BRIEF
+expect_status 0
+watch_name=$(printf '%s' "$output" | python3 -c 'import json, sys; print(json.load(sys.stdin)["name"])')
+ledger_file="$fixture_repo/.agents/ledger.md"
+
+# The agy quota error the Retro hit, on the window's final screen: wait says so
+# now and marks the row stalled, instead of waiting out the idle timeout.
+fixture_capture=$(printf 'Gemini Models\n\nquota has been exceeded. Please try again later.\n')
+run_subagent wait win-1 </dev/null
+expect_status 0
+expect_contains '"reason":"harness-error"'
+expect_contains '"line":"quota has been exceeded. Please try again later."'
+expect_contains "\"name\":\"$watch_name\""
+expect_file_contains "$ledger_file" ledger stalled
+
+# Claude's folder-trust prompt is the same kind of stuck window.
+fixture_capture=$(printf 'Do you trust this folder?\n 1. Yes, proceed\n 2. No, exit\n')
+run_subagent wait win-1 </dev/null
+expect_status 0
+expect_contains '"reason":"harness-error"'
+expect_contains '"line":"Do you trust this folder?"'
+
+# A test name and a grep hit that contain a pattern word are ordinary work,
+# not a harness error: the window is busy, so wait keeps polling (Finding 1).
+rm -f "$fixture_log.calls"
+fixture_capture=$(printf 'PASS test_retries_when_rate_limited\nPASS test_api_error_mapping (API Error 500 fixture)\nRunning 40 more tests...\n')
+fixture_alive_polls=3
+run_subagent wait win-1 </dev/null
+expect_nonzero
+expect_not_contains 'harness-error'
+expect_stderr_contains 'exited without writing report'
+checks=$((checks + 1))
+[ "$(cat "$fixture_log.calls")" -ge 4 ] ||
+    fail "wait stopped at the first screen instead of polling: $(cat "$fixture_log.calls") block calls"
+
+rm -f "$fixture_log.calls"
+fixture_capture=$(printf 'grep -n overloaded src/\nsrc/fn.ts:12: function is overloaded\nthinking...\n')
+fixture_alive_polls=2
+run_subagent wait win-1 </dev/null
+expect_nonzero
+expect_not_contains 'harness-error'
+expect_stderr_contains 'exited without writing report'
+
+# A harness's own framed error is still caught: Claude reports a provider
+# failure as an API Error line.
+fixture_alive_polls=
+fixture_capture=$(printf 'Working...\nAPI Error: 529 {"type":"error","error":{"type":"overloaded_error"}}\n')
+run_subagent wait win-1 </dev/null
+expect_status 0
+expect_contains '"reason":"harness-error"'
+expect_contains '"line":"API Error: 529'
+
+# A screen of ordinary work is not a harness error: the same wait still ends
+# the way it did before, for an agent that exited without a report.
+fixture_capture=$(printf 'Reading agents/skills/subagents/scripts/subagent\n1500 lines\nbuilding the payload\n')
+fixture_exited=blk-1
+run_subagent wait win-1 </dev/null
+expect_nonzero
+expect_stderr_contains 'exited without writing report'
+
+# A line that scrolled off the final screen is not one either: only the last
+# lines of the visible screen are matched.
+fixture_capture=$(printf 'quota exceeded\n%s\nreading\n' "$(printf 'line %s\n' $(seq 1 30))")
+run_subagent wait win-1 </dev/null
+expect_nonzero
+expect_stderr_contains 'exited without writing report'
 
 rm -rf "$fixture_tmp"
 
@@ -1649,6 +1965,8 @@ Goal: Ship the widget cleanly.
 LEDGER
 
 worktree="$fixture_tmp/wt-widget"
+# A worktree is its own start directory, and launch preflights nothing for
+# Claude, so it needs no trust record of its own.
 git -C "$fixture_repo" worktree add -q "$worktree" -b feat-widget
 
 # 1. Build launch creates the Work Items table and row while preserving Goal/Decisions.
@@ -1827,6 +2145,136 @@ Goal: Ship the widget cleanly.
 [ "$(cat "$ledger_file")" = "$expected" ] ||
     fail "ledger --add/--remove left stray blank lines:
 $(cat "$ledger_file")"
+
+rm -rf "$fixture_tmp"
+
+# --- ledger --show prints Goal, table, open questions, and live Decisions ---
+
+new_fixture
+ledger_file="$fixture_repo/.agents/ledger.md"
+mkdir -p "$fixture_repo/.agents"
+# A live item (widget) and a Decision tagged with one that already archived
+# (gone) sit in the same file: --show keeps the first and drops the second.
+cat > "$ledger_file" <<'LEDGER'
+# Ledger
+
+Goal: Ship the widget cleanly.
+
+| Item   | Stage | Status  | Subagent      | Worktree  |
+| ------ | ----- | ------- | ------------- | --------- |
+| widget | build | running | build-7 win-1 | wt-widget |
+
+## Open questions to user
+
+- which store backend?
+
+## Decisions
+
+- keep the existing API (user, 2026-11-25).
+- [widget] widget uses sqlite (build, 2026-11-25).
+- [gone] gone item picked postgres (build, 2026-11-25).
+
+## Operations
+
+- 2026-11-25: staging flushes nightly.
+LEDGER
+
+run_subagent ledger --show </dev/null
+expect_status 0
+expect_contains 'Goal: Ship the widget cleanly.'
+expect_contains '| widget'
+expect_contains 'which store backend?'
+expect_contains 'keep the existing API'
+expect_contains '[widget] widget uses sqlite'
+expect_not_contains '[gone]'
+expect_not_contains 'staging flushes nightly'
+
+# The compact view is a view only: the file still holds everything, and a
+# stray ITEM is refused rather than quietly ignored.
+expect_file_contains "$ledger_file" ledger '[gone] gone item picked postgres'
+expect_file_contains "$ledger_file" ledger 'staging flushes nightly'
+run_subagent ledger --show widget </dev/null
+expect_nonzero
+expect_stderr_contains 'ledger: --show takes no other argument'
+
+rm -rf "$fixture_tmp"
+
+# --- wait counts the report's Environment problems lines -------------------
+
+new_fixture
+run_subagent launch --stage build --item env <<'BRIEF'
+Build env.
+BRIEF
+expect_status 0
+env_name=$(printf '%s' "$output" | python3 -c 'import json, sys; print(json.load(sys.stdin)["name"])')
+env_report=$(printf '%s' "$output" | python3 -c 'import json, sys; print(json.load(sys.stdin)["report"])')
+fixture_inbox="{\"messages\":[{\"from\":\"recado://local/$env_name\",\"kind\":\"complete\",\"meta\":{\"report\":\"$env_report\"}}]}"
+
+# 1. Every non-empty line under the heading counts, and only that section's:
+#    the Choices made bullet after it is not an environment problem.
+cat > "$env_report" <<'REPORT'
+# env build report
+
+Verdict: done.
+
+## Environment problems
+
+`bun install` timed out after 300s: exit 124.
+rex window new failed: daemon unreachable.
+
+## Choices made
+
+- counted the counter itself.
+REPORT
+run_subagent wait win-1 </dev/null
+expect_status 0
+expect_contains '"env_problems":2'
+
+# 2. "none" under the heading counts 0.
+printf 'Verdict: done.\n\n## Environment problems\n\nnone\n' > "$env_report"
+run_subagent wait win-1 </dev/null
+expect_status 0
+expect_contains '"env_problems":0'
+
+# 3. A report without the heading counts 0.
+printf 'Verdict: done.\n\n## Pre-existing\n\n- flaky fixture.\n' > "$env_report"
+run_subagent wait win-1 </dev/null
+expect_status 0
+expect_contains '"env_problems":0'
+
+# 4. "No problems" variants count 0, in the punctuation, emphasis, fencing and
+#    casing people actually write them; a real problem line still counts 1.
+env_count_is() { # env_count_is EXPECTED REPORT_TEXT
+    printf 'Verdict: done.\n\n## Environment problems\n\n%s\n' "$2" > "$env_report"
+    run_subagent wait win-1 </dev/null
+    checks=$((checks + 1))
+    case "$output" in
+        *"\"env_problems\":$1"*) ;;
+        *) fail "expected $1 environment problems for '$2'; got:
+$output" ;;
+    esac
+}
+
+env_count_is 0 'none.'
+env_count_is 0 'None found.'
+env_count_is 0 '_none_'
+env_count_is 0 'no problems'
+env_count_is 0 '- none'
+env_count_is 0 '- None'
+env_count_is 0 '```
+none
+```'
+env_count_is 1 'bun install timed out after 300s: exit 124.'
+
+# 5. A CRLF report and a heading on the last line count 0 too.
+printf 'Verdict: done.\r\n\r\n## Environment problems\r\n\r\n- none\r\n' > "$env_report"
+run_subagent wait win-1 </dev/null
+expect_status 0
+expect_contains '"env_problems":0'
+printf 'Verdict: done.\n\n## Environment problems\n' > "$env_report"
+run_subagent wait win-1 </dev/null
+expect_status 0
+expect_contains '"env_problems":0'
 
 rm -rf "$fixture_tmp"
 

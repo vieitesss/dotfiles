@@ -34,7 +34,7 @@ has installed each harness's hooks or shim (for `agy`,
 ## Launch
 
 ```bash
-subagent stages                  # each Stage, its default harness, model, effort and skills
+subagent stages                  # each Stage: harness, model, effort, fallback, and skills
 
 subagent launch [--stage STAGE [--axis AXIS]] --item ITEM [--cwd DIR] \
   [--harness HARNESS] [--model ROLE|MODEL] [--effort EFFORT] < BRIEF_FILE
@@ -58,6 +58,25 @@ subagent launch [--stage STAGE [--axis AXIS]] --item ITEM [--cwd DIR] \
 - `--effort` overrides the thinking effort: `off`, `minimal`, `low`, `medium`,
   `high`, `xhigh`, or `max`. Explicit `--harness` and `--effort` override even
   when `--model ROLE` is also passed.
+- Before it opens a window, `launch` runs a cheap preflight for the resolved
+  harness: `agy usage` for a quota the account has already spent. A failed
+  preflight switches the launch to the Stage's **fallback** profile and prints
+  one line with the reason and the switch, or, when the Stage has no fallback,
+  exits non-zero with the reason. `stages` prints each Stage's fallback (`-` for
+  none). Only the `writer` role has one — `claude` / `claude-opus-5-5` /
+  `medium`, the owner's choice when the `agy` Gemini quota ran out — so `write`
+  and `retro` fall back. The fallback switches the harness and the model and
+  keeps an explicit `--effort`, which is yours. A `--harness` or a model id
+  given with `--model` never falls back: it refuses, so a choice of yours is
+  never silently replaced. `--model` with a role name only loads a profile, so
+  that profile's fallback still applies. A fallback is recorded where you read
+  it: the launch line gains
+  `"fallback":{"from":"HARNESS/MODEL/EFFORT","to":...,"reason":...}`, so the
+  switch is visible to a Manager reading only stdout, and the Ledger's
+  `## Operations` section gains one dated line naming the item, the Stage, both
+  profiles, and the reason. Claude's folder trust is not preflighted:
+  `~/.claude.json` does not say which folders Claude will accept, and `wait`
+  catches the prompt when it appears.
 - The brief goes on stdin. The launcher adds the tag, report path and recado
   commands.
 
@@ -73,7 +92,9 @@ subagent launch --item cmp-pi --harness pi --model github-copilot/gpt-6.2-sol --
 subagent launch --item cmp-oc --harness opencode --model anthropic/claude-sonnet-4-5 < brief.md
 ```
 
-Launch prints JSON `{name, window, block, report}`. Keep `name` and `window`.
+Launch prints JSON `{name, window, block, report}`, plus `fallback`
+(`{from, to, reason}`, `HARNESS/MODEL/EFFORT`) when a preflight switched the
+launch to a fallback profile. Keep `name` and `window`.
 For Stage launches, it also creates or updates the item's row in
 `.agents/ledger.md` at the main checkout root to `running` with the Subagent
 name, window, and worktree.
@@ -84,10 +105,10 @@ include "Choices made" and "Pre-existing" sections; Build reports include the
 scoped test and lint gate commands and outputs behind their outcome.
 
 Launch exits non-zero before anything runs when a Stage's skill is not
-installed for `--cwd`, or when `--harness`, `--model`, or `--effort` is invalid.
-It also exits non-zero when the agent dies in its first 3 seconds, and prints
-the window's tail. A failed launch leaves its window open: run
-`subagent close WINDOW` before you relaunch.
+installed for `--cwd`, when `--harness`, `--model`, or `--effort` is invalid, or
+when the resolved harness fails its preflight. It also exits non-zero when the
+agent dies in its first 3 seconds, and prints the window's tail. A failed launch
+leaves its window open: run `subagent close WINDOW` before you relaunch.
 
 ## Messages
 
@@ -115,12 +136,28 @@ prompt's `recado send` / `recado ask` commands reference `"$RECADO_MANAGER"` so
 it never has to copy a UUID. To guard against a Subagent writing its report and
 going idle without waking you, you can run `subagent wait WINDOW|NAME [--idle-seconds N]`
 (default 60; `NAME` is the `name` launch prints) as a background command: it exits 0 with
-`{"window","name","report","reason"}` once the report file is non-empty and
+`{"window","name","report","reason","env_problems"}` once the report file is non-empty and
 either a completion message is in `recado inbox`, the process has exited, or
-the agent has stayed `idle` in `recado agents` for `N` seconds.
+the agent has stayed `idle` in `recado agents` for `N` seconds. `env_problems`
+counts the non-empty lines under the report's `## Environment problems` heading,
+the fixed heading every Stage report carries (`none` under it when empty), and is
+0 when the heading is missing: recurring friction reaches you without opening the
+report.
 
 A Subagent can stall on an approval only the user can give. It waits in its
 window: tell the user to answer it there.
+
+`wait` also returns early with `"reason":"harness-error"` and the matching
+`"line"` when the window's final screen shows a harness error no Subagent will
+get past: a quota or rate limit, a provider or network failure, or Claude's
+folder-trust prompt. It marks the Ledger row `stalled`, as an idle timeout does,
+and reports the error even when the process has also exited, because the screen
+says why it never wrote a report. Only the end of the visible screen is matched,
+and only on a line the harness itself printed — agy's own quota sentence,
+Claude's trust prompt, or a provider failure pi, claude, or opencode frames with
+`Error:` or `API Error:`. Ordinary work that merely contains one of those words,
+such as a passing test named `test_api_error_mapping`, keeps the wait going.
+`"line"` appears on a harness-error result only.
 
 ## Close
 
@@ -137,19 +174,27 @@ subagent ledger [--cwd DIR] [--stage STAGE] ITEM STATUS [NOTE]
 
 `launch`, `wait`, and `close` maintain the Work Item rows of
 `.agents/ledger.md` automatically for Stage Subagents (`launch` sets `running`,
-`wait` sets `reported` / `stalled` / `exited`, `close` clears the Subagent
-cell). Use `subagent ledger` for Manager-owned status transitions such as
-`accepted`, `sent back`, `merged`, `question`, or `blocked on user`.
+`wait` sets `reported` / `stalled` / `exited` — a harness error counts as
+`stalled` — `close` clears the Subagent cell). Use `subagent ledger` for
+Manager-owned status transitions such as `accepted`, `sent back`, `merged`,
+`question`, or `blocked on user`.
 
 The CLI is the only writer of `.agents/ledger.md`; a hand edit races its
 writes. Beyond rows, it edits the other sections:
 
 ```bash
 subagent ledger [--cwd DIR] --goal TEXT
+subagent ledger [--cwd DIR] --show
 subagent ledger [--cwd DIR] --add decisions|questions|operations TEXT
 subagent ledger [--cwd DIR] --add decisions [--item ITEM] TEXT
 subagent ledger [--cwd DIR] --remove decisions|questions|operations TEXT
 ```
+
+`--show` prints the compact Ledger: the Goal line, the Work Item table, the open
+questions, and only the Decisions that are session-wide or tagged with an item
+still in the table. Read it instead of `cat .agents/ledger.md` after a
+compaction; `cat` stays the way to get Operations and the archived items'
+Decisions too.
 
 `--remove` drops the bullets containing TEXT. `--item` tags a Decision with that
 Work Item, so it moves to the archive with the item's row; an untagged Decision
