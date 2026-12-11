@@ -3,8 +3,9 @@
 How a goal moves from the user's request to a changed, reviewed branch. Terms
 are defined in [GLOSSARY.md](../GLOSSARY.md); the decisions behind this shape
 are [ADR 0003](adr/0003-subagent-is-a-stage-instance.md),
-[ADR 0006](adr/0006-manager-always-delegates.md), and
-[ADR 0007](adr/0007-bash-launcher-rex-only.md).
+[ADR 0006](adr/0006-manager-always-delegates.md),
+[ADR 0007](adr/0007-bash-launcher-rex-only.md), and
+[ADR 0009](adr/0009-review-quality-axis.md).
 
 ## Flow
 
@@ -35,8 +36,7 @@ flowchart TD
 
     subgraph review [Review: fresh reviewers, one per axis, read-only]
         spec{{"Spec: always"}}
-        standards{{"Standards: several modules or reshaped"}}
-        debt{{"Debt: several modules or reshaped"}}
+        quality{{"Quality (Standards + Debt): several modules or reshaped"}}
         breakax{{"Break: runtime-behaviour diffs, proof-only"}}
     end
 
@@ -45,7 +45,7 @@ flowchart TD
     prove --> done
     findings -- "needs the user" --> ask(["Ask the user"])
     ask --> findings
-    findings -- "Spec / Standards / Debt / Break" --> fixbuild{{"Build: fresh fix round"}}
+    findings -- "Spec / Quality / Break" --> fixbuild{{"Build: fresh fix round"}}
     fixbuild --> verify{{"Review: at most one<br/>verification round"}}
     verify -- clean --> prove
     verify -- "findings remain" --> followup(["Create one follow-up issue;<br/>block on user if merge-blocking"])
@@ -68,8 +68,9 @@ Defaults the flow leaves implicit:
   or interface. The Manager reruns that command before accepting the report.
   `INCONCLUSIVE` is not done.
 - Review follows Build (and Refine when Refine ran), never Write or Retro. Spec
-  always runs. Standards and Debt run in parallel with Spec when the change
-  spans several modules or reshapes one. Break runs in parallel for diffs that
+  always runs. Quality, one reviewer applying the `review` skill's Standards
+  and Debt briefs under separate headings, runs in parallel with Spec when the
+  change spans several modules or reshapes one. Break runs in parallel for diffs that
   change runtime behaviour; it loads `interrogate`, keeps only findings proven
   by a rerunnable command, and the Manager reruns each finding's command before
   accepting it.
@@ -84,7 +85,7 @@ Defaults the flow leaves implicit:
   never edits code and skips Review.
 - Refine is a standalone `zero-tech-debt` cleanup pass on an existing Work Item
   diff, never a fix round for Review findings. All Review findings (Spec,
-  Standards, Debt, and Break) go to a fresh Build Subagent.
+  Quality, and Break) go to a fresh Build Subagent.
 - Verification after a fix round runs one Review scoped to the original
   findings (never `r3`/`r4` Review rounds); if findings remain, non-blocking
   ones become one follow-up issue before merge, while merge-blocking ones get
@@ -151,7 +152,7 @@ sequenceDiagram
     R->>L: write refine report
     R-->>M: TASK COMPLETE
     M->>R: subagent close WINDOW
-    M->>V: subagent launch --stage review, one per axis (spec, standards, debt, break)
+    M->>V: subagent launch --stage review, one per axis (spec, quality, break)
     V->>L: write findings (break keeps only proven failures)
     V-->>M: TASK COMPLETE
     M->>V: subagent close WINDOW

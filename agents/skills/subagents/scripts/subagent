@@ -147,7 +147,7 @@ load_stage() { # load_stage STAGE [AXIS]: load its skills, model role and prompt
         review)
             skill_names=review
             model_role=critic
-            stage_axes=(spec standards debt break)
+            stage_axes=(spec quality break)
             # A drive that fails because the verification skill is stale is drift in
             # that skill, not a finding against the diff.
             verify_drift="When a drive fails because the verification skill itself is stale (a renamed selector, an outdated launch command), not the app, list it under \"Pre-existing\"."
@@ -157,7 +157,9 @@ load_stage() { # load_stage STAGE [AXIS]: load its skills, model role and prompt
             elif [ "${2:-}" = spec ]; then
                 role="You run the Review stage, spec axis: you are the spec sub-agent the review skill describes, so apply its brief yourself. When the brief names a verification skill and the diff changes a user-facing surface, prove each acceptance criterion by driving it through that skill, and cite the evidence it captures. When the brief says there is none, skip the drive and write \"surface drive skipped: no verify-* skill\" in the report. $verify_drift Change no files."
             else
-                role="You run the Review stage, ${2:-} axis: you are the ${2:-} sub-agent the review skill describes, so apply its brief yourself. Change no files."
+                # One critic covers both code-shape axes; the separate headings
+                # keep one axis from masking the other (docs/adr/0009).
+                role="You run the Review stage, quality axis: you are the Standards and the Debt sub-agents the review skill describes, so apply both the Standards and the Debt briefs yourself and report their findings under separate \`## Standards\` and \`## Debt\` headings, never merged or reranked across them. Change no files."
             fi
             ;;
         *) return 1 ;;
@@ -232,9 +234,9 @@ check_axis() { # check_axis STAGE AXIS [AXIS_SET]
     case $1 in
         review)
             case $2 in
-                spec | standards | debt | break) ;;
-                '') die "--stage review needs --axis spec|standards|debt|break" ;;
-                *) die "--stage review takes --axis spec|standards|debt|break, not $2" ;;
+                spec | quality | break) ;;
+                '') die "--stage review needs --axis spec|quality|break" ;;
+                *) die "--stage review takes --axis spec|quality|break, not $2" ;;
             esac
             ;;
         '')

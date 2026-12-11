@@ -44,8 +44,9 @@ subagent launch [--stage STAGE [--axis AXIS]] --item ITEM [--cwd DIR] \
   (`subagent stages` lists all Stages, including `retro`). Omit `--stage` for
   an ad-hoc Subagent with no Stage skills injected (defaults to the `builder`
   profile unless overridden).
-- `--axis` applies to `--stage review` only: `spec`, `standards`, `debt`, or
-  `break`. The `break` axis loads `interrogate` instead of `review`.
+- `--axis` applies to `--stage review` only: `spec`, `quality`, or `break`.
+  The `quality` axis runs the `review` skill's Standards and Debt briefs in one
+  session. The `break` axis loads `interrogate` instead of `review`.
 - `--item` names the Work Item or ad-hoc task. Leave the Stage name out:
   `batch`, not `batch-review`.
 - `--cwd` defaults to the current directory. Create the worktree first and pass

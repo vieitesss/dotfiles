@@ -487,8 +487,8 @@ new_fixture
 run_subagent stages </dev/null
 expect_status 0
 stages_output=$output
-for label in research build write refine 'review --axis spec' 'review --axis standards' \
-    'review --axis debt' 'review --axis break' retro; do
+for label in research build write refine 'review --axis spec' 'review --axis quality' \
+    'review --axis break' retro; do
     stage_profile "$label"
     checks=$((checks + 1))
     case $profile_harness in
@@ -571,7 +571,7 @@ expect_file_not_contains "$fixture_prompt" "prompt file" 'review/SKILL.md'
 expect_prompt_contains 'break-axis adversary the interrogate skill describes'
 expect_contains '"name":"subagent-review-'
 
-for axis in spec standards debt; do
+for axis in spec quality; do
     rm -f "$fixture_prompt"
     run_subagent launch --stage review --axis "$axis" --item widget <<'BRIEF'
 Check the change.
@@ -580,6 +580,21 @@ BRIEF
     expect_prompt_contains 'review/SKILL.md'
     expect_file_not_contains "$fixture_prompt" "prompt file" 'interrogate/SKILL.md'
     expect_prompt_contains "Review stage, $axis axis"
+done
+
+# One quality reviewer runs the review skill's Standards and Debt briefs and
+# keeps their findings apart, so one axis cannot mask the other.
+expect_prompt_contains 'apply both the Standards and the Debt briefs yourself'
+# shellcheck disable=SC2016 # the backticks are the rule's own text.
+expect_prompt_contains 'under separate `## Standards` and `## Debt` headings'
+
+# The old axes are gone rather than kept as aliases.
+for axis in standards debt; do
+    run_subagent launch --stage review --axis "$axis" --item widget <<'BRIEF'
+Check the change.
+BRIEF
+    expect_nonzero
+    expect_stderr_contains '--stage review takes --axis spec|quality|break'
 done
 
 rm -rf "$fixture_tmp"
@@ -625,7 +640,7 @@ rm -rf "$fixture_tmp"
 
 new_fixture
 brief_text='Do the stage.'
-for stage_pair in research: build: write: refine: review:spec review:break retro:; do
+for stage_pair in research: build: write: refine: review:spec review:quality review:break retro:; do
     stage=${stage_pair%%:*}
     axis=${stage_pair#*:}
     rm -f "$fixture_prompt"

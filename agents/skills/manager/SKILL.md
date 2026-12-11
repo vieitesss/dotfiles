@@ -198,9 +198,10 @@ Retro. Each round gets fresh Subagents, one per axis:
    - `--axis spec` always;
    - `--axis break` in parallel with `--axis spec` when the diff changes
      runtime behaviour, not docs, config, or renames;
-   - `--axis standards` and `--axis debt` in parallel with `--axis spec` when
-     the change spans several modules or reshapes one; keep separate axes
-     rather than collapsing them into `--axis spec`.
+   - `--axis quality` in parallel with `--axis spec` when the change spans
+     several modules or reshapes one. One critic covers the `review` skill's
+     Standards and Debt briefs under separate headings; keep it apart from
+     `--axis spec` so a spec pass cannot mask a code-shape failure.
    Each brief carries the diff command, the commit list, and the spec or
    standards sources.
 3. Once per session, look for a verify skill at the main checkout's root with
@@ -216,7 +217,7 @@ Retro. Each round gets fresh Subagents, one per axis:
    and drop any finding you cannot reproduce. Present the reports side by side.
 
 Group accepted findings by file or theme, at most five per group. Every fix
-group goes to **Build** (Spec, Standards, and Debt alike), must-fix groups
+group goes to **Build** (Spec and quality alike), must-fix groups
 first, in a fresh Subagent whose brief points at the review report, the diff
 base, and the worktree. When Review proved a must-fix with a browser or
 scripted repro spec, tell Build to move it into the repo's committed e2e suite

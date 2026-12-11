@@ -11,3 +11,5 @@
 > Update (2026-11-21): Manager-delegated Subagents still always pass `--stage <stage>`. Outside `/manager`, `subagent launch` now allows omitting `--stage` to run an ad-hoc Subagent with no Stage skills injected, and accepts explicit `--harness`, `--model`, and `--effort` flags to override any dimension of the default Model profile.
 
 > Update (2026-11-22): Review now has four axes (`spec`, `standards`, `debt`, and `break`), and each axis selects its own skill in the Stage table. The `break` axis loads `interrogate`; `spec`, `standards`, and `debt` continue to load `review`.
+
+> Update (2026-12-10): [ADR 0009](0009-review-quality-axis.md) merges `standards` and `debt` into one `quality` axis, so Review has three axes: `spec`, `quality`, and `break`.
