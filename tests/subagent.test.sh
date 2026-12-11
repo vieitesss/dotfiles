@@ -44,6 +44,7 @@ new_fixture() {
     fixture_state="$fixture_tmp/state"
     fixture_process=
     fixture_exited=
+    fixture_alive_polls=
     fixture_close_fail=
     fixture_close_error=
     fixture_close_refusal=
@@ -60,11 +61,6 @@ new_fixture() {
     git -C "$fixture_repo" init -q
     git -C "$fixture_repo" -c user.email=subagent@test -c user.name=subagent \
         commit -q --allow-empty -m fixture
-
-    # Claude Code records folder trust per start directory in ~/.claude.json.
-    # The fixture trusts its repo, so a claude-profile launch is not refused;
-    # a case that checks the refusal rewrites this file.
-    trust_cwd "$fixture_repo"
 
     # Every skill the Stage table names, installed in the throwaway HOME.
     for skill in research why tdd coding principles writing-for-agents unslop \
@@ -108,6 +104,18 @@ case "$1 ${2:-}" in
         printf '{"window_id":"win-%s","block_ids":["blk-%s"]}\n' "$n" "$n"
         ;;
     'block call')
+        # REX_STUB_ALIVE_POLLS keeps every block alive for N calls, then exits
+        # them: a window that stays busy for a while and then dies.
+        if [ -n "${REX_STUB_ALIVE_POLLS:-}" ]; then
+            calls=$(($(cat "$REX_STUB_LOG.calls" 2>/dev/null || echo 0) + 1))
+            printf '%s\n' "$calls" >"$REX_STUB_LOG.calls"
+            if [ "$calls" -le "$REX_STUB_ALIVE_POLLS" ]; then
+                printf '{"last_exit":null}\n'
+            else
+                printf '{"last_exit":0}\n'
+            fi
+            exit 0
+        fi
         # REX_STUB_EXITED names the blocks whose agent has exited.
         case " ${REX_STUB_EXITED:-} " in
             *" ${4:-} "*)
@@ -346,6 +354,7 @@ run_subagent() { # run_subagent ARGS... < BRIEF
             OPENCODE_STUB_PROMPT="$fixture_prompt" \
             REX_STUB_PROCESS="$fixture_process" \
             REX_STUB_EXITED="$fixture_exited" \
+            REX_STUB_ALIVE_POLLS="$fixture_alive_polls" \
             REX_STUB_CLOSE_FAIL="$fixture_close_fail" \
             REX_STUB_CLOSE_ERROR="$fixture_close_error" \
             REX_STUB_CLOSE_REFUSAL="$fixture_close_refusal" \
@@ -354,23 +363,6 @@ run_subagent() { # run_subagent ARGS... < BRIEF
     status=$?
     set -e
     error=$(cat "$fixture_stderr")
-}
-
-trust_cwd() { # trust_cwd DIR...: record Claude's folder-trust answer for each DIR
-    python3 - "$fixture_home/.claude.json" "$@" <<'PY'
-import json, sys
-
-path, dirs = sys.argv[1], sys.argv[2:]
-try:
-    with open(path) as f:
-        data = json.load(f)
-except (OSError, ValueError):
-    data = {"projects": {}}
-for d in dirs:
-    data["projects"].setdefault(d, {})["hasTrustDialogAccepted"] = True
-with open(path, "w") as f:
-    json.dump(data, f)
-PY
 }
 
 fail() {
@@ -1612,28 +1604,33 @@ expect_stderr_contains 'ran in the main checkout'
 
 rm -rf "$fixture_tmp"
 
-# --- launch refuses a harness that cannot run now --------------------------
+# --- launch does not preflight Claude's folder trust -----------------------
 
-# Claude Code records folder trust per start directory. A folder it will ask
-# about is a Stage that would sit on the prompt, so launch refuses instead.
+# Claude Code records folder trust per start directory in ~/.claude.json, but a
+# folder with no record is one Claude already runs in and asks nothing about,
+# so launch preflights nothing for claude. A trust prompt that does appear is
+# caught by wait.
 new_fixture
 printf '{"projects":{}}\n' >"$fixture_home/.claude.json"
 run_subagent launch --stage refine --item widget <<'BRIEF'
 Remove the legacy path.
 BRIEF
-expect_nonzero
-expect_stderr_contains 'harness preflight failed'
-expect_stderr_contains "claude folder trust prompt: $fixture_repo is not trusted"
-expect_no_rex_command
+expect_status 0
+expect_claude_option --model claude-opus-5-5
+checks=$((checks + 1))
+case $error in
+    *preflight* | *trust*) fail "a claude launch preflighted folder trust:
+$error" ;;
+esac
 
-# An untrusted folder and a trusted one differ only in that record, so the
-# same launch succeeds once the record says yes.
-printf '{"projects":{"%s":{"hasTrustDialogAccepted":true}}}\n' "$fixture_repo" \
-    >"$fixture_home/.claude.json"
+# No record at all is the same: not a reason to refuse.
+rm -f "$fixture_home/.claude.json"
+rm -f "$fixture_claude_log"
 run_subagent launch --stage refine --item widget <<'BRIEF'
 Remove the legacy path.
 BRIEF
 expect_status 0
+expect_claude_option --model claude-opus-5-5
 
 rm -rf "$fixture_tmp"
 
@@ -1683,6 +1680,19 @@ expect_status 0
 expect_stderr_contains 'agy usage failed: Error: cannot reach the quota service'
 expect_stderr_contains 'falling back to claude/claude-opus-5-5/medium'
 
+# The harness and the model switch; an explicit --effort is the caller's and
+# stays, so the launch runs (and says) claude/claude-opus-5-5/high.
+rm -f "$fixture_claude_log" "$fixture_agy_log"
+fixture_agy_usage=$(printf 'Gemini Models\tWeekly Limit Remaining\t0%%\t2026-12-12T21:54:19Z\nClaude and GPT models\tWeekly Limit Remaining\t100%%\t1970-01-01T00:00:00Z\n')
+fixture_agy_usage_fail=
+run_subagent launch --stage write --item changelog --effort high <<'BRIEF'
+Write the changelog.
+BRIEF
+expect_status 0
+expect_stderr_contains 'falling back to claude/claude-opus-5-5/high'
+expect_claude_option --model claude-opus-5-5
+expect_claude_option --effort high
+
 rm -rf "$fixture_tmp"
 
 # --- an explicit --harness or --model never falls back silently ------------
@@ -1707,6 +1717,17 @@ expect_stderr_contains 'harness preflight failed: agy quota exhausted'
 checks=$((checks + 1))
 [ ! -s "$fixture_claude_log" ] || fail "a refused launch still fell back:
 $(cat "$fixture_claude_log")"
+
+# --model with a role name only loads the profile the Stage already had: it is
+# no model of the caller's own, so the profile's fallback still applies.
+rm -f "$fixture_claude_log"
+run_subagent launch --stage write --item changelog --model writer <<'BRIEF'
+Write the changelog.
+BRIEF
+expect_status 0
+expect_stderr_contains 'falling back to claude/claude-opus-5-5/medium'
+expect_claude_option --model claude-opus-5-5
+expect_not_contains 'chosen on the command line'
 
 rm -rf "$fixture_tmp"
 
@@ -1739,6 +1760,8 @@ expect_contains '"window":"win-1"'
 expect_contains "\"name\":\"$watch_name\""
 expect_contains "\"report\":\"$watch_report\""
 expect_contains '"reason":"exited"'
+# "line" belongs to a harness error only, not to every result.
+expect_not_contains '"line":'
 
 # 4. Report exists + inbox complete message -> reason: inbox.
 fixture_exited=
@@ -1782,6 +1805,36 @@ run_subagent wait win-1 </dev/null
 expect_status 0
 expect_contains '"reason":"harness-error"'
 expect_contains '"line":"Do you trust this folder?"'
+
+# A test name and a grep hit that contain a pattern word are ordinary work,
+# not a harness error: the window is busy, so wait keeps polling (Finding 1).
+rm -f "$fixture_log.calls"
+fixture_capture=$(printf 'PASS test_retries_when_rate_limited\nPASS test_api_error_mapping (API Error 500 fixture)\nRunning 40 more tests...\n')
+fixture_alive_polls=3
+run_subagent wait win-1 </dev/null
+expect_nonzero
+expect_not_contains 'harness-error'
+expect_stderr_contains 'exited without writing report'
+checks=$((checks + 1))
+[ "$(cat "$fixture_log.calls")" -ge 4 ] ||
+    fail "wait stopped at the first screen instead of polling: $(cat "$fixture_log.calls") block calls"
+
+rm -f "$fixture_log.calls"
+fixture_capture=$(printf 'grep -n overloaded src/\nsrc/fn.ts:12: function is overloaded\nthinking...\n')
+fixture_alive_polls=2
+run_subagent wait win-1 </dev/null
+expect_nonzero
+expect_not_contains 'harness-error'
+expect_stderr_contains 'exited without writing report'
+
+# A harness's own framed error is still caught: Claude reports a provider
+# failure as an API Error line.
+fixture_alive_polls=
+fixture_capture=$(printf 'Working...\nAPI Error: 529 {"type":"error","error":{"type":"overloaded_error"}}\n')
+run_subagent wait win-1 </dev/null
+expect_status 0
+expect_contains '"reason":"harness-error"'
+expect_contains '"line":"API Error: 529'
 
 # A screen of ordinary work is not a harness error: the same wait still ends
 # the way it did before, for an agent that exited without a report.
@@ -1865,10 +1918,9 @@ Goal: Ship the widget cleanly.
 LEDGER
 
 worktree="$fixture_tmp/wt-widget"
+# A worktree is its own start directory, and launch preflights nothing for
+# Claude, so it needs no trust record of its own.
 git -C "$fixture_repo" worktree add -q "$worktree" -b feat-widget
-# A worktree is its own start directory to Claude Code, so it needs its own
-# trust record; the launch preflight refuses without it.
-trust_cwd "$worktree"
 
 # 1. Build launch creates the Work Items table and row while preserving Goal/Decisions.
 run_subagent launch --stage build --item widget --cwd "$worktree" <<'BRIEF'

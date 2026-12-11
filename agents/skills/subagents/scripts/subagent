@@ -29,7 +29,14 @@ REAP_POLL=0.2
 # What a harness prints when it cannot work: quota and rate limits, provider and
 # network failures, and Claude's folder-trust prompt. The strings are sampled
 # from the installed agy, claude, and pi binaries.
-HARNESS_ERROR_PATTERN='quota exceeded|quota has been exceeded|quota exhausted|rate limit exceeded|rate limited|rate limit active|network error|fetch failed|ECONNRESET|ETIMEDOUT|overloaded|API Error|trust this folder|trust the files in this folder'
+#
+# Only the harness's own error lines count, so each alternative starts the line:
+# agy and Claude print their quota and trust sentences on their own, and pi,
+# claude, and opencode frame a provider failure with `Error:` or `API Error:`.
+# Ordinary work that merely contains a pattern word - a test name such as
+# `PASS test_api_error_mapping (API Error 500 fixture)`, a `grep -n overloaded`
+# hit - does not start that way, so it keeps the window alive, not stalled.
+HARNESS_ERROR_PATTERN='^[[:space:]]*(quota (has been exceeded|exceeded|exhausted)|do you trust (this folder|the files in this folder)|(error|api error)[: ].*(quota|rate.?limit|usage limit|insufficient_quota|overloaded|network error|fetch failed|econnreset|etimedout|server error|service unavailable|invalid api key|unauthori[sz]ed|forbidden))'
 HARNESS_ERROR_LINES=20 # the window's last lines: where the harness itself prints
 
 # The prompt travels through a temp file because Rex rejects over-long
@@ -70,9 +77,10 @@ Usage:
       --stage selects a Stage's skills, role prompt, and default model profile.
           Omit --stage for an ad-hoc Subagent with no Stage skills injected.
       A preflight runs before the window opens: when the resolved harness cannot
-      work now (agy quota spent, Claude folder not trusted), the launch switches
-      to the Stage's fallback profile, or fails with the reason when the Stage
-      has none or the caller chose --harness/--model.
+      work now (agy quota spent), the launch switches to the Stage's fallback
+      profile, or fails with the reason when the Stage has none or the caller
+      chose a harness or a model id. A fallback keeps an explicit --effort; a
+      role given with --model only loads a profile, so it does not block one.
       --axis is required by --stage review, and rejected otherwise.
       --cwd defaults to the current directory.
       --harness overrides the harness: pi, agy, claude, or opencode.
@@ -91,7 +99,9 @@ Usage:
       {"window", "name", "report", "reason"} as JSON. It returns early with
       reason harness-error and the matching "line" when the window's final
       screen shows a quota, rate-limit, provider, network, or folder-trust
-      error.
+      error on a line the harness itself printed; ordinary work that merely
+      contains such a word keeps the wait going. "line" is present for a
+      harness-error result only.
 
   subagent close WINDOW|NAME
       Close the Subagent's Rex window, clear its entry from the Ledger's
@@ -842,12 +852,12 @@ PY
 # --------------------------------------------------------------- preflight
 
 # A harness that cannot work right now must not get a window and a Stage to
-# fail in later: the agy Gemini quota ran out mid-session, and Claude sat on a
-# folder-trust prompt until the idle timeout. Both are cheap to see up front.
-harness_preflight() { # harness_preflight HARNESS MODEL CWD: '' when usable, else the reason
+# fail in later: the agy Gemini quota ran out mid-session. Claude's folder-trust
+# prompt is not preflighted: ~/.claude.json does not say which folders Claude
+# will accept, and `wait` sees the prompt on the screen when it does appear.
+harness_preflight() { # harness_preflight HARNESS MODEL: '' when usable now
     case $1 in
         agy) agy_preflight "$2" ;;
-        claude) claude_preflight "$3" ;;
         *) return 0 ;;
     esac
 }
@@ -872,25 +882,6 @@ sys.exit(1)' "$1"); then
     fi
 }
 
-claude_preflight() { # claude_preflight CWD: '' when Claude will not ask about folder trust
-    # Claude Code records the answer per start directory in ~/.claude.json, so
-    # reading that file answers the question. It is never written here:
-    # concurrent Claude sessions write it too.
-    CP_CONFIG=$HOME/.claude.json CP_CWD=$1 python3 -c 'import json, os, sys
-try:
-    with open(os.environ["CP_CONFIG"]) as f:
-        data = json.load(f)
-except (OSError, ValueError):
-    sys.exit(1)
-projects = data.get("projects") if isinstance(data, dict) else None
-entry = projects.get(os.environ["CP_CWD"]) if isinstance(projects, dict) else None
-sys.exit(0 if isinstance(entry, dict) and entry.get("hasTrustDialogAccepted") is True else 1)' || {
-        printf 'claude folder trust prompt: %s is not trusted in %s\n' \
-            "$1" "$HOME/.claude.json"
-        return 0
-    }
-}
-
 # ------------------------------------------------------------------ launch
 
 cmd_launch() {
@@ -903,6 +894,7 @@ cmd_launch() {
     override_harness_set=0
     override_model=
     override_model_set=0
+    override_model_role=0
     override_effort=
     override_effort_set=0
     while [ $# -gt 0 ]; do
@@ -961,6 +953,7 @@ cmd_launch() {
             harness=$profile_harness
             model=$profile_model
             effort=$profile_effort
+            override_model_role=1
         elif model_value_known "$override_model"; then
             model=$override_model
         else
@@ -1007,28 +1000,33 @@ cmd_launch() {
 
     # Cheap, and before any window opens: a harness that cannot work now fails
     # here in seconds, with the reason, instead of in the window minutes later.
-    # A Stage whose profile the caller did not choose switches to its fallback;
-    # an explicit --harness/--model never does, so a choice of the caller's is
-    # never quietly replaced.
-    preflight_reason=$(harness_preflight "$harness" "$model" "$cwd")
+    # A Stage whose profile the caller did not choose switches to its fallback.
+    # A harness or a model id on the command line is a choice of the caller's,
+    # never quietly replaced; a role name only loads a profile, so it does not
+    # stand in the way of that profile's fallback.
+    chosen=0
+    if [ "$override_harness_set" -eq 1 ]; then
+        chosen=1
+    elif [ "$override_model_set" -eq 1 ] && [ "$override_model_role" -eq 0 ]; then
+        chosen=1
+    fi
+    preflight_reason=$(harness_preflight "$harness" "$model")
+    if [ -n "$preflight_reason" ] && [ "$chosen" -eq 0 ] &&
+        [ -n "$profile_fallback_harness" ]; then
+        harness=$profile_fallback_harness
+        model=$profile_fallback_model
+        # The harness and the model switch; an explicit --effort stays, because
+        # it is the caller's own choice.
+        [ "$override_effort_set" -eq 1 ] || effort=$profile_fallback_effort
+        printf '[subagent] %s; falling back to %s/%s/%s\n' "$preflight_reason" \
+            "$harness" "$model" "$effort" >&2
+        preflight_reason=$(harness_preflight "$harness" "$model")
+    fi
     if [ -n "$preflight_reason" ]; then
-        if [ "$override_harness_set" -eq 0 ] && [ "$override_model_set" -eq 0 ] &&
-            [ -n "$profile_fallback_harness" ]; then
-            printf '[subagent] %s; falling back to %s/%s/%s\n' "$preflight_reason" \
-                "$profile_fallback_harness" "$profile_fallback_model" \
-                "$profile_fallback_effort" >&2
-            harness=$profile_fallback_harness
-            model=$profile_fallback_model
-            effort=$profile_fallback_effort
-            preflight_reason=$(harness_preflight "$harness" "$model" "$cwd")
+        if [ "$chosen" -eq 1 ] && [ -n "$profile_fallback_harness" ]; then
+            preflight_reason="$preflight_reason (chosen on the command line, not replaced by the fallback)"
         fi
-        [ -z "$preflight_reason" ] || {
-            if [ -n "$profile_fallback_harness" ] &&
-                { [ "$override_harness_set" -eq 1 ] || [ "$override_model_set" -eq 1 ]; }; then
-                preflight_reason="$preflight_reason (chosen on the command line, not replaced by the fallback)"
-            fi
-            die "harness preflight failed: $preflight_reason"
-        }
+        die "harness preflight failed: $preflight_reason"
     fi
 
     rex_cmd=$(find_rex) || die "rex not found on PATH or in REX_BIN_DIR"
@@ -1709,7 +1707,8 @@ def env_problems(path):
 
 out = dict(zip(("window", "name", "report", "reason"), sys.argv[1:5]))
 out["env_problems"] = env_problems(sys.argv[3])
-if len(sys.argv) > 5:
+# Only a harness error names a line; every other result has no line to report.
+if len(sys.argv) > 5 and sys.argv[5]:
     out["line"] = sys.argv[5]
 print(json.dumps(out, separators=(",", ":")))' \
         "$window" "$name" "$report" "$reason" "${error_line:-}"

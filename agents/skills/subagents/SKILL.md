@@ -59,16 +59,19 @@ subagent launch [--stage STAGE [--axis AXIS]] --item ITEM [--cwd DIR] \
   `high`, `xhigh`, or `max`. Explicit `--harness` and `--effort` override even
   when `--model ROLE` is also passed.
 - Before it opens a window, `launch` runs a cheap preflight for the resolved
-  harness: `agy usage` for a quota the account has already spent, and the
-  folder-trust record in `~/.claude.json` for `claude`, which prompts for an
-  untrusted start directory. A failed preflight switches the launch to the
-  Stage's **fallback** profile and prints one line with the reason and the
-  switch, or, when the Stage has no fallback, exits non-zero with the reason.
-  `stages` prints each Stage's fallback (`-` for none). Only the `writer` role
-  has one — `claude` / `claude-opus-5-5` / `medium`, the owner's choice when the
-  `agy` Gemini quota ran out — so `write` and `retro` fall back. An explicit
-  `--harness` or `--model` never falls back: it refuses, so a choice of yours is
-  never silently replaced.
+  harness: `agy usage` for a quota the account has already spent. A failed
+  preflight switches the launch to the Stage's **fallback** profile and prints
+  one line with the reason and the switch, or, when the Stage has no fallback,
+  exits non-zero with the reason. `stages` prints each Stage's fallback (`-` for
+  none). Only the `writer` role has one — `claude` / `claude-opus-5-5` /
+  `medium`, the owner's choice when the `agy` Gemini quota ran out — so `write`
+  and `retro` fall back. The fallback switches the harness and the model and
+  keeps an explicit `--effort`, which is yours. A `--harness` or a model id
+  given with `--model` never falls back: it refuses, so a choice of yours is
+  never silently replaced. `--model` with a role name only loads a profile, so
+  that profile's fallback still applies. Claude's folder trust is not
+  preflighted: `~/.claude.json` does not say which folders Claude will accept,
+  and `wait` catches the prompt when it appears.
 - The brief goes on stdin. The launcher adds the tag, report path and recado
   commands.
 
@@ -143,7 +146,11 @@ get past: a quota or rate limit, a provider or network failure, or Claude's
 folder-trust prompt. It marks the Ledger row `stalled`, as an idle timeout does,
 and reports the error even when the process has also exited, because the screen
 says why it never wrote a report. Only the end of the visible screen is matched,
-so an error the Subagent printed while reading code does not trip it.
+and only on a line the harness itself printed — agy's own quota sentence,
+Claude's trust prompt, or a provider failure pi, claude, or opencode frames with
+`Error:` or `API Error:`. Ordinary work that merely contains one of those words,
+such as a passing test named `test_api_error_mapping`, keeps the wait going.
+`"line"` appears on a harness-error result only.
 
 ## Close
 
