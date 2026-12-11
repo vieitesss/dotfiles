@@ -2,3 +2,5 @@
 node_modules/
 .pi-subagent-runs/
 .agents/
+.DS_Store
+.pi/
