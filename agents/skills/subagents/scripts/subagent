@@ -203,8 +203,8 @@ load_profile() { # load_profile ROLE: set profile_harness, profile_model, profil
             profile_effort=medium
             ;;
         critic)
-            profile_harness=agy
-            profile_model=gemini-4-neon-low
+            profile_harness=claude
+            profile_model=claude-opus-5-5
             profile_effort=low
             ;;
         *) return 1 ;;
