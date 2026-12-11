@@ -582,13 +582,10 @@ BRIEF
     expect_prompt_contains "Review stage, $axis axis"
 done
 
-# One quality reviewer runs the review skill's Standards and Debt briefs and
-# keeps their findings apart, so one axis cannot mask the other.
 expect_prompt_contains 'apply both the Standards and the Debt briefs yourself'
-# shellcheck disable=SC2016 # the backticks are the rule's own text.
+# shellcheck disable=SC2016
 expect_prompt_contains 'under separate `## Standards` and `## Debt` headings'
 
-# The old axes are gone rather than kept as aliases.
 for axis in standards debt; do
     run_subagent launch --stage review --axis "$axis" --item widget <<'BRIEF'
 Check the change.
@@ -656,8 +653,6 @@ for stage_pair in research: build: write: refine: review:spec review:quality rev
     expect_prompt_contains 'add no gate, check, or scope above it'
     expect_prompt_contains 'Pre-existing'
     expect_prompt_contains 'one line each, never as a finding or a fix'
-    # Environment trouble is the evidence the Manager's friction pass and Retro
-    # work from, so it is reported even when the Subagent worked around it.
     expect_prompt_contains 'goes in the report under "Environment problems"'
     expect_prompt_contains 'even one you worked around'
     expect_prompt_contains 'make it and list it under "Choices made" with its reason'

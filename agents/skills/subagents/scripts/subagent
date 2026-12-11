@@ -157,8 +157,6 @@ load_stage() { # load_stage STAGE [AXIS]: load its skills, model role and prompt
             elif [ "${2:-}" = spec ]; then
                 role="You run the Review stage, spec axis: you are the spec sub-agent the review skill describes, so apply its brief yourself. When the brief names a verification skill and the diff changes a user-facing surface, prove each acceptance criterion by driving it through that skill, and cite the evidence it captures. When the brief says there is none, skip the drive and write \"surface drive skipped: no verify-* skill\" in the report. $verify_drift Change no files."
             else
-                # One critic covers both code-shape axes; the separate headings
-                # keep one axis from masking the other (docs/adr/0009).
                 role="You run the Review stage, quality axis: you are the Standards and the Debt sub-agents the review skill describes, so apply both the Standards and the Debt briefs yourself and report their findings under separate \`## Standards\` and \`## Debt\` headings, never merged or reranked across them. Change no files."
             fi
             ;;
@@ -505,10 +503,9 @@ def write_archive(done, moved):
     else:
         lines = ["# Ledger archive", ""] + format_table(HEADERS, [])
     found = find_table(lines)
-    # Rows go in the table, never after a section that follows it.
-    end = found[1] if found else len(lines)
+    table_end = found[1] if found else len(lines)
     rows = ["| " + " | ".join(r[: len(HEADERS)]) + " |" for r in done]
-    text = "\n".join(lines[:end] + rows + lines[end:]) + "\n"
+    text = "\n".join(lines[:table_end] + rows + lines[table_end:]) + "\n"
     if moved:
         text = archive_decisions(text, moved)
     write_atomic(archive_path, text)
@@ -759,7 +756,6 @@ with open(lock_path, "a+", encoding="utf-8") as lock_fh:
         new_lines = lines[:start] + table_lines + lines[end:]
 
     if done:
-        # The archive first: if it fails, the ledger still holds the rows and bullets.
         new_lines, moved = take_decisions(new_lines, [r[0] for r in done])
         write_archive(done, moved)
 
@@ -1530,7 +1526,7 @@ cmd_ledger() {
     ledger_stage=
     ledger_text_action=
     ledger_text_args=()
-    ledger_tag=- # a Decision tied to one Work Item; '-' means session-wide
+    ledger_tag=-
     while [ $# -gt 0 ]; do
         case $1 in
             --cwd | --stage)
@@ -1605,8 +1601,6 @@ cmd_ledger() {
         return 0
     fi
     [ $# -ge 2 ] || die "ledger needs ITEM and STATUS"
-    # Options go before ITEM: `ledger ITEM --remove SECTION TEXT` would otherwise write
-    # `--remove` into ITEM's status.
     for ledger_arg in "$@"; do
         case $ledger_arg in
             -*) die "ledger: options go before ITEM, and ITEM, STATUS and NOTE never start with '-': $ledger_arg" ;;
