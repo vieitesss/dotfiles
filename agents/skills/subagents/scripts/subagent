@@ -1725,8 +1725,13 @@ def env_problems(path):
         if line.startswith("## "):
             inside = line[3:].strip().lower() == "environment problems"
         elif inside:
-            text = line.strip().lstrip("-*").strip().lower()
-            if text and text != "none":
+            # Fence lines, list markers, emphasis and trailing punctuation are
+            # formatting, not problems: normalise them away before deciding.
+            text = line.strip()
+            if text.startswith("```"):
+                continue
+            text = text.lstrip("-*>").strip().strip("_*").rstrip(".!:;,").strip().lower()
+            if text and text not in ("none", "none found", "no problems"):
                 count += 1
     return count
 

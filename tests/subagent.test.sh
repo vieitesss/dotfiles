@@ -2242,6 +2242,40 @@ run_subagent wait win-1 </dev/null
 expect_status 0
 expect_contains '"env_problems":0'
 
+# 4. "No problems" variants count 0, in the punctuation, emphasis, fencing and
+#    casing people actually write them; a real problem line still counts 1.
+env_count_is() { # env_count_is EXPECTED REPORT_TEXT
+    printf 'Verdict: done.\n\n## Environment problems\n\n%s\n' "$2" > "$env_report"
+    run_subagent wait win-1 </dev/null
+    checks=$((checks + 1))
+    case "$output" in
+        *"\"env_problems\":$1"*) ;;
+        *) fail "expected $1 environment problems for '$2'; got:
+$output" ;;
+    esac
+}
+
+env_count_is 0 'none.'
+env_count_is 0 'None found.'
+env_count_is 0 '_none_'
+env_count_is 0 'no problems'
+env_count_is 0 '- none'
+env_count_is 0 '- None'
+env_count_is 0 '```
+none
+```'
+env_count_is 1 'bun install timed out after 300s: exit 124.'
+
+# 5. A CRLF report and a heading on the last line count 0 too.
+printf 'Verdict: done.\r\n\r\n## Environment problems\r\n\r\n- none\r\n' > "$env_report"
+run_subagent wait win-1 </dev/null
+expect_status 0
+expect_contains '"env_problems":0'
+printf 'Verdict: done.\n\n## Environment problems\n' > "$env_report"
+run_subagent wait win-1 </dev/null
+expect_status 0
+expect_contains '"env_problems":0'
+
 rm -rf "$fixture_tmp"
 
 if [ "$failures" -gt 0 ]; then
