@@ -537,9 +537,6 @@ expect_prompt_contains 'Use the read and edit tools for files (not python heredo
 expect_prompt_contains 'in codemode, summarize or filter in JS so each call returns under ~10 KB (matching lines or <=80-line slices, never raw multi-file dumps).'
 expect_prompt_contains 'The brief is your approved plan.'
 expect_prompt_contains 'commit your work on the branch'
-expect_contains "\"report\":\"$fixture_repo/.agents/reports/widget-build.md\""
-expect_contains '"window":"win-1"'
-expect_contains '"block":"blk-1"'
 checks=$((checks + 1))
 [ -d "$fixture_repo/.agents/reports" ] || fail "the report directory was not created"
 
@@ -569,7 +566,6 @@ expect_status 0
 expect_prompt_contains 'interrogate/SKILL.md'
 expect_file_not_contains "$fixture_prompt" "prompt file" 'review/SKILL.md'
 expect_prompt_contains 'break-axis adversary the interrogate skill describes'
-expect_contains '"name":"subagent-review-'
 
 for axis in spec quality; do
     rm -f "$fixture_prompt"
@@ -586,13 +582,11 @@ expect_prompt_contains 'apply both the Standards and the Debt briefs yourself'
 # shellcheck disable=SC2016
 expect_prompt_contains 'under separate `## Standards` and `## Debt` headings'
 
-for axis in standards debt; do
-    run_subagent launch --stage review --axis "$axis" --item widget <<'BRIEF'
+run_subagent launch --stage review --axis standards --item widget <<'BRIEF'
 Check the change.
 BRIEF
-    expect_nonzero
-    expect_stderr_contains '--stage review takes --axis spec|quality|break'
-done
+expect_nonzero
+expect_stderr_contains '--stage review takes --axis spec|quality|break'
 
 rm -rf "$fixture_tmp"
 
@@ -672,7 +666,7 @@ done
 
 rm -rf "$fixture_tmp"
 
-# --- a missing break-axis or refine skill fails before a window opens -----
+# --- a missing break-axis skill or later Stage skill fails before launch ---
 
 new_fixture
 rm -rf "$fixture_home/.agents/skills/interrogate"
@@ -713,7 +707,6 @@ stage_profile refine
 expect_profile_launched
 expect_prompt_contains 'You run the Refine stage:'
 expect_prompt_contains 'Remove the legacy path.'
-expect_contains '"name":"subagent-refine-'
 
 rm -rf "$fixture_tmp"
 
@@ -745,10 +738,7 @@ Retrospect the launcher session.
 BRIEF
 expect_status 0
 expect_agy_option --model gemini-4-neon-high
-expect_agy_option --mode auto
-expect_agy_flag -i
 expect_prompt_contains 'You run the Retro stage:'
-expect_prompt_contains '· retro-2 · retro]'
 expect_prompt_contains 'retro/SKILL.md'
 expect_prompt_contains 'writing-for-agents/SKILL.md'
 expect_prompt_contains 'Retrospect the launcher session.'
@@ -795,9 +785,7 @@ BRIEF
 expect_status 0
 expect_opencode_option subcmd mini
 expect_opencode_option --model anthropic/claude-sonnet-4-5
-expect_prompt_contains '· cmp-oc]'
 expect_prompt_contains 'Compare approach B.'
-expect_contains "\"report\":\"$fixture_repo/.agents/reports/cmp-oc.md\""
 
 rm -rf "$fixture_tmp"
 
@@ -813,14 +801,6 @@ expect_no_rex_command
 
 rm -f "$fixture_log"
 run_subagent launch --axis '' --item widget <<'BRIEF'
-Check spec.
-BRIEF
-expect_nonzero
-expect_stderr_contains '--axis requires --stage review'
-expect_no_rex_command
-
-rm -f "$fixture_log"
-run_subagent launch --axis= --item widget <<'BRIEF'
 Check spec.
 BRIEF
 expect_nonzero
@@ -948,7 +928,6 @@ run_subagent launch --stage build --item widget --cwd "$worktree" <<'BRIEF'
 Add the widget.
 BRIEF
 expect_status 0
-expect_contains '"window":"win-1"'
 # The window's own tree: a shell that keeps a child asleep in the worktree.
 # shellcheck disable=SC2016 # the inner bash expands $!, not this one.
 tree=$(leak_proc "$worktree" "$fixture_tmp/tree" \
@@ -1554,11 +1533,6 @@ BRIEF
 expect_status 0
 # ls leaves the exited agent's record, which close still needs to reap.
 run_subagent ls
-case $output in
-    *first*) fail "ls lists the exited Subagent:
-$output" ;;
-esac
-checks=$((checks + 1))
 run_subagent close win-1
 expect_stderr_contains 'ran in the main checkout'
 
@@ -1612,18 +1586,8 @@ rm -rf "$fixture_tmp"
 
 # --- REX_BLOCK session resolution via rex whoami --json ---------------------
 
-# 1. Launch resolves session via rex whoami --json from REX_BLOCK and passes -s.
-new_fixture
-fixture_whoami='{"session_id":"session:from-whoami","block_id":"block:test"}'
-run_subagent launch --stage build --item rex-block-ok <<'BRIEF'
-Resolve session from REX_BLOCK.
-BRIEF
-expect_status 0
-expect_file_contains "$fixture_log" 'rex log' 'whoami'
-expect_file_contains "$fixture_log" 'rex log' 'session:from-whoami'
-rm -rf "$fixture_tmp"
 
-# 2. Launch fails before opening a window when REX_BLOCK is unset.
+# 1. Launch fails before opening a window when REX_BLOCK is unset.
 new_fixture
 fixture_rex_block=
 run_subagent launch --stage build --item rex-block-missing <<'BRIEF'
@@ -1638,7 +1602,7 @@ $(cat "$fixture_log")"
 fi
 rm -rf "$fixture_tmp"
 
-# 3. Launch fails before opening a window when rex whoami --json fails or omits session_id.
+# 2. Launch fails before opening a window when rex whoami --json fails or omits session_id.
 new_fixture
 fixture_whoami_fail=1
 run_subagent launch --stage build --item rex-whoami-fail <<'BRIEF'

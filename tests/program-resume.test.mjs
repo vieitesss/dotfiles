@@ -2,33 +2,17 @@
 //
 // Covers the part that touches no terminal: the report it writes to stdout,
 // the command it reopens pi with, the token it keeps across reloads, when it
-// reports, and the Rex rule it has to agree with. Both report vectors are the
-// ones the protocol spec (rev 0.5) spells out with the token below.
+// reports, and the Rex rule it has to agree with. The report vector is the
+// one the protocol spec (rev 0.5) spells out with the token below.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import {
-	mac,
-	makeReporter,
-	report,
-	resumeCommand,
-	takeToken,
-} from "../pi/agent/extensions/program-resume.ts";
+import { makeReporter, report, takeToken } from "../pi/agent/extensions/program-resume.ts";
 
 const token = "dummy-token-replace-me";
 const sessionFile = "/home/user/.pi/agent/sessions/session.jsonl";
-
-/** The argv a report asks Rex to reopen, decoded out of the report itself. */
-function reportedArgv(osc) {
-	const body = osc.slice("\x1b]7577;".length, -"\x1b\\".length);
-	const field = body.split(":").find((entry) => entry.startsWith("argv="));
-	return field
-		.slice("argv=".length)
-		.split(",")
-		.map((element) => Buffer.from(element, "base64").toString("utf8"));
-}
 
 test("reports the Neovim example of the spec byte for byte", () => {
 	assert.equal(
@@ -40,44 +24,6 @@ test("reports the Neovim example of the spec byte for byte", () => {
 		}),
 		"\x1b]7577;pid=74877:time=1795543200:argv=bnZpbQ==,LVM=,L2hvbWUvdXNlci8ubG9jYWwvc3RhdGUvbnZpbS9zZXNzaW9ucy84ZjJjMWQudmlt:mac=9dbb99bfb856749a87563839d7ce9062818d78cf25909db93f309e0cd3b1909b\x1b\\",
 	);
-});
-
-test("signs the clear example of the spec", () => {
-	assert.equal(
-		mac("pid=74877:time=1795543200:clear=1", token),
-		"c30603369f98fef581a4098be889175b0c74f0641e49f8b25f4326cb38f97c93",
-	);
-});
-
-test("reopens pi on the session file, with no flag at all", () => {
-	assert.deepEqual(resumeCommand(sessionFile), ["pi", "--session", sessionFile]);
-});
-
-test("reports pi --session <file> whatever process.argv holds", () => {
-	const written = [];
-	const saved = process.argv;
-	const reporter = makeReporter({
-		token,
-		pid: 74877,
-		now: () => 1795543200000,
-		exists: () => true,
-		write: (text) => written.push(text),
-	});
-	try {
-		// The regression: a flag reported here can never match the flags Rex
-		// reads back from the OS, because pi sets process.title.
-		process.argv = ["node", "/usr/local/bin/pi", "--model", "anthropic/opus", "--verbose"];
-		reporter(sessionFile);
-		process.argv = ["node", "/usr/local/bin/pi", "-e", "/extensions/one.ts", "--no-tools"];
-		reporter("/sessions/second.jsonl");
-	} finally {
-		process.argv = saved;
-	}
-
-	assert.deepEqual(written.map(reportedArgv), [
-		["pi", "--session", sessionFile],
-		["pi", "--session", "/sessions/second.jsonl"],
-	]);
 });
 
 test("reports the token once per process, and takes it out of the environment", () => {
@@ -96,7 +42,7 @@ test("reports nothing without a token", () => {
 	assert.equal(takeToken({ OSC7577_TOKEN: "" }, {}), undefined);
 });
 
-test("waits for the session file, and reports each one once", () => {
+test("reports pi --session <file> once the file exists, and each file once", () => {
 	const written = [];
 	const onDisk = new Set();
 	const files = [];

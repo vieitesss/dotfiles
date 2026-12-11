@@ -111,8 +111,6 @@ expect_missing "$(dirname "$sock")" 'the runner removes its temporary directory'
 checks=$((checks + 1))
 "$tmux_bin" -S "$sentinel_sock" list-sessions >/dev/null 2>&1 ||
     fail 'the sentinel server is still running'
-expect_eq 'keep-me' "$("$tmux_bin" -S "$sentinel_sock" show-options -gv @sentinel)" \
-    'the sentinel server options are unchanged'
 "$tmux_bin" -S "$sentinel_sock" show-options -g > "$out/sentinel-after"
 checks=$((checks + 1))
 cmp -s "$out/sentinel-before" "$out/sentinel-after" ||

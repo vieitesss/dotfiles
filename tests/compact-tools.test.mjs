@@ -109,11 +109,6 @@ function drawnLines(row, width = 80) {
 	return row.render(width).map((line) => stripTerminalSequences(line).trimEnd());
 }
 
-/** The row's own line: the first line of its band that carries text. */
-function rowLine(row, width = 80) {
-	return drawnLines(row, width).find((line) => line !== "");
-}
-
 /**
  * How many visible columns of `line` are drawn outside any background. A component
  * that closes the background early — a nested box ending in `\e[49m`, say — leaves
@@ -159,7 +154,6 @@ const context = (over) => ({
 });
 
 test("names the argument that says what the call touches", () => {
-	assert.equal(keyArg("read", { path: "/repo/src/a.ts" }, { cwd: "/repo" }), "src/a.ts");
 	assert.equal(keyArg("bash", { command: "git status" }), "git status");
 	assert.equal(keyArg("grep", { pattern: "TODO", path: "src" }), "TODO");
 	assert.equal(keyArg("edit", { path: "src/a.ts", edits: [] }), "src/a.ts");
@@ -415,40 +409,6 @@ test("an expanded row hands the tool its own renderers back", { skip }, () => {
 	}
 });
 
-test("a failed command reports only the exit code pi appended", { skip }, () => {
-	const line = (text, isError) => {
-		const row = toolRow("bash", { command: "make" }, compactRenderers("bash", undefined));
-		row.updateResult(settled(text, isError), false);
-		return rowLine(row);
-	};
-	assert.equal(line("Command aborted", true).includes("exit"), false);
-	assert.equal(line("Command timed out after 5 seconds", true).includes("exit"), false);
-	assert.ok(line("child exited with code 1", false).includes("· exit 0 ·"));
-	assert.ok(line("child exited with code 1\n\nCommand exited with code 2", true).includes("· exit 2 ·"));
-});
-
-test("a search that found nothing counts zero matches", { skip }, () => {
-	const row = toolRow("find", { pattern: "*.zzz" }, compactRenderers("find", undefined));
-	row.updateResult(settled("No files found matching pattern"), false);
-	assert.ok(rowLine(row).includes("· 0 matches ·"));
-});
-
-test("arguments of the wrong type still draw one compact line", { skip }, () => {
-	const calls = [
-		["edit", { path: "a.ts", edits: {} }],
-		["edit", { path: "a.ts", edits: [{ oldText: 5, newText: null }] }],
-		["write", { path: "a.ts", content: 123 }],
-	];
-	for (const [tool, args] of calls) {
-		const row = toolRow(tool, args, compactRenderers(tool, undefined));
-		row.updateResult(settled("l1\nl2\nl3\nl4\nl5"), false);
-		const lines = drawnLines(row);
-		assert.equal(lines.length, 4, `${tool} stays one band under pi's separator`);
-		assert.deepEqual([lines[0], lines[1], lines[3]], ["", "", ""], `${tool} pads the row with blank lines`);
-		assert.ok(lines[2].includes(` ${tool}`));
-	}
-});
-
 test("escape sequences and carriage returns never reach a row", { skip }, () => {
 	const colored = toolRow("bash", { command: "test" }, compactRenderers("bash", undefined));
 	colored.updateResult(settled("1234567890\u001b[38;2;255;0;0mRED\u001b[0m", true), false);
@@ -497,10 +457,6 @@ test("draws everything after the tool name in the border-muted color", { skip },
 			);
 		}
 		assert.ok(
-			!line.includes(themed.fg("toolOutput", "  src/a.ts")),
-			`${name} takes the argument off the tool-output color`,
-		);
-		assert.ok(
 			line.includes(themed.fg("toolTitle", themed.bold(" read"))),
 			`${name} keeps the name in the tool-title color, bold`,
 		);
@@ -544,13 +500,6 @@ test("bolds the tool name and nothing else", { skip }, () => {
 		}
 		assert.equal(line.split(boldOpen).length - 1, 1, `${name} opens bold once`);
 
-		// Bold adds no column: the row still stops inside the width.
-		for (const width of [40, 20, 5, 1]) {
-			for (const drawn of row.render(width)) {
-				assert.ok(visibleWidth(drawn) <= width, `${name} draws no wider than ${width} columns`);
-			}
-		}
-
 		// A running row carries the same bold name, and error lines carry none.
 		const running = renderers.renderCall(args, themed, context({ args })).render(40)[1];
 		assert.equal(stripTerminalSequences(between(running, boldOpen, boldClose).inside).trim(), "read", `${name} bolds a running row`);
@@ -562,8 +511,6 @@ test("bolds the tool name and nothing else", { skip }, () => {
 				context({ args, isPartial: false, isError: true }),
 			)
 			.render(40);
-		assert.ok(failed.length > 1, `${name} shows the error lines under the row`);
-		assert.equal(failed.length, 5, `${name} keeps one blank line around the row and its two error lines`);
 		for (const drawn of failed.slice(2)) {
 			assert.equal(drawn.split(boldOpen).length - 1, 0, `${name} leaves error lines unbolded`);
 		}

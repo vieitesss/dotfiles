@@ -15,7 +15,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 const tokenKey = Symbol.for("pi.program-resume.token");
 
 /** sha256 of the body and the token, as the protocol's mac. */
-export function mac(body: string, token: string): string {
+function mac(body: string, token: string): string {
 	return createHash("sha256").update(`${body}:${token}`).digest("hex");
 }
 
@@ -57,7 +57,7 @@ export function takeToken(
  * The command that reopens pi on sessionFile. It is the session file and
  * nothing else: see the header for why no flag is carried over.
  */
-export function resumeCommand(sessionFile: string): string[] {
+function resumeCommand(sessionFile: string): string[] {
 	return ["pi", "--session", sessionFile];
 }
 

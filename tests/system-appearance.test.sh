@@ -105,22 +105,9 @@ SH
     chmod +x "$dir/plugins/$1"
 }
 
-# The shipped hosts file targets vieitesrpi alone, with one ssh call that
-# carries every remote/ script and the mode.
-case_default_hosts() {
-    reset
-
-    run dark
-
-    expect_status 0
-    expect_ssh_calls 1
-    expect_record 'ARGS: -o BatchMode=yes -o ConnectTimeout=3 vieitesrpi sh -s dark'
-    expect_record 'SYSTEM_APPEARANCE'
-    expect_record 'nexo/config.toml'
-    expect_stdout 'System appearance: dark'
-}
-
-# Hosts are configurable: one per line, with comments and blank lines.
+# Hosts are configurable: one per line, with comments and blank lines. Each
+# host gets one non-interactive ssh call that carries every remote/ script and
+# the mode.
 case_configured_hosts() {
     reset
     cat > "$dir/hosts" <<'HOSTS'
@@ -129,13 +116,20 @@ alpha
 
 beta # backup
 HOSTS
+    rm -f "$dir/remote/"*
+    printf 'echo remote-one\n' > "$dir/remote/one"
+    printf 'echo remote-two\n' > "$dir/remote/two"
 
     run light
 
     expect_status 0
+    expect_stdout 'System appearance: light'
     expect_ssh_calls 2
-    expect_record 'ARGS:.* alpha sh -s light'
-    expect_record 'ARGS:.* beta sh -s light'
+    expect_record 'ARGS: -o BatchMode=yes -o ConnectTimeout=3 alpha sh -s light'
+    expect_record 'ARGS: -o BatchMode=yes -o ConnectTimeout=3 beta sh -s light'
+    [ "$(count_matches "$record" '^echo remote-one$')" -eq 2 ] &&
+        [ "$(count_matches "$record" '^echo remote-two$')" -eq 2 ] ||
+        fail "each host did not get every remote/ script (got: $(cat "$record"))"
 }
 
 # Without a hosts file the remote plugin warns and the switch still succeeds.
@@ -185,12 +179,16 @@ case_failing_plugin() {
     reset
     printf '#!/bin/sh\nexit 3\n' > "$dir/plugins/15-broken"
     chmod +x "$dir/plugins/15-broken"
+    add_recording_plugin 99-last
 
+    ADDED_LOG="$tmp/added.log"
+    export ADDED_LOG
     run dark
 
     expect_status 1
     expect_stderr 'plugin 15-broken failed (exit 3)'
-    expect_ssh_calls 1
+    [ "$(cat "$tmp/added.log" 2>/dev/null)" = "99-last dark" ] ||
+        fail "plugins after the failure did not run: $(cat "$tmp/added.log" 2>/dev/null)"
 }
 
 # A missing plugin directory fails loudly before anything changes.
@@ -204,7 +202,6 @@ case_missing_plugins_dir() {
     expect_stderr "plugin directory not found: $dir/plugins"
 }
 
-case_default_hosts
 case_configured_hosts
 case_missing_hosts
 case_removed_plugins

@@ -13,7 +13,6 @@ repo_root=$(unset CDPATH; cd -- "$(dirname -- "$0")/.." && pwd)
 report=$repo_root/scripts/program-resume-report
 hook=$repo_root/scripts/agy-resume-hook
 shim=$repo_root/scripts/antigravity
-esc=$(printf '\033')
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -23,57 +22,28 @@ fail() {
     exit 1
 }
 
-# The same digest the report uses, chosen the same way.
-sha256() {
-    if command -v shasum >/dev/null 2>&1; then
-        shasum -a 256 | cut -d' ' -f1
-    else
-        sha256sum | cut -d' ' -f1
-    fi
-}
+# The spec's Neovim vector, byte for byte: with the clock pinned, the report
+# for this pid, argv and token is the one the spec prints.
+mkdir -p "$tmp/clock"
+cat >"$tmp/clock/date" <<'STUB'
+#!/bin/sh
+echo 1795543200
+STUB
+chmod +x "$tmp/clock/date"
+PATH="$tmp/clock:$PATH" OSC7577_TOKEN=dummy-token-replace-me \
+    "$report" 74877 "$tmp/osc" nvim -S /home/user/.local/state/nvim/sessions/8f2c1d.vim ||
+    fail 'report exited non-zero'
+printf '\033]7577;%s\033\134' \
+    'pid=74877:time=1795543200:argv=bnZpbQ==,LVM=,L2hvbWUvdXNlci8ubG9jYWwvc3RhdGUvbnZpbS9zZXNzaW9ucy84ZjJjMWQudmlt:mac=9dbb99bfb856749a87563839d7ce9062818d78cf25909db93f309e0cd3b1909b' \
+    >"$tmp/want-osc"
+cmp -s "$tmp/osc" "$tmp/want-osc" || fail "report: $(cat -v "$tmp/osc")"
 
-# The spec's test vector. It prints the text and the token but no digest, so
-# a second implementation checks that the recipe is read the same way: the
-# body before ":mac=", one ":", the token, and nothing after it.
-vector='pid=74877:time=1795543200:clear=1:dummy-token-replace-me'
-[ "${#vector}" -eq 56 ] || fail "mac vector: ${#vector} bytes, want 56"
-got=$(printf '%s' "$vector" | sha256)
-case $got in
-    *[!0-9a-f]* | '') fail "mac vector: $got" ;;
-esac
-[ "${#got}" -eq 64 ] || fail "mac vector: ${#got} hex, want 64"
-if command -v openssl >/dev/null 2>&1; then
-    want=$(printf '%s' "$vector" | openssl dgst -sha256 | awk '{print $NF}')
-    [ "$got" = "$want" ] || fail "mac vector: $got, openssl says $want"
-fi
-
-# One record, framed as ESC ] 7577 ; BODY ESC \, with each argv element in
-# base64 and the pid it was given.
-osc=$tmp/osc
+# Each argument is one argv element, spaces and all.
+osc=$tmp/spaced
 OSC7577_TOKEN=token-replace-me "$report" 4242 "$osc" antigravity --model opus 'a b' ||
     fail 'report exited non-zero'
 record=$(cat "$osc")
-case $record in
-    "$esc]7577;"*"$esc\\") ;;
-    *) fail "report framing: $record" ;;
-esac
-body=${record#"$esc]7577;"}
-body=${body%"$esc\\"}
-mac=${body##*:mac=}
-signed=${body%:mac=*}
-case $signed in
-    'pid=4242:time='*) ;;
-    *) fail "report body: $signed" ;;
-esac
-# The mac covers the body before ":mac=", then ":", then the token, with
-# nothing after the token: a trailing newline would change the digest.
-printf '%s' "$signed:token-replace-me" | sha256 | grep -qx "$mac" ||
-    fail "report mac: $mac"
-case $mac in
-    *[!0-9a-f]* | '') fail "report mac is not lowercase hex: $mac" ;;
-esac
-[ "${#mac}" -eq 64 ] || fail "report mac: ${#mac} hex, want 64"
-
+signed=${record%:mac=*}
 argv=${signed#*:argv=}
 [ "$argv" != "$signed" ] || fail "report has no argv: $signed"
 decoded=
@@ -134,13 +104,12 @@ cat >"$tmp/bin/ps" <<'STUB'
 #!/bin/sh
 # Answers the three ps queries the hook makes from AGY_RESUME_TREE, whose
 # lines are pid|ppid|comm|tty|args. The row "*" answers for the hook itself.
-if [ -n "${AGY_RESUME_PS_LOG:-}" ]; then
-    printf '%s\n' "$*" >>"$AGY_RESUME_PS_LOG"
-fi
 field=
 pid=
+wide=
 while [ "$#" -gt 0 ]; do
     case $1 in
+        -ww) wide=1; shift ;;
         -o) field=$2; shift 2 ;;
         -p) pid=$2; shift 2 ;;
         *) shift ;;
@@ -154,11 +123,15 @@ comm=$(printf '%s\n' "$row" | cut -d'|' -f3)
 tty=$(printf '%s\n' "$row" | cut -d'|' -f4)
 args=$(printf '%s\n' "$row" | cut -d'|' -f5-)
 case $field in
-    'ppid=,comm=') printf ' %s %s\n' "$ppid" "$comm" ;;
-    'tty=') printf '%s\n' "$tty" ;;
-    'args=') printf '%s\n' "$args" ;;
+    'ppid=,comm=') out=" $ppid $comm" ;;
+    'tty=') out=$tty ;;
+    'args=') out=$args ;;
     *) exit 1 ;;
 esac
+# Without -ww, ps cuts the line short: on macOS, before the name at the end of
+# a Homebrew path.
+[ -n "$wide" ] || out=$(printf '%s\n' "$out" | cut -c1-40)
+printf '%s\n' "$out"
 STUB
 chmod +x "$tmp/bin/ps"
 
@@ -179,7 +152,7 @@ JSON
 # hook_out TREE INPUT [PATH] -> stdout; stderr lands in $tmp/err.
 hook_out() {
     PATH="${3:-$tmp/bin:$PATH}" AGY_RESUME_PS="$tmp/bin/ps" \
-        AGY_RESUME_PS_LOG="$tmp/pslog" AGY_RESUME_TREE="$1" \
+        AGY_RESUME_TREE="$1" \
         AGY_RESUME_CALLS="$tmp/calls" OSC7577_TOKEN=token-replace-me \
         "$hook" <"$2" 2>"$tmp/err"
 }
@@ -187,7 +160,6 @@ hook_out() {
 # The conversation comes first, so the reported argv starts with the rule's
 # command, and only the kept flags follow the dropped ones.
 rm -f "$tmp/calls"
-: >"$tmp/pslog"
 tree "$tmp/tree"
 out=$(hook_out "$tmp/tree" "$tmp/in-conversation") || fail 'hook exited non-zero'
 [ "$out" = '{}' ] || fail "hook stdout: $out"
@@ -211,12 +183,6 @@ cmp -s "$tmp/calls" "$tmp/want" || {
     diff -u "$tmp/want" "$tmp/calls" >&2 || true
     exit 1
 }
-
-# -ww on every ps call: without it macOS cuts the path before the name.
-if [ ! -s "$tmp/pslog" ]; then fail 'hook made no ps call'; fi
-if grep -q -v -- '-ww' "$tmp/pslog"; then
-    fail "ps call without -ww: $(grep -v -- '-ww' "$tmp/pslog" | head -1)"
-fi
 
 # A prompt behind -i or --prompt-interactive is dropped whole, however many
 # words it holds, so Rex never sees stray arguments or a huge report.

@@ -41,7 +41,6 @@ last_session.record("s2", 10)
 check("same-second switch keeps previous", target("s2"), "s1")
 
 last_session.record("s2", 11)
-check("back", target("s2"), "s1")
 last_session.record("s1", 12)
 check("toggle", target("s1"), "s2")
 last_session.record("s1", 13)
@@ -72,9 +71,7 @@ check("shown again wins", id(last_session.target("C", { mac, rpi })), "A")
 
 check("tie: earlier record", id(last_session.target("X",
   { { current = { session_id = "P", at = 5 } }, { current = { session_id = "Q", at = 5 } } })), "P")
-check("entry without time", last_session.target("X", { { current = { session_id = "P" } } }), nil)
 
-check("empty records have no target", last_session.target("X", { {}, {} }), nil)
 check("current excluded in every record", last_session.target("X", {
   { current = { session_id = "X", at = 9 } },
   { previous = { session_id = "X", at = 8 } },

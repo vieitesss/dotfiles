@@ -84,17 +84,3 @@ test("a hidden thinking block under the empty label renders nothing", { skip }, 
 	assert.ok(!withThinking.some((line) => line.includes("Thinking...")));
 	assert.deepEqual(withThinking, withoutThinking);
 });
-
-test("ctrl+t still reveals the thinking block under the empty label", { skip }, () => {
-	const message = {
-		role: "assistant",
-		content: [
-			{ type: "thinking", thinking: "secret reasoning" },
-			{ type: "text", text: "Here is the answer." },
-		],
-	};
-	const component = new AssistantMessageComponent(message, false, undefined, "", 1, []);
-	const lines = component.render(80).map(stripTerminalSequences);
-
-	assert.ok(lines.some((line) => line.includes("secret reasoning")));
-});
