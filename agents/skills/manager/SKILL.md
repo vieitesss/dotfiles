@@ -147,13 +147,17 @@ Ledger row automatically. The brief carries:
 - where: worktree path, branch, diff base, and what to leave alone. The
   Subagent commits its work on that branch;
 - the two or three files it needs, and what it must not read. "Read the whole
-  module" spends its context before it edits;
+  module" spends its context before it edits. Cite a spec by line range
+  (`SPEC:120-164`) from a heading map you build once per spec with
+  `grep -n '^#' SPEC` and reuse for every brief;
 - the cheapest fix that meets the acceptance criteria, naming any existing
   tool or script that covers part of it. New machinery needs a Question first;
 - a checkable done criterion: fast automated gates only (scoped tests,
   typecheck, lint). Leave end-to-end surface drives (`verify-*`, live
   server/browser checks) to Review; for fix briefs, require a regression test
-  per must-fix finding rather than rerunning full adversarial repros;
+  per must-fix finding rather than rerunning full adversarial repros, and tell
+  Build to move any browser or scripted repro spec into the repo's e2e suite,
+  as in Review;
 - the decisions it brings back as a Question instead of making.
 
 Leave out what `subagent launch` already tells every Subagent: tool use, free
@@ -199,27 +203,33 @@ Retro. Each round gets fresh Subagents, one per axis:
      rather than collapsing them into `--axis spec`.
    Each brief carries the diff command, the commit list, and the spec or
    standards sources.
-3. Once per session, look for a verification skill in the worktree with
-   `ls .agents/skills/verify-*/SKILL.md`, and name its path in every Review
-   brief so Spec drives the acceptance criteria and Break exercises the
-   surface through it. When there is none, the brief says "no verify skill:
-   skip the surface drive"; never create one or block on it. When several
-   exist, pick the one for the surface the diff changes, or ask the user.
+3. Once per session, look for a verify skill at the main checkout's root with
+   `ls "$(git rev-parse --path-format=absolute --git-common-dir)/../.agents/skills/verify-"*/SKILL.md`
+   and in the worktree in case it is tracked. Name the skill by absolute path
+   in every Review brief, because worktrees have no untracked `.agents/` files.
+   Review drives the app from the Work Item's worktree, its `--cwd`, so it runs
+   the branch's code and its own sandbox or store, never main's or another
+   front end's. When none exists, the brief says "no verify skill: skip the
+   surface drive"; never create one or block on it. When several exist, pick
+   the one for the surface the diff changes, or ask the user.
 4. Rerun the command behind each `--axis break` finding before accepting it,
    and drop any finding you cannot reproduce. Present the reports side by side.
 
 Group accepted findings by file or theme, at most five per group. Every fix
 group goes to **Build** (Spec, Standards, and Debt alike), must-fix groups
 first, in a fresh Subagent whose brief points at the review report, the diff
-base, and the worktree. Pre-existing bugs that already behaved the same on
-`main` (not regressions of this diff) become a separate follow-up Work Item
-instead of blocking the merge.
+base, and the worktree. When Review proved a must-fix with a browser or
+scripted repro spec, tell Build to move it into the repo's committed e2e suite
+next to the code fix so the gate or e2e run checks it. Pre-existing bugs that
+already behaved the same on `main` (not regressions of this diff) become a
+separate follow-up Work Item instead of blocking the merge.
 
 Run **one** verification Review whenever a fix round addressed must-fix
 findings, scoped strictly to whether the fix diff resolved the original
 findings without regressing them (do not skip it on multi-file fixes, and never
-launch `r3`/`r4` Review rounds). If that verification Review still returns
-findings:
+launch `r3`/`r4` Review rounds). When the fix moved a spec into the repo's e2e
+suite, tell verification Review to run that suite. If that verification Review
+still returns findings:
 
 - **Non-blocking findings:** create one follow-up issue listing them and merge.
 - **Merge-blocking findings:** run at most one targeted final Build round and
@@ -236,14 +246,17 @@ itself.
   (`recado reply`, see `subagents`), or ask the user and record their answer
   under Decisions. Reversible implementation choices belong in the report's
   "Choices made" section for review, not as Questions.
-- On TASK COMPLETE, read only the report's opening summary block with
-  `head -n 12 REPORT`. Every Stage report opens with a summary block
-  of at most 10 lines: `Verdict`, what changed, must-fix count, and decisions
-  needed. Open the rest of the report only when the summary block points
-  there. Inspect the diff, and rerun the automated gate commands (tests,
-  typecheck, lint) the Build report names, then hand off to Review for surface
-  verification. Run anything over a minute in its own background call, then end
-  your turn.
+- On TASK COMPLETE, `head -n 12 REPORT` is the whole read. Every Stage report
+  opens with a summary block of at most 10 lines: `Verdict`, what changed,
+  must-fix count, and decisions needed. Open a later section only when the
+  summary block names it, and read that section by line range. Take the
+  change's shape from `git diff --stat BASE..BRANCH` and
+  `git log --oneline BASE..BRANCH`; the line-level diff is Review's read. Rerun
+  the automated gate commands (tests, typecheck, lint) the Build report names,
+  then hand off to Review for surface verification. Run anything over a minute
+  in its own background call, then end your turn.
+- Check for processes a Stage left running by exact name, `pgrep -x NAME`; a
+  bare `pgrep NAME` also matches every process whose name contains it.
 - Read each screenshot or image once, and carry what it shows into briefs as
   text and its path.
 - Turn each line in a report's "Pre-existing" section into a follow-up Work
