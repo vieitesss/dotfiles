@@ -34,7 +34,7 @@ has installed each harness's hooks or shim (for `agy`,
 ## Launch
 
 ```bash
-subagent stages                  # each Stage, its default harness, model, effort and skills
+subagent stages                  # each Stage: harness, model, effort, fallback, and skills
 
 subagent launch [--stage STAGE [--axis AXIS]] --item ITEM [--cwd DIR] \
   [--harness HARNESS] [--model ROLE|MODEL] [--effort EFFORT] < BRIEF_FILE
@@ -58,6 +58,17 @@ subagent launch [--stage STAGE [--axis AXIS]] --item ITEM [--cwd DIR] \
 - `--effort` overrides the thinking effort: `off`, `minimal`, `low`, `medium`,
   `high`, `xhigh`, or `max`. Explicit `--harness` and `--effort` override even
   when `--model ROLE` is also passed.
+- Before it opens a window, `launch` runs a cheap preflight for the resolved
+  harness: `agy usage` for a quota the account has already spent, and the
+  folder-trust record in `~/.claude.json` for `claude`, which prompts for an
+  untrusted start directory. A failed preflight switches the launch to the
+  Stage's **fallback** profile and prints one line with the reason and the
+  switch, or, when the Stage has no fallback, exits non-zero with the reason.
+  `stages` prints each Stage's fallback (`-` for none). Only the `writer` role
+  has one — `claude` / `claude-opus-5-5` / `medium`, the owner's choice when the
+  `agy` Gemini quota ran out — so `write` and `retro` fall back. An explicit
+  `--harness` or `--model` never falls back: it refuses, so a choice of yours is
+  never silently replaced.
 - The brief goes on stdin. The launcher adds the tag, report path and recado
   commands.
 
@@ -84,10 +95,10 @@ include "Choices made" and "Pre-existing" sections; Build reports include the
 scoped test and lint gate commands and outputs behind their outcome.
 
 Launch exits non-zero before anything runs when a Stage's skill is not
-installed for `--cwd`, or when `--harness`, `--model`, or `--effort` is invalid.
-It also exits non-zero when the agent dies in its first 3 seconds, and prints
-the window's tail. A failed launch leaves its window open: run
-`subagent close WINDOW` before you relaunch.
+installed for `--cwd`, when `--harness`, `--model`, or `--effort` is invalid, or
+when the resolved harness fails its preflight. It also exits non-zero when the
+agent dies in its first 3 seconds, and prints the window's tail. A failed launch
+leaves its window open: run `subagent close WINDOW` before you relaunch.
 
 ## Messages
 
@@ -122,6 +133,14 @@ the agent has stayed `idle` in `recado agents` for `N` seconds.
 A Subagent can stall on an approval only the user can give. It waits in its
 window: tell the user to answer it there.
 
+`wait` also returns early with `"reason":"harness-error"` and the matching
+`"line"` when the window's final screen shows a harness error no Subagent will
+get past: a quota or rate limit, a provider or network failure, or Claude's
+folder-trust prompt. It marks the Ledger row `stalled`, as an idle timeout does,
+and reports the error even when the process has also exited, because the screen
+says why it never wrote a report. Only the end of the visible screen is matched,
+so an error the Subagent printed while reading code does not trip it.
+
 ## Close
 
 Once you accept the report, run `subagent close WINDOW|NAME`. That can come right
@@ -137,9 +156,10 @@ subagent ledger [--cwd DIR] [--stage STAGE] ITEM STATUS [NOTE]
 
 `launch`, `wait`, and `close` maintain the Work Item rows of
 `.agents/ledger.md` automatically for Stage Subagents (`launch` sets `running`,
-`wait` sets `reported` / `stalled` / `exited`, `close` clears the Subagent
-cell). Use `subagent ledger` for Manager-owned status transitions such as
-`accepted`, `sent back`, `merged`, `question`, or `blocked on user`.
+`wait` sets `reported` / `stalled` / `exited` — a harness error counts as
+`stalled` — `close` clears the Subagent cell). Use `subagent ledger` for
+Manager-owned status transitions such as `accepted`, `sent back`, `merged`,
+`question`, or `blocked on user`.
 
 The CLI is the only writer of `.agents/ledger.md`; a hand edit races its
 writes. Beyond rows, it edits the other sections:

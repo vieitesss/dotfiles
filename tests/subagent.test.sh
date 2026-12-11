@@ -37,6 +37,9 @@ new_fixture() {
     fixture_claude_log="$fixture_tmp/claude.log"
     fixture_claude_env="$fixture_tmp/claude-env"
     fixture_opencode_log="$fixture_tmp/opencode.log"
+    fixture_capture=
+    fixture_agy_usage=
+    fixture_agy_usage_fail=
     fixture_stderr="$fixture_tmp/stderr"
     fixture_state="$fixture_tmp/state"
     fixture_process=
@@ -57,6 +60,11 @@ new_fixture() {
     git -C "$fixture_repo" init -q
     git -C "$fixture_repo" -c user.email=subagent@test -c user.name=subagent \
         commit -q --allow-empty -m fixture
+
+    # Claude Code records folder trust per start directory in ~/.claude.json.
+    # The fixture trusts its repo, so a claude-profile launch is not refused;
+    # a case that checks the refusal rewrites this file.
+    trust_cwd "$fixture_repo"
 
     # Every skill the Stage table names, installed in the throwaway HOME.
     for skill in research why tdd coding principles writing-for-agents unslop \
@@ -114,7 +122,12 @@ case "$1 ${2:-}" in
         fi
         ;;
     'capture '*)
-        printf 'simulated agent crash on startup\n'
+        # REX_STUB_CAPTURE stands in for what the window's final screen shows.
+        if [ -n "${REX_STUB_CAPTURE:-}" ]; then
+            printf '%s\n' "$REX_STUB_CAPTURE"
+        else
+            printf 'simulated agent crash on startup\n'
+        fi
         ;;
     'window close')
         if [ "${REX_STUB_CLOSE_FAIL:-}" = 1 ]; then
@@ -173,11 +186,27 @@ exit 1
 STUB
 
     # agy stub: record what the child delivers, its environment, and whether
-    # the prompt arrives as the value of -i.
+    # the prompt arrives as the value of -i. `agy usage` answers the preflight's
+    # quota question; the default sample is real, with quota left.
     cat > "$fixture_bin/agy" <<'STUB'
 #!/usr/bin/env bash
 set -eu
 [ "${PATH%%:*}" = "$STUB_BIN" ] || exit 99
+if [ "${1:-}" = usage ]; then
+    if [ "${AGY_STUB_USAGE_FAIL:-}" = 1 ]; then
+        printf 'Error: cannot reach the quota service\n' >&2
+        exit 1
+    fi
+    if [ -n "${AGY_STUB_USAGE:-}" ]; then
+        printf '%s\n' "$AGY_STUB_USAGE"
+    else
+        printf 'Gemini Models\tWeekly Limit Remaining\t100%%\t1970-01-01T00:00:00Z\n'
+        printf 'Gemini Models\tFive Hour Limit Remaining\tdisabled\t\n'
+        printf 'Claude and GPT models\tWeekly Limit Remaining\t100%%\t1970-01-01T00:00:00Z\n'
+        printf 'Claude and GPT models\tFive Hour Limit Remaining\t100%%\t1970-01-01T00:00:00Z\n'
+    fi
+    exit 0
+fi
 prompt=
 while [ "$#" -gt 0 ]; do
     case $1 in
@@ -307,6 +336,9 @@ run_subagent() { # run_subagent ARGS... < BRIEF
             AGY_STUB_LOG="$fixture_agy_log" \
             AGY_STUB_PROMPT="$fixture_prompt" \
             AGY_STUB_ENV="$fixture_agy_env" \
+            AGY_STUB_USAGE="$fixture_agy_usage" \
+            AGY_STUB_USAGE_FAIL="$fixture_agy_usage_fail" \
+            REX_STUB_CAPTURE="$fixture_capture" \
             CLAUDE_STUB_LOG="$fixture_claude_log" \
             CLAUDE_STUB_PROMPT="$fixture_prompt" \
             CLAUDE_STUB_ENV="$fixture_claude_env" \
@@ -322,6 +354,23 @@ run_subagent() { # run_subagent ARGS... < BRIEF
     status=$?
     set -e
     error=$(cat "$fixture_stderr")
+}
+
+trust_cwd() { # trust_cwd DIR...: record Claude's folder-trust answer for each DIR
+    python3 - "$fixture_home/.claude.json" "$@" <<'PY'
+import json, sys
+
+path, dirs = sys.argv[1], sys.argv[2:]
+try:
+    with open(path) as f:
+        data = json.load(f)
+except (OSError, ValueError):
+    data = {"projects": {}}
+for d in dirs:
+    data["projects"].setdefault(d, {})["hasTrustDialogAccepted"] = True
+with open(path, "w") as f:
+    json.dump(data, f)
+PY
 }
 
 fail() {
@@ -506,6 +555,16 @@ expect_row_contains build 'skills tdd, coding'
 expect_row_contains write 'skills writing-for-agents, unslop'
 expect_row_contains refine 'skills zero-tech-debt, principles'
 expect_row_contains 'review --axis break' 'skills interrogate'
+# A Stage's fallback profile is printed beside it, so a Manager can see what a
+# preflight failure will launch instead. The writer role has one, so the Stages
+# that run it do; the others have none.
+for label in write retro; do
+    expect_row_contains "$label" 'fallback claude/claude-opus-5-5/medium'
+done
+for label in research build refine 'review --axis spec' 'review --axis quality' \
+    'review --axis break'; do
+    expect_row_contains "$label" 'fallback -'
+done
 
 rm -rf "$fixture_tmp"
 
@@ -1538,6 +1597,104 @@ expect_stderr_contains 'ran in the main checkout'
 
 rm -rf "$fixture_tmp"
 
+# --- launch refuses a harness that cannot run now --------------------------
+
+# Claude Code records folder trust per start directory. A folder it will ask
+# about is a Stage that would sit on the prompt, so launch refuses instead.
+new_fixture
+printf '{"projects":{}}\n' >"$fixture_home/.claude.json"
+run_subagent launch --stage refine --item widget <<'BRIEF'
+Remove the legacy path.
+BRIEF
+expect_nonzero
+expect_stderr_contains 'harness preflight failed'
+expect_stderr_contains "claude folder trust prompt: $fixture_repo is not trusted"
+expect_no_rex_command
+
+# An untrusted folder and a trusted one differ only in that record, so the
+# same launch succeeds once the record says yes.
+printf '{"projects":{"%s":{"hasTrustDialogAccepted":true}}}\n' "$fixture_repo" \
+    >"$fixture_home/.claude.json"
+run_subagent launch --stage refine --item widget <<'BRIEF'
+Remove the legacy path.
+BRIEF
+expect_status 0
+
+rm -rf "$fixture_tmp"
+
+# --- launch falls back when a Stage's own profile cannot run --------------
+
+# The agy Gemini quota ran out on 2026-12-11 and blocked a whole Stage, so the
+# writer profile falls back to Claude. The sample is the real `agy usage`
+# output from that day.
+new_fixture
+fixture_agy_usage=$(printf 'Gemini Models\tWeekly Limit Remaining\t0%%\t2026-12-12T21:54:19Z\nGemini Models\tFive Hour Limit Remaining\tdisabled\t\nClaude and GPT models\tWeekly Limit Remaining\t100%%\t1970-01-01T00:00:00Z\n')
+run_subagent launch --stage write --item changelog <<'BRIEF'
+Write the changelog.
+BRIEF
+expect_status 0
+expect_stderr_contains 'agy quota exhausted: Gemini Models Weekly Limit Remaining'
+expect_stderr_contains 'falling back to claude/claude-opus-5-5/medium'
+checks=$((checks + 1))
+[ "$(printf '%s\n' "$error" | grep -c 'falling back to')" -eq 1 ] ||
+    fail "the fallback should be one line, not:
+$error"
+# The switched profile is what actually ran, and agy never started.
+expect_claude_option --model claude-opus-5-5
+expect_claude_option --effort medium
+checks=$((checks + 1))
+[ ! -s "$fixture_agy_log" ] || fail "agy ran after the fallback:
+$(cat "$fixture_agy_log")"
+expect_contains '"name":"subagent-write-'
+
+# The quota of another model family is not this Stage's business.
+rm -f "$fixture_agy_log" "$fixture_claude_log"
+fixture_agy_usage=$(printf 'Gemini Models\tWeekly Limit Remaining\t100%%\t1970-01-01T00:00:00Z\nClaude and GPT models\tWeekly Limit Remaining\t0%%\t2026-12-12T21:54:19Z\n')
+run_subagent launch --stage write --item changelog <<'BRIEF'
+Write the changelog.
+BRIEF
+expect_status 0
+expect_agy_option --model gemini-4-neon-medium
+checks=$((checks + 1))
+[ ! -s "$fixture_claude_log" ] || fail "agy was usable but claude ran:
+$(cat "$fixture_claude_log")"
+
+# A quota report agy cannot produce is a reason too, not a free pass.
+fixture_agy_usage_fail=1
+run_subagent launch --stage write --item changelog2 <<'BRIEF'
+Write the follow-up.
+BRIEF
+expect_status 0
+expect_stderr_contains 'agy usage failed: Error: cannot reach the quota service'
+expect_stderr_contains 'falling back to claude/claude-opus-5-5/medium'
+
+rm -rf "$fixture_tmp"
+
+# --- an explicit --harness or --model never falls back silently ------------
+
+new_fixture
+fixture_agy_usage=$(printf 'Gemini Models\tWeekly Limit Remaining\t0%%\t2026-12-12T21:54:19Z\nClaude and GPT models\tWeekly Limit Remaining\t100%%\t1970-01-01T00:00:00Z\n')
+run_subagent launch --stage write --item changelog --harness agy <<'BRIEF'
+Write the changelog.
+BRIEF
+expect_nonzero
+expect_stderr_contains 'harness preflight failed: agy quota exhausted'
+expect_stderr_contains 'chosen on the command line, not replaced by the fallback'
+expect_no_rex_command
+
+# --model is a choice of the harness's model too, so it refuses as well.
+rm -f "$fixture_claude_log"
+run_subagent launch --stage write --item changelog --model gemini-4-neon-high <<'BRIEF'
+Write the changelog.
+BRIEF
+expect_nonzero
+expect_stderr_contains 'harness preflight failed: agy quota exhausted'
+checks=$((checks + 1))
+[ ! -s "$fixture_claude_log" ] || fail "a refused launch still fell back:
+$(cat "$fixture_claude_log")"
+
+rm -rf "$fixture_tmp"
+
 # --- wait exits on inbox, exited, idle, and fails if exited without report --
 
 new_fixture
@@ -1581,6 +1738,50 @@ fixture_agents="{\"agents\":[{\"name\":\"$watch_name\",\"address\":\"recado://lo
 run_subagent wait win-1 --idle-seconds 1 </dev/null
 expect_status 0
 expect_contains '"reason":"idle"'
+
+rm -rf "$fixture_tmp"
+
+# --- wait returns early when the window shows a harness error --------------
+
+new_fixture
+run_subagent launch --stage build --item watch <<'BRIEF'
+Build watch.
+BRIEF
+expect_status 0
+watch_name=$(printf '%s' "$output" | python3 -c 'import json, sys; print(json.load(sys.stdin)["name"])')
+ledger_file="$fixture_repo/.agents/ledger.md"
+
+# The agy quota error the Retro hit, on the window's final screen: wait says so
+# now and marks the row stalled, instead of waiting out the idle timeout.
+fixture_capture=$(printf 'Gemini Models\n\nquota has been exceeded. Please try again later.\n')
+run_subagent wait win-1 </dev/null
+expect_status 0
+expect_contains '"reason":"harness-error"'
+expect_contains '"line":"quota has been exceeded. Please try again later."'
+expect_contains "\"name\":\"$watch_name\""
+expect_file_contains "$ledger_file" ledger stalled
+
+# Claude's folder-trust prompt is the same kind of stuck window.
+fixture_capture=$(printf 'Do you trust this folder?\n 1. Yes, proceed\n 2. No, exit\n')
+run_subagent wait win-1 </dev/null
+expect_status 0
+expect_contains '"reason":"harness-error"'
+expect_contains '"line":"Do you trust this folder?"'
+
+# A screen of ordinary work is not a harness error: the same wait still ends
+# the way it did before, for an agent that exited without a report.
+fixture_capture=$(printf 'Reading agents/skills/subagents/scripts/subagent\n1500 lines\nbuilding the payload\n')
+fixture_exited=blk-1
+run_subagent wait win-1 </dev/null
+expect_nonzero
+expect_stderr_contains 'exited without writing report'
+
+# A line that scrolled off the final screen is not one either: only the last
+# lines of the visible screen are matched.
+fixture_capture=$(printf 'quota exceeded\n%s\nreading\n' "$(printf 'line %s\n' $(seq 1 30))")
+run_subagent wait win-1 </dev/null
+expect_nonzero
+expect_stderr_contains 'exited without writing report'
 
 rm -rf "$fixture_tmp"
 
@@ -1650,6 +1851,9 @@ LEDGER
 
 worktree="$fixture_tmp/wt-widget"
 git -C "$fixture_repo" worktree add -q "$worktree" -b feat-widget
+# A worktree is its own start directory to Claude Code, so it needs its own
+# trust record; the launch preflight refuses without it.
+trust_cwd "$worktree"
 
 # 1. Build launch creates the Work Items table and row while preserving Goal/Decisions.
 run_subagent launch --stage build --item widget --cwd "$worktree" <<'BRIEF'
