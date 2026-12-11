@@ -715,7 +715,13 @@ for stage_pair in research: build: write: refine: review:spec review:quality rev
     expect_prompt_contains 'add no gate, check, or scope above it'
     expect_prompt_contains 'Pre-existing'
     expect_prompt_contains 'one line each, never as a finding or a fix'
-    expect_prompt_contains 'goes in the report under "Environment problems"'
+    # Environment trouble is the evidence the Manager's friction pass and Retro
+    # work from, so every report carries a fixed heading for it and says "none"
+    # when there is nothing to report; `wait` counts those lines.
+    # shellcheck disable=SC2016 # the backticks are the rule's own text.
+    expect_prompt_contains 'Every report carries a fixed `## Environment problems` heading'
+    # shellcheck disable=SC2016 # the backticks are the rule's own text.
+    expect_prompt_contains 'with `none` under it when there are none'
     expect_prompt_contains 'even one you worked around'
     expect_prompt_contains 'make it and list it under "Choices made" with its reason'
     expect_prompt_contains 'Product and irreversible choices stay questions: ask, end your turn, and wait for the answer'
@@ -2091,6 +2097,51 @@ expect_file_contains "$ledger_file" ledger 'staging flushes nightly'
 run_subagent ledger --show widget </dev/null
 expect_nonzero
 expect_stderr_contains 'ledger: --show takes no other argument'
+
+rm -rf "$fixture_tmp"
+
+# --- wait counts the report's Environment problems lines -------------------
+
+new_fixture
+run_subagent launch --stage build --item env <<'BRIEF'
+Build env.
+BRIEF
+expect_status 0
+env_name=$(printf '%s' "$output" | python3 -c 'import json, sys; print(json.load(sys.stdin)["name"])')
+env_report=$(printf '%s' "$output" | python3 -c 'import json, sys; print(json.load(sys.stdin)["report"])')
+fixture_inbox="{\"messages\":[{\"from\":\"recado://local/$env_name\",\"kind\":\"complete\",\"meta\":{\"report\":\"$env_report\"}}]}"
+
+# 1. Every non-empty line under the heading counts, and only that section's:
+#    the Choices made bullet after it is not an environment problem.
+cat > "$env_report" <<'REPORT'
+# env build report
+
+Verdict: done.
+
+## Environment problems
+
+`bun install` timed out after 300s: exit 124.
+rex window new failed: daemon unreachable.
+
+## Choices made
+
+- counted the counter itself.
+REPORT
+run_subagent wait win-1 </dev/null
+expect_status 0
+expect_contains '"env_problems":2'
+
+# 2. "none" under the heading counts 0.
+printf 'Verdict: done.\n\n## Environment problems\n\nnone\n' > "$env_report"
+run_subagent wait win-1 </dev/null
+expect_status 0
+expect_contains '"env_problems":0'
+
+# 3. A report without the heading counts 0.
+printf 'Verdict: done.\n\n## Pre-existing\n\n- flaky fixture.\n' > "$env_report"
+run_subagent wait win-1 </dev/null
+expect_status 0
+expect_contains '"env_problems":0'
 
 rm -rf "$fixture_tmp"
 

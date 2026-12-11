@@ -126,9 +126,13 @@ prompt's `recado send` / `recado ask` commands reference `"$RECADO_MANAGER"` so
 it never has to copy a UUID. To guard against a Subagent writing its report and
 going idle without waking you, you can run `subagent wait WINDOW|NAME [--idle-seconds N]`
 (default 60; `NAME` is the `name` launch prints) as a background command: it exits 0 with
-`{"window","name","report","reason"}` once the report file is non-empty and
+`{"window","name","report","reason","env_problems"}` once the report file is non-empty and
 either a completion message is in `recado inbox`, the process has exited, or
-the agent has stayed `idle` in `recado agents` for `N` seconds.
+the agent has stayed `idle` in `recado agents` for `N` seconds. `env_problems`
+counts the non-empty lines under the report's `## Environment problems` heading,
+the fixed heading every Stage report carries (`none` under it when empty), and is
+0 when the heading is missing: recurring friction reaches you without opening the
+report.
 
 A Subagent can stall on an approval only the user can give. It waits in its
 window: tell the user to answer it there.
