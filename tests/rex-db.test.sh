@@ -2,8 +2,8 @@
 # Test for rex/db.lua and rex/last_session.lua. Run: sh tests/rex-db.test.sh
 #
 # The modules need Rex's Lua (rex.json, rex.exec), so the cases run through
-# `rex do` against a throwaway database file. Binding tests load only the
-# last-session config block with a fake Rex; no live session actions run.
+# `rex do` on a throwaway server against a throwaway database file. Binding
+# tests load only the last-session config block with a fake Rex.
 set -eu
 
 if ! command -v rex >/dev/null 2>&1; then
@@ -14,11 +14,22 @@ fi
 repo_root=$(unset CDPATH; cd -- "$(dirname -- "$0")/.." && pwd)
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+tmp=$(unset CDPATH; cd -- "$tmp" && pwd -P)
+endpoint="unix://$tmp/server.sock"
+cleanup() {
+    rex --autostart=false -S "$endpoint" server stop >/dev/null 2>&1 || :
+    rm -rf "$tmp"
+}
+trap cleanup EXIT
+unset REX_SERVER REX_SESSION REX_BLOCK REX_CLIENT
+: >"$tmp/empty.lua"
+rex -S "$endpoint" server start --config "$tmp/empty.lua" --state-dir "$tmp/state" \
+    --restore=false >/dev/null
+rex_do() { rex --autostart=false -S "$endpoint" 'do' "$@"; }
 
 # The corrupt-file case logs a warning on stderr; only stdout is the verdict.
 out=$(REX_DB="$tmp/state/db.json" REX_CONFIG_DIR="$repo_root/rex" \
-    rex 'do' "$repo_root/tests/rex-db.test.lua" 2>"$tmp/stderr") || {
+    rex_do "$repo_root/tests/rex-db.test.lua" 2>"$tmp/stderr") || {
     printf 'FAIL: %s\n' "$out" >&2
     cat "$tmp/stderr" >&2
     exit 1
@@ -36,7 +47,7 @@ for n = 1, 20 do db.set(os.getenv("WRITER"), n) end
 LUA
 for w in 1 2 3 4 5; do
     WRITER="w$w" REX_DB="$tmp/race/db.json" REX_CONFIG_DIR="$repo_root/rex" \
-        rex 'do' "$tmp/writer.lua" >/dev/null 2>&1 &
+        rex_do "$tmp/writer.lua" >/dev/null 2>&1 &
 done
 wait
 cat >"$tmp/reader.lua" <<'LUA'
@@ -46,6 +57,6 @@ for w = 1, 5 do
   assert(db.get("w" .. w) == 20, "concurrent writers lost w" .. w)
 end
 LUA
-REX_DB="$tmp/race/db.json" REX_CONFIG_DIR="$repo_root/rex" rex 'do' "$tmp/reader.lua"
+REX_DB="$tmp/race/db.json" REX_CONFIG_DIR="$repo_root/rex" rex_do "$tmp/reader.lua"
 
 printf 'ok: %s\n' "$0"

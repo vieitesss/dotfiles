@@ -12,15 +12,25 @@ repo_root=$(unset CDPATH; cd -- "$(dirname -- "$0")/.." && pwd)
 tmp=$(mktemp -d /tmp/rex-sessions-test.XXXXXX)
 tmp=$(unset CDPATH; cd -- "$tmp" && pwd -P)
 endpoint="unix://$tmp/server.sock"
+# The server runs with HOME=$tmp/home and keeps its runtime file there, so
+# stop finds it only under the same HOME.
 cleanup() {
-    rex --autostart=false -S "$endpoint" server stop >/dev/null 2>&1 || :
+    HOME="$tmp/home" rex --autostart=false -S "$endpoint" server stop >/dev/null 2>&1 || :
     rm -rf "$tmp"
 }
 trap cleanup EXIT
 
+unset REX_SERVER REX_SESSION REX_BLOCK REX_CLIENT
+mkdir -p "$tmp/home/personal/demo.app" "$tmp/home/work" "$tmp/home/.config" "$tmp/home/opt"
+
+rex -S "$endpoint" server start --config "$repo_root/tests/rex-sessions.config.lua" \
+    --state-dir "$tmp/state" --restore=false --env "REX_CONFIG_DIR=$repo_root/rex" \
+    --env "HOME=$tmp/home" --env "REX_BIN_DIR=$(dirname "$(command -v rex)")" --env 'PATH=/usr/bin:/bin:/usr/sbin:/sbin' \
+    >/dev/null
+
 # The unit cases keep the project cache in a throwaway database.
 out=$(REX_CONFIG_DIR="$repo_root/rex" REX_DB="$tmp/unit-db.json" \
-    rex 'do' "$repo_root/tests/rex-sessions.test.lua") || {
+    rex --autostart=false -S "$endpoint" 'do' "$repo_root/tests/rex-sessions.test.lua") || {
     printf 'FAIL: %s\n' "$out" >&2
     exit 1
 }
@@ -28,12 +38,6 @@ out=$(REX_CONFIG_DIR="$repo_root/rex" REX_DB="$tmp/unit-db.json" \
     printf 'FAIL: %s\n' "$out" >&2
     exit 1
 }
-mkdir -p "$tmp/home/personal/demo.app" "$tmp/home/work" "$tmp/home/.config" "$tmp/home/opt"
-
-rex -S "$endpoint" server start --config "$repo_root/tests/rex-sessions.config.lua" \
-    --state-dir "$tmp/state" --restore=false --env "REX_CONFIG_DIR=$repo_root/rex" \
-    --env "HOME=$tmp/home" --env "REX_BIN_DIR=$(dirname "$(command -v rex)")" --env 'PATH=/usr/bin:/bin:/usr/sbin:/sbin' \
-    >/dev/null
 # A real config action must reach the server's prompt dispatcher. Without an
 # app connected it returns no_client; script actions return unsupported instead.
 for scope in local remote; do
@@ -95,4 +99,5 @@ print(session.session_id)
     fi
     previous=$selected
 done
+
 printf 'ok: %s\n' "$0"
