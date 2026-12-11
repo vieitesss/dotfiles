@@ -81,6 +81,10 @@ Usage:
       profile, or fails with the reason when the Stage has none or the caller
       chose a harness or a model id. A fallback keeps an explicit --effort; a
       role given with --model only loads a profile, so it does not block one.
+      A fallback is recorded: the JSON gains
+      "fallback":{"from":"HARNESS/MODEL/EFFORT","to":...,"reason":...}
+      for the switch, and the Ledger's Operations section gains one dated line
+      through the same call `subagent ledger --add operations` makes.
       --axis is required by --stage review, and rejected otherwise.
       --cwd defaults to the current directory.
       --harness overrides the harness: pi, agy, claude, or opencode.
@@ -897,6 +901,9 @@ cmd_launch() {
     override_model_role=0
     override_effort=
     override_effort_set=0
+    fallback_from=
+    fallback_to=
+    fallback_reason=
     while [ $# -gt 0 ]; do
         flag=
         value=
@@ -1013,11 +1020,16 @@ cmd_launch() {
     preflight_reason=$(harness_preflight "$harness" "$model")
     if [ -n "$preflight_reason" ] && [ "$chosen" -eq 0 ] &&
         [ -n "$profile_fallback_harness" ]; then
+        # The profile the caller was about to get is what the record calls
+        # "from"; what runs is "to".
+        fallback_from="$harness/$model/$effort"
+        fallback_reason=$preflight_reason
         harness=$profile_fallback_harness
         model=$profile_fallback_model
         # The harness and the model switch; an explicit --effort stays, because
         # it is the caller's own choice.
         [ "$override_effort_set" -eq 1 ] || effort=$profile_fallback_effort
+        fallback_to="$harness/$model/$effort"
         printf '[subagent] %s; falling back to %s/%s/%s\n' "$preflight_reason" \
             "$harness" "$model" "$effort" >&2
         preflight_reason=$(harness_preflight "$harness" "$model")
@@ -1186,9 +1198,22 @@ print(json.load(sys.stdin)["block_ids"][0])') || die "cannot read rex window new
             printf '[subagent] cannot update the ledger for %s; %s is running\n' "$item" "$name" >&2
     fi
 
+    # The switch outlives the launch line: a dated Operations line says which
+    # profile could not run and what ran instead, through the same call
+    # `subagent ledger --add operations` makes.
+    if [ -n "$fallback_from" ]; then
+        update_ledger "$main" add - operations \
+            "$(date +%Y-%m-%d): $item ${stage_label:-ad-hoc} fell back from $fallback_from to $fallback_to: $fallback_reason" ||
+            printf '[subagent] cannot record the fallback for %s in the ledger\n' "$item" >&2
+    fi
+
     python3 -c 'import json, sys
-print(json.dumps(dict(zip(("name", "window", "block", "report"), sys.argv[1:])), separators=(",", ":")))' \
-        "$name" "$window" "$block" "$report"
+out = dict(zip(("name", "window", "block", "report"), sys.argv[1:5]))
+if sys.argv[5]:
+    out["fallback"] = {"from": sys.argv[5], "to": sys.argv[6], "reason": sys.argv[7]}
+print(json.dumps(out, separators=(",", ":")))' \
+        "$name" "$window" "$block" "$report" \
+        "$fallback_from" "$fallback_to" "$fallback_reason"
 }
 
 # ------------------------------------------------------------------- close

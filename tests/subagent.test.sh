@@ -1731,6 +1731,53 @@ expect_not_contains 'chosen on the command line'
 
 rm -rf "$fixture_tmp"
 
+# --- a fallback is recorded on the launch line and in the Ledger -----------
+
+# A Manager that reads only launch's stdout has to see the switch, and the
+# Ledger keeps the dated record its `## Operations` section is for.
+new_fixture
+fixture_agy_usage=$(printf 'Gemini Models\tWeekly Limit Remaining\t0%%\t2026-12-12T21:54:19Z\nClaude and GPT models\tWeekly Limit Remaining\t100%%\t1970-01-01T00:00:00Z\n')
+run_subagent launch --stage write --item changelog <<'BRIEF'
+Write the changelog.
+BRIEF
+expect_status 0
+checks=$((checks + 1))
+printf '%s' "$output" | python3 -c '
+import json, sys
+want = {
+    "from": "agy/gemini-4-neon-medium/medium",
+    "to": "claude/claude-opus-5-5/medium",
+    "reason": "agy quota exhausted: Gemini Models Weekly Limit Remaining",
+}
+got = json.load(sys.stdin).get("fallback")
+sys.exit(0 if got == want else 1)' ||
+    fail "the launch line does not record the fallback; got:
+$output"
+checks=$((checks + 1))
+operations=$(awk '/^## Operations$/{inside = 1; next} /^## /{inside = 0} inside' \
+    "$fixture_repo/.agents/ledger.md" 2>/dev/null || true)
+case "$operations" in
+    *"- $(date +%Y-%m-%d): changelog write fell back from agy/gemini-4-neon-medium/medium to claude/claude-opus-5-5/medium: agy quota exhausted: Gemini Models Weekly Limit Remaining"*) ;;
+    *) fail "the Ledger's Operations section does not carry the switch; got:
+$operations" ;;
+esac
+
+# A launch that switches nothing says nothing: no field, no Operations line.
+fixture_agy_usage=
+run_subagent launch --stage write --item changelog2 <<'BRIEF'
+Write the follow-up.
+BRIEF
+expect_status 0
+expect_not_contains '"fallback"'
+checks=$((checks + 1))
+operations=$(awk '/^## Operations$/{inside = 1; next} /^## /{inside = 0} inside' \
+    "$fixture_repo/.agents/ledger.md" 2>/dev/null || true)
+fell_backs=$(printf '%s\n' "$operations" | grep -c 'fell back' || true)
+[ "$fell_backs" -eq 1 ] || fail "the second launch recorded a fallback that did not happen; got:
+$operations"
+
+rm -rf "$fixture_tmp"
+
 # --- wait exits on inbox, exited, idle, and fails if exited without report --
 
 new_fixture

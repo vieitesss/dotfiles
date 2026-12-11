@@ -69,9 +69,14 @@ subagent launch [--stage STAGE [--axis AXIS]] --item ITEM [--cwd DIR] \
   keeps an explicit `--effort`, which is yours. A `--harness` or a model id
   given with `--model` never falls back: it refuses, so a choice of yours is
   never silently replaced. `--model` with a role name only loads a profile, so
-  that profile's fallback still applies. Claude's folder trust is not
-  preflighted: `~/.claude.json` does not say which folders Claude will accept,
-  and `wait` catches the prompt when it appears.
+  that profile's fallback still applies. A fallback is recorded where you read
+  it: the launch line gains
+  `"fallback":{"from":"HARNESS/MODEL/EFFORT","to":...,"reason":...}`, so the
+  switch is visible to a Manager reading only stdout, and the Ledger's
+  `## Operations` section gains one dated line naming the item, the Stage, both
+  profiles, and the reason. Claude's folder trust is not preflighted:
+  `~/.claude.json` does not say which folders Claude will accept, and `wait`
+  catches the prompt when it appears.
 - The brief goes on stdin. The launcher adds the tag, report path and recado
   commands.
 
@@ -87,7 +92,9 @@ subagent launch --item cmp-pi --harness pi --model github-copilot/gpt-6.2-sol --
 subagent launch --item cmp-oc --harness opencode --model anthropic/claude-sonnet-4-5 < brief.md
 ```
 
-Launch prints JSON `{name, window, block, report}`. Keep `name` and `window`.
+Launch prints JSON `{name, window, block, report}`, plus `fallback`
+(`{from, to, reason}`, `HARNESS/MODEL/EFFORT`) when a preflight switched the
+launch to a fallback profile. Keep `name` and `window`.
 For Stage launches, it also creates or updates the item's row in
 `.agents/ledger.md` at the main checkout root to `running` with the Subagent
 name, window, and worktree.
