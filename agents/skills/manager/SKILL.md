@@ -249,8 +249,9 @@ itself.
   "Choices made" section for review, not as Questions.
 - On TASK COMPLETE, `head -n 12 REPORT` is the whole read. Every Stage report
   opens with a summary block of at most 10 lines: `Verdict`, what changed,
-  must-fix count, and decisions needed. Open a later section only when the
-  summary block names it, and read that section by line range. Take the
+  must-fix count, decisions needed, and environment problems count. Open a
+  later section only when the summary block names it, and read that section by
+  line range. Take the
   change's shape from `git diff --stat BASE..BRANCH` and
   `git log --oneline BASE..BRANCH`; the line-level diff is Review's read. Rerun
   the automated gate commands (tests, typecheck, lint) the Build report names,
@@ -264,6 +265,9 @@ itself.
   Item or issue instead of launching a fix round. A drive that failed because
   the verification skill is stale becomes a Work Item that runs
   `maintain-verification-skill`.
+- When the summary block counts environment problems, read that section and
+  carry each line into After friction. An environment problem never blocks
+  acceptance: it is evidence about the setup, not about the diff.
 - Before acceptance, a failed spot-check or a missing piece goes as a follow-up
   to the same Subagent (`recado send NAME`, see `subagents`). It answers with a
   fresh TASK COMPLETE, read again as above.
@@ -280,10 +284,13 @@ itself.
 ## After friction
 
 When a Work Item hit friction (a workaround, a retry, a blocked step, a
-sent-back report), ask once you have reported its result: what would have made
-it easier? If the answer is a change to the environment the Subagents work in,
-offer it to the user, and run it as its own Work Item once they accept. The
-changes that pay off most:
+sent-back report, or a line under a report's "Environment problems"), ask once
+you have reported its result: what would have made it easier? Environment
+problems are the Subagents' own record of what failed, with the command and
+its output: group the same failure across reports, and use them as the
+evidence for the fix you offer. If the answer is a change to the environment
+the Subagents work in, offer it to the user, and run it as its own Work Item
+once they accept. The changes that pay off most:
 
 - **Constrained interfaces**: narrow APIs, lint rules that force correctness,
   coding standards a Review can enforce.
@@ -293,8 +300,9 @@ changes that pay off most:
   convention, offer to fix the convention before the next feature.
 
 Run a Retro Stage on about one in five finished Work Items, picking those that
-hit friction first. Decide yourself which of its candidates are worth
-pursuing, and offer those to the user as above.
+hit friction first, and point its brief at the reports' environment problems.
+Decide yourself which of its candidates are worth pursuing, and offer those to
+the user as above.
 
 ## Waiting on outside state
 

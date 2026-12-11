@@ -656,12 +656,16 @@ for stage_pair in research: build: write: refine: review:spec review:quality rev
     expect_prompt_contains 'add no gate, check, or scope above it'
     expect_prompt_contains 'Pre-existing'
     expect_prompt_contains 'one line each, never as a finding or a fix'
+    # Environment trouble is the evidence the Manager's friction pass and Retro
+    # work from, so it is reported even when the Subagent worked around it.
+    expect_prompt_contains 'goes in the report under "Environment problems"'
+    expect_prompt_contains 'even one you worked around'
     expect_prompt_contains 'make it and list it under "Choices made" with its reason'
     expect_prompt_contains 'Product and irreversible choices stay questions: ask, end your turn, and wait for the answer'
     # The Manager reads only this block unless it points at the detail, so
     # every Stage report must open with it.
     expect_prompt_contains 'Open the report with a summary block of at most 10 lines'
-    expect_prompt_contains 'verdict (or outcome), what changed, must-fix count, decisions needed'
+    expect_prompt_contains 'verdict (or outcome), what changed, must-fix count, decisions needed, environment problems count'
     expect_prompt_contains "then \`## \` sections"
     expect_prompt_contains 'Start a server only on a port the OS picks (port 0)'
     expect_prompt_contains 'never stop a process you did not start'

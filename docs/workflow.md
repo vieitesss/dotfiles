@@ -97,6 +97,12 @@ Defaults the flow leaves implicit:
   or fixed in place). The Manager turns "Pre-existing" lines into separate
   follow-up Work Items instead of blocking the merge. Product and irreversible
   choices remain Questions.
+- Subagent reports also include "Environment problems": one line per tool,
+  command, credential, file, or service that failed or misbehaved during the
+  Stage, even when the Subagent worked around it, with the command and its
+  output. The summary block counts them. They never block acceptance; the
+  Manager uses them as evidence when it offers environment fixes after
+  friction, and Retro briefs point at them.
 - Every round uses fresh Subagents. A follow-up before the Manager accepts a
   report goes to the same Subagent.
 - Work Items on disjoint code run in parallel, each in its own worktree.
@@ -143,7 +149,7 @@ sequenceDiagram
     M->>B: subagent launch --stage build --item I
     B-->>M: QUESTION (product or irreversible choice)
     M-->>B: answer (or ask the User first)
-    B->>L: write build report (Verdict, Choices made, Pre-existing)
+    B->>L: write build report (Verdict, Choices made, Pre-existing, Environment problems)
     B-->>M: TASK COMPLETE
     M-->>B: follow-up if Verdict rerun fails or INCONCLUSIVE
     B-->>M: TASK COMPLETE
