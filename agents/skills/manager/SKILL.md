@@ -61,7 +61,9 @@ Name the Stage in a brief, never its skills. Keep every Stage on its configured
 `subagent stages` profile unless the user explicitly specifies a harness, model,
 or effort — pass those through with `--harness`, `--model`, and `--effort`, and
 record session-wide overrides in the Ledger's Decisions. Never swap models on
-your own for rate limits; stagger launches instead.
+your own for rate limits; stagger launches instead. The one exception is a
+Stage's configured fallback in `subagent stages`: the CLI switches to it and
+records the switch.
 
 Refine is a standalone `zero-tech-debt` cleanup pass on an existing Work Item
 diff (`diff base != HEAD`), never a clean branch and never a fix round for
