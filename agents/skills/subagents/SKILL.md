@@ -146,10 +146,13 @@ writes. Beyond rows, it edits the other sections:
 ```bash
 subagent ledger [--cwd DIR] --goal TEXT
 subagent ledger [--cwd DIR] --add decisions|questions|operations TEXT
+subagent ledger [--cwd DIR] --add decisions [--item ITEM] TEXT
 subagent ledger [--cwd DIR] --remove decisions|questions|operations TEXT
 ```
 
-`--remove` drops the bullets containing TEXT. A late `wait` never overwrites a
+`--remove` drops the bullets containing TEXT. `--item` tags a Decision with that
+Work Item, so it moves to the archive with the item's row; an untagged Decision
+is session-wide. A late `wait` never overwrites a
 terminal status (`accepted`, `merged`, `done`).
 
 Archive: a row with a terminal status and no open Subagent moves to

@@ -92,8 +92,9 @@ through the CLI:
 
 - **`Goal:`**: `subagent ledger --goal TEXT` when starting a new goal.
 - **`## Decisions`**: `subagent ledger --add decisions TEXT`, one line each,
-  with the answer and its date. Check this section before asking the user
-  anything.
+  with the answer and its date. Tie a Decision about one Work Item to it with
+  `--item ITEM`: the bullet archives with that item's row. Untagged ones are
+  session-wide. Check this section before asking the user anything.
 - **`## Open questions to user`**: `subagent ledger --add questions TEXT`
   before asking the user. Once answered, `--remove questions TEXT` and add the
   answer to decisions.

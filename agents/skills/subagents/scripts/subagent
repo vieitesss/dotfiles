@@ -94,9 +94,11 @@ Usage:
       overwrites such a status.
   subagent ledger [--cwd DIR] --goal TEXT
   subagent ledger [--cwd DIR] --add decisions|questions|operations TEXT
+  subagent ledger [--cwd DIR] --add decisions [--item ITEM] TEXT
   subagent ledger [--cwd DIR] --remove decisions|questions|operations TEXT
       Edit the Goal line, or add or remove a bullet in a ledger section
-      (--remove drops the bullets containing TEXT). The CLI is the only
+      (--remove drops the bullets containing TEXT; --item ties a Decision to
+      one Work Item, so it archives with that item's row). The CLI is the only
       writer of .agents/ledger.md.
 
   subagent ls
@@ -450,22 +452,64 @@ def is_terminal(status):
     return status.split(";")[0].strip().lower() in TERMINAL
 
 
-def archive_rows(rows):
-    """Move finished rows (terminal status, no open Subagent) to the archive file."""
-    done = [r for r in rows if is_terminal(r[2]) and r[3] in ("", "-")]
-    if not done:
-        return rows
+def is_finished(row):
+    """A row the archive takes: terminal status and no open Subagent."""
+    return is_terminal(row[2]) and row[3] in ("", "-")
+
+
+def take_decisions(lines, items):
+    """Lift the finished items' tagged Decisions bullets out of the ledger.
+
+    Returns the lines left and the bullets that move with their rows."""
+    tags = ["- [" + item + "] " for item in items]
+    start = next(
+        (i for i, l in enumerate(lines) if l.strip() == SECTIONS["decisions"]), None
+    )
+    if start is None:
+        return lines, []
+    end = start + 1
+    while end < len(lines) and not lines[end].startswith("## "):
+        end += 1
+    body = lines[start + 1 : end]
+    moved = [l for l in body if any(l.startswith(tag) for tag in tags)]
+    if not moved:
+        return lines, []
+    kept = [l for l in body if l not in moved]
+    return lines[: start + 1] + tidy_section(kept, end < len(lines)) + lines[end:], moved
+
+
+def archive_decisions(text, bullets):
+    """Append bullets under the archive's `## Decisions`, starting it once."""
+    heading = SECTIONS["decisions"]
+    lines = text.splitlines()
+    start = next((i for i, l in enumerate(lines) if l.strip() == heading), None)
+    if start is None:
+        while lines and lines[-1] == "":
+            lines.pop()
+        return "\n".join(lines + ["", heading, ""] + bullets) + "\n"
+    end = start + 1
+    while end < len(lines) and not lines[end].startswith("## "):
+        end += 1
+    body = [l for l in lines[start + 1 : end] if l != ""]
+    tail = [""] + lines[end:] if end < len(lines) else []
+    return "\n".join(lines[: start + 1] + [""] + body + bullets + tail) + "\n"
+
+
+def write_archive(done, moved):
+    """Append finished rows, and the Decisions that tagged them, to the archive."""
     if os.path.exists(archive_path):
         with open(archive_path, "r", encoding="utf-8") as fh:
-            text = fh.read()
+            lines = fh.read().splitlines()
     else:
-        text = "# Ledger archive\n\n" + "\n".join(format_table(HEADERS, [])) + "\n"
-    if not text.endswith("\n"):
-        text += "\n"
-    for r in done:
-        text += "| " + " | ".join(r[: len(HEADERS)]) + " |\n"
+        lines = ["# Ledger archive", ""] + format_table(HEADERS, [])
+    found = find_table(lines)
+    # Rows go in the table, never after a section that follows it.
+    end = found[1] if found else len(lines)
+    rows = ["| " + " | ".join(r[: len(HEADERS)]) + " |" for r in done]
+    text = "\n".join(lines[:end] + rows + lines[end:]) + "\n"
+    if moved:
+        text = archive_decisions(text, moved)
     write_atomic(archive_path, text)
-    return [r for r in rows if r not in done]
 
 
 def edit_text(lines, action, item, rest):
@@ -494,7 +538,8 @@ def edit_text(lines, action, item, rest):
         end += 1
     body = lines[start + 1 : end]
     if action == "add":
-        body.append("- " + text)
+        tag = "" if item == "-" else "[" + item + "] "
+        body.append("- " + tag + text)
     else:
         body = [l for l in body if not (l.startswith("- ") and rest[1] in l)]
     return lines[: start + 1] + tidy_section(body, end < len(lines)) + lines[end:]
@@ -697,7 +742,8 @@ with open(lock_path, "a+", encoding="utf-8") as lock_fh:
     if not changed:
         sys.exit(0)
 
-    rows = archive_rows(rows)
+    done = [r for r in rows if is_finished(r)]
+    rows = [r for r in rows if not is_finished(r)]
     table_lines = format_table(hdr, rows)
     if created_table:
         before = lines[:start]
@@ -709,6 +755,11 @@ with open(lock_path, "a+", encoding="utf-8") as lock_fh:
         new_lines = before + ([""] if before else []) + table_lines + ([""] + after if after else [])
     else:
         new_lines = lines[:start] + table_lines + lines[end:]
+
+    if done:
+        # The archive first: if it fails, the ledger still holds the rows and bullets.
+        new_lines, moved = take_decisions(new_lines, [r[0] for r in done])
+        write_archive(done, moved)
 
     write_atomic(ledger_path, "\n".join(new_lines) + "\n")
 PY
@@ -1477,6 +1528,7 @@ cmd_ledger() {
     ledger_stage=
     ledger_text_action=
     ledger_text_args=()
+    ledger_tag=- # a Decision tied to one Work Item; '-' means session-wide
     while [ $# -gt 0 ]; do
         case $1 in
             --cwd | --stage)
@@ -1501,14 +1553,29 @@ cmd_ledger() {
                 shift 2
                 ;;
             --add | --remove)
-                [ $# -eq 3 ] || die "ledger: $1 takes SECTION and TEXT"
-                case $2 in
-                    decisions | questions | operations) ;;
-                    *) die "ledger: $1 SECTION is decisions, questions, or operations, not $2" ;;
-                esac
                 ledger_text_action=${1#--}
-                ledger_text_args=("$2" "$3")
-                shift 3
+                shift
+                [ $# -ge 2 ] || die "ledger: --$ledger_text_action takes SECTION and TEXT"
+                ledger_section=$1
+                shift
+                case $ledger_section in
+                    decisions | questions | operations) ;;
+                    *) die "ledger: --$ledger_text_action SECTION is decisions, questions, or operations, not $ledger_section" ;;
+                esac
+                if [ "${1-}" = --item ]; then
+                    [ $# -ge 3 ] || die "ledger: --item takes ITEM and TEXT"
+                    { [ "$ledger_text_action" = add ] && [ "$ledger_section" = decisions ]; } ||
+                        die 'ledger: --item ties a Decision to one Work Item: ledger --add decisions --item ITEM TEXT'
+                    [ -n "$2" ] || die "ledger: --item needs a non-empty ITEM"
+                    ledger_tag=$2
+                    shift 2
+                fi
+                [ $# -eq 1 ] || die "ledger: --$ledger_text_action takes one TEXT"
+                ledger_text_args=("$ledger_section" "$1")
+                shift
+                ;;
+            --item | --item=*)
+                die 'ledger: --item ties a Decision to one Work Item: ledger --add decisions --item ITEM TEXT'
                 ;;
             -h | --help)
                 usage
@@ -1532,10 +1599,17 @@ cmd_ledger() {
             die "cwd is not a directory: ${ledger_cwd:-$PWD}"
         ledger_main=$(main_checkout "$ledger_cwd")
         [ -n "$ledger_main" ] || ledger_main=$ledger_cwd
-        update_ledger "$ledger_main" "$ledger_text_action" - "${ledger_text_args[@]}"
+        update_ledger "$ledger_main" "$ledger_text_action" "$ledger_tag" "${ledger_text_args[@]}"
         return 0
     fi
     [ $# -ge 2 ] || die "ledger needs ITEM and STATUS"
+    # Options go before ITEM: `ledger ITEM --remove SECTION TEXT` would otherwise write
+    # `--remove` into ITEM's status.
+    for ledger_arg in "$@"; do
+        case $ledger_arg in
+            -*) die "ledger: options go before ITEM, and ITEM, STATUS and NOTE never start with '-': $ledger_arg" ;;
+        esac
+    done
     ledger_item=$1
     ledger_status=$2
     shift 2
