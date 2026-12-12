@@ -72,9 +72,7 @@ subagent launch [--stage STAGE [--axis AXIS]] --item ITEM [--cwd DIR] \
   that profile's fallback still applies. A fallback is recorded where you read
   it: the launch line gains
   `"fallback":{"from":"HARNESS/MODEL/EFFORT","to":...,"reason":...}`, so the
-  switch is visible to a Manager reading only stdout, and the Ledger's
-  `## Operations` section gains one dated line naming the item, the Stage, both
-  profiles, and the reason. Claude's folder trust is not preflighted:
+  switch is visible to a Manager reading only stdout. Claude's folder trust is not preflighted:
   `~/.claude.json` does not say which folders Claude will accept, and `wait`
   catches the prompt when it appears.
 - The brief goes on stdin. The launcher adds the tag, report path and recado
@@ -95,9 +93,6 @@ subagent launch --item cmp-oc --harness opencode --model anthropic/claude-sonnet
 Launch prints JSON `{name, window, block, report}`, plus `fallback`
 (`{from, to, reason}`, `HARNESS/MODEL/EFFORT`) when a preflight switched the
 launch to a fallback profile. Keep `name` and `window`.
-For Stage launches, it also creates or updates the item's row in
-`.agents/ledger.md` at the main checkout root to `running` with the Subagent
-name, window, and worktree.
 `report` is `.agents/reports/<item>-<stage>[-<axis>].md` (or
 `.agents/reports/<item>.md` for ad-hoc launches) in the main checkout, suffixed
 `-r2`, `-r3`, ... automatically if a prior report already exists. Stage reports
@@ -150,8 +145,7 @@ window: tell the user to answer it there.
 `wait` also returns early with `"reason":"harness-error"` and the matching
 `"line"` when the window's final screen shows a harness error no Subagent will
 get past: a quota or rate limit, a provider or network failure, or Claude's
-folder-trust prompt. It marks the Ledger row `stalled`, as an idle timeout does,
-and reports the error even when the process has also exited, because the screen
+folder-trust prompt. It reports the error even when the process has also exited, because the screen
 says why it never wrote a report. Only the end of the visible screen is matched,
 and only on a line the harness itself printed — agy's own quota sentence,
 Claude's trust prompt, or a provider failure pi, claude, or opencode frames with
@@ -161,56 +155,14 @@ such as a passing test named `test_api_error_mapping`, keeps the wait going.
 
 Before the report exists, `wait` also returns with `"reason":"stalled"` when no
 file in the Subagent's worktree (outside `.git` and `node_modules`) has changed
-for `--stall-seconds` (default 1200; `0` turns it off), and marks the Ledger row
-`stalled`. That is a Subagent stuck in one tool call, such as a test that loops
+for `--stall-seconds` (default 1200; `0` turns it off). That is a Subagent stuck in one tool call, such as a test that loops
 forever: it prints nothing new and never goes idle. Look at its window before
 closing it, since a long read with no edits also ends this way.
 
 ## Close
 
 Once you accept the report, run `subagent close WINDOW|NAME`. That can come right
-after TASK COMPLETE. For Stage Subagents, `close` also removes that window from
-the item's Subagent cell in `.agents/ledger.md` (setting it to `-` when no
-Subagent remains open for the item).
-
-## Ledger
-
-```bash
-subagent ledger [--cwd DIR] [--stage STAGE] ITEM STATUS [NOTE]
-```
-
-`launch`, `wait`, and `close` maintain the Work Item rows of
-`.agents/ledger.md` automatically for Stage Subagents (`launch` sets `running`,
-`wait` sets `reported` / `stalled` / `exited` — a harness error counts as
-`stalled` — `close` clears the Subagent cell). Use `subagent ledger` for
-Manager-owned status transitions such as `accepted`, `sent back`, `merged`,
-`question`, or `blocked on user`.
-
-The CLI is the only writer of `.agents/ledger.md`; a hand edit races its
-writes. Beyond rows, it edits the other sections:
-
-```bash
-subagent ledger [--cwd DIR] --goal TEXT
-subagent ledger [--cwd DIR] --show
-subagent ledger [--cwd DIR] --add decisions|questions|operations TEXT
-subagent ledger [--cwd DIR] --add decisions [--item ITEM] TEXT
-subagent ledger [--cwd DIR] --remove decisions|questions|operations TEXT
-```
-
-`--show` prints the compact Ledger: the Goal line, the Work Item table, the open
-questions, and only the Decisions that are session-wide or tagged with an item
-still in the table. Read it instead of `cat .agents/ledger.md` after a
-compaction; `cat` stays the way to get Operations and the archived items'
-Decisions too.
-
-`--remove` drops the bullets containing TEXT. `--item` tags a Decision with that
-Work Item, so it moves to the archive with the item's row; an untagged Decision
-is session-wide. A late `wait` never overwrites a
-terminal status (`accepted`, `merged`, `done`).
-
-Archive: a row with a terminal status and no open Subagent moves to
-`.agents/ledger-archive.md` beside the Ledger (same table columns), so the
-Ledger keeps only live rows. A `launch` for the item later starts a fresh row.
+after TASK COMPLETE.
 
 `close` also stops what the Subagent left running: the processes still alive in
 its window's process tree, with a working directory inside its worktree — the
@@ -229,7 +181,7 @@ survives: that leftover is a known limit, not a reaping bug.
 ## Open Subagents and the cap
 
 ```bash
-subagent ls              # every open Subagent on this machine, and who launched it
+subagent ls              # every open Subagent on this machine: Stage, item, worktree, and who launched it
 subagent cap [N|off]     # print, set, or clear the cap on open Stage Subagents
 ```
 

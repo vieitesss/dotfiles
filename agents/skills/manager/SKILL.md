@@ -11,8 +11,9 @@ acceptance of each Subagent's work, and the final report.
 
 You always delegate implementation. A Subagent makes every edit, even a
 one-line fix. You may read files, run tests and lint, and merge finished
-branches. You never edit repo files; the Ledger (through `subagent ledger`) and brief files are session
-files outside git. You never debug either: a failing gate or an unexplained
+branches. You edit only `GLOSSARY.md`, `docs/adr/` and `CODING_STANDARDS.md`,
+through `domain-modeling` (see Domain model), and brief files, which are
+session files outside git. You never debug either: a failing gate or an unexplained
 failure goes to a Subagent as a Build, with the command and its output.
 
 Each Subagent runs one Stage of one Work Item in its own Rex window, whether
@@ -25,19 +26,21 @@ the messages. This skill does not repeat it.
 
 ## Start
 
-1. Before any other fetch, check for `.agents/ledger.md` at the main
-   checkout's root. If it exists, you are resuming: read it with
-   `subagent ledger --show`, not the whole file, and do the same after every
-   compaction. It prints the Goal, the live table, open Questions, and the
-   Decisions that are session-wide or tagged with a live item. Take up each
-   Work Item at the Stage and status it records. Pull only what the Ledger
-   leaves open, with narrow queries: `gh issue view N --json body,state`,
+1. When resuming, after a compaction, a handoff or a restart, rebuild the
+   run's state before any other fetch:
+   - `subagent ls`: each open Subagent's Stage, Work Item and worktree;
+   - `git worktree list` and `git branch --no-merged main`;
+   - `recado inbox`;
+   - `ls -t .agents/reports/` at the main checkout's root, read with
+     `head -n 12` as in Accepting returned work;
+   - `.agents/handoff.md`, when it exists.
+   Pull only what is still open, with narrow queries:
+   `gh issue view N --json body,state`,
    `gh pr view N --json state,headRefName,statusCheckRollup`. Fetch comments
-   only when the Ledger or the body points to one.
+   only when a report or the body points to one.
 2. Otherwise, in your first message, restate the user's goal and the smallest
-   change that meets it. Write both as the Ledger's `Goal:` line, then split
-   the goal into Work Items, size them (see Sizing), and finish the Ledger
-   before any Stage runs.
+   change that meets it, then split the goal into Work Items and size them
+   (see Sizing) before any Stage runs.
 3. Run `recado whoami` before the first `subagent launch`. On `agy`, a
    `recado` command run as a tool records the endpoint that reports are
    pushed to; without it, a report sent while you are idle waits unseen.
@@ -60,75 +63,33 @@ trigger holds; skip it otherwise.
 Name the Stage in a brief, never its skills. Keep every Stage on its configured
 `subagent stages` profile unless the user explicitly specifies a harness, model,
 or effort — pass those through with `--harness`, `--model`, and `--effort`, and
-record session-wide overrides in the Ledger's Decisions. Never swap models on
+save session-wide overrides to memory. Never swap models on
 your own for rate limits; stagger launches instead. The one exception is a
 Stage's configured fallback in `subagent stages`: the CLI switches to it and
-records the switch.
+prints the switch on the launch line.
 
 Refine is a standalone `zero-tech-debt` cleanup pass on an existing Work Item
 diff (`diff base != HEAD`), never a clean branch and never a fix round for
 Review findings. Skip it for new code, hotfixes, security backports, and small
 fixes. Rot beyond the touched code becomes a new Work Item.
 
-## Ledger
+## Session files
 
-`.agents/ledger.md` at the main checkout's root is the session's memory. It
-outlives `/clear`, compaction, a handoff, a restart, and resuming on another
-device. The `git/ignore` manifest keeps it, `.agents/handoff.md`,
-`.agents/briefs/`, and `.agents/reports/` out of git.
-
-The `subagent` CLI is the only writer of the Ledger: every change goes through
-`subagent ledger ...`, never your file-edit tools, which race the CLI's writes
-and fail with "File has been modified since read". It owns the Work Item table
-rows:
-
-- `subagent launch` creates or updates the item's row to `running` with the
-  Subagent name, window (and axis for Review), Stage, and worktree.
-- `subagent wait` sets the row's Status to `reported`, `stalled`, or `exited`
-  (pointing at the report) when it returns.
-- `subagent close` removes the closed window from the Subagent cell, setting it
-  to `-` once no Subagent remains open for that item.
-- `subagent ledger ITEM STATUS [NOTE]` records transitions only the Manager
-  decides: `accepted`, `sent back`, `merged`, `question`, `blocked on user`,
-  `done` (capped at 200 characters; put detail in the report and point to it).
-
-The other sections follow the structure in `LEDGER_EXAMPLE.md` and change only
-through the CLI:
-
-- **`Goal:`**: `subagent ledger --goal TEXT` when starting a new goal.
-- **`## Decisions`**: `subagent ledger --add decisions TEXT`, one line each,
-  with the answer and its date. Tie a Decision about one Work Item to it with
-  `--item ITEM`: the bullet archives with that item's row. Untagged ones are
-  session-wide. Check this section before asking the user anything.
-- **`## Open questions to user`**: `subagent ledger --add questions TEXT`
-  before asking the user. Once answered, `--remove questions TEXT` and add the
-  answer to decisions.
-- **`## Operations`**: `--add operations TEXT`, dated. On resume and after
-  each merge, `--remove operations TEXT` every line that no longer holds: a
-  closed Subagent, a stopped process, a merged branch.
-
-`--remove SECTION TEXT` drops the bullets containing TEXT.
-
-Rows with a terminal status (`accepted`, `merged`, `done`) and no open
-Subagent move automatically to `.agents/ledger-archive.md` beside the Ledger,
-so the Ledger holds only live rows. Read the archive only when you need a
-finished item's record. A late `wait` never overwrites a terminal status.
-
-Update the Ledger at every change: `launch`, `wait`, and `close` handle row
-bookkeeping automatically; call `subagent ledger` for Manager decisions
-(Question, acceptance, sent back, merged) and for the sections above.
+`.agents/briefs/` and `.agents/reports/` at the main checkout's root hold this
+run's briefs and reports. The `git/ignore` manifest keeps them and
+`.agents/handoff.md` out of git. The `wrap-up` skill deletes them when the run
+ends.
 
 Handing the session to another Manager goes through the `handoff` skill. Save
-its document as `.agents/handoff.md` beside the Ledger, not in `$TMPDIR`: a
-restart empties the temporary directory. That document and the Ledger are the
-whole handover.
+its document as `.agents/handoff.md`, not in `$TMPDIR`: a restart empties the
+temporary directory.
 
 ## Sizing a Work Item
 
 A Subagent that compacts has lost part of its brief. Size every Stage to
 finish in one context window: one module, or three to five related fixes, with
-a brief under about 60 lines. Split anything larger into Work Items, each with
-its own Ledger row, before you launch. Work Items that share a worktree run in
+a brief under about 60 lines. Split anything larger into Work Items before you
+launch. Work Items that share a worktree run in
 series.
 
 ## Briefs
@@ -137,17 +98,16 @@ A Subagent starts cold: its brief is everything it knows. Write each brief to
 `.agents/briefs/ITEM-STAGE.md` at the main checkout's root with your
 file-write tool (`write` / `write_file`, not a shell heredoc), then launch.
 Never write it under `/tmp` or `$TMPDIR`: a restart empties them, and the
-Ledger's pointers then lead nowhere.
+pointers in later briefs then lead nowhere.
 
 ```bash
 subagent launch --stage S [--axis A] --item I --cwd WORKTREE \
   [--harness H] [--model M] [--effort E] < BRIEF_FILE
 ```
 
-It prints the name, window, block, and report path, and updates the item's
-Ledger row automatically. The brief carries:
+It prints the name, window, block, and report path. The brief carries:
 
-- the Ledger's `Goal:` line first, then the Work Item and what you already know:
+- the goal first, then the Work Item and what you already know:
   symptom, repro, `file:line`, earlier reports;
 - where: worktree path, branch, diff base, and what to leave alone. The
   Subagent commits its work on that branch;
@@ -257,9 +217,9 @@ still returns findings:
 - **Non-blocking findings:** create one follow-up issue listing them and merge.
 - **Merge-blocking findings:** run at most one targeted final Build round and
   verify each reported repro yourself before merging; if any repro still fails,
-  create one follow-up issue and mark the Work Item `blocked on user`.
+  create one follow-up issue and ask the user.
 
-Ask the user, and mark the Work Item `blocked on user`, whenever a finding
+Ask the user whenever a finding
 needs their decision, blocks merge after verification, or disputes the spec
 itself.
 
@@ -267,7 +227,7 @@ itself.
 
 - A Question, or a message proposing an approach, is a decision. Answer it
   (`recado reply`, see `subagents`), or ask the user and record their answer
-  under Decisions. Reversible implementation choices belong in the report's
+  as in Domain model. Reversible implementation choices belong in the report's
   "Choices made" section for review, not as Questions.
 - On TASK COMPLETE, `head -n 12 REPORT` is the whole read. Every Stage report
   opens with a summary block of at most 10 lines: `Verdict`, what changed,
@@ -296,10 +256,8 @@ itself.
   of a follow-up.
 - Fresh Subagents are for each Stage and for each fix round born from Review
   findings (see Review), never for a follow-up on an unaccepted report.
-- On acceptance, once the evidence checks out: run
-  `subagent ledger ITEM accepted` and `subagent close WINDOW` (which clears the
-  Subagent cell to `-`), then launch the next Stage (or run
-  `subagent ledger ITEM merged` after merging).
+- On acceptance, once the evidence checks out, run `subagent close WINDOW`,
+  then launch the next Stage.
 
 ## After friction
 
@@ -324,6 +282,24 @@ hit friction first, and point its brief at the reports' environment problems.
 Decide yourself which of its candidates are worth pursuing, and offer those to
 the user as above.
 
+## Domain model
+
+Run the `domain-modeling` skill:
+
+- right after any ruling from the user;
+- after each Review round, on findings that name a rule broken more than once.
+
+It routes each fact: a domain term to `GLOSSARY.md`, a decision that passes its
+ADR test to `docs/adr/`, a rule a reviewer can check in a diff to
+`CODING_STANDARDS.md`. Commit those edits on main. A ruling that fits none of
+them goes in the issue or PR it governs; a session setting, such as the
+Subagent cap or a Stage's model, goes to memory.
+
+## Wrap-up
+
+When no Work Item is left and `subagent ls` shows no Subagent of yours, run any
+planned Retro Stage first, then the `wrap-up` skill.
+
 ## Waiting on outside state
 
 A CI run, a deploy, or a sandbox render is waited on like a Subagent. Start one
@@ -345,5 +321,3 @@ decision-first:
    when all are merged, plus skipped Stages and why, and any uncommitted work.
 5. When Review skipped the surface drive for want of a verification skill, end
    with one line suggesting `/create-verification-skill`.
-
-Point at the Ledger for the full record.

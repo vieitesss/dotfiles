@@ -11,7 +11,7 @@ Keep this turn read-only: edit no file, start no job, and post nothing.
 
 ## Gather
 
-1. Read live state first. In a Manager session, read `.agents/ledger.md` and the latest reports in `.agents/reports/` at the main checkout's root. Check current `git` status, unmerged branches, open PRs, and CI runs touched since the user's last message.
+1. Read live state first. In a Manager session, run `subagent ls` and read the latest reports in `.agents/reports/` at the main checkout's root. Check current `git` status, unmerged branches, open PRs, and CI runs touched since the user's last message.
 2. Verify every number and status against its source; note any correction.
 3. Collect every **action item**: a call or step only the user can take (product choice, approval, irreversible action, missing access), including any raised earlier and still open. Work you can finish yourself is not an action item; never invent a call.
 4. For each action item, gather its link or number, user-visible change, your **pick**, the **evidence** behind it, and its **risk**. Write `unknown` for any needed fact you lack.
