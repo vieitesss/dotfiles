@@ -58,10 +58,6 @@ _Avoid_: Batch, PR
 A named step every Work Item passes through or skips, such as Build or Review; it decides which skills a Subagent uses.
 _Avoid_: Step, phase, kind
 
-**Ledger**:
-The Manager's record of a session's Work Items and the Stage each one is at.
-_Avoid_: Tracker, todo list
-
 **Harness**:
 The agent CLI runtime that executes a session, such as `pi`, `agy`, `claude`, or `opencode`.
 _Avoid_: Engine, runner, backend

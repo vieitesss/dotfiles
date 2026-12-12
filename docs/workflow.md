@@ -16,7 +16,7 @@ is a fresh session for one Stage of one Work Item, started by
 ```mermaid
 flowchart TD
     req([User ready to implement]) --> mgr(["/manager invoked"])
-    mgr --> restate(["Restate goal and smallest change<br/>write Goal line and Work Items to .agents/ledger.md"])
+    mgr --> restate(["Restate goal and smallest change<br/>split it into Work Items"])
     restate --> next(["Take the next Work Item"])
     next --> facts{"Needs outside facts?"}
     facts -- yes --> research{{"Research (builder)"}}
@@ -50,10 +50,11 @@ flowchart TD
     verify -- clean --> prove
     verify -- "findings remain" --> followup(["Create one follow-up issue;<br/>block on user if merge-blocking"])
 
-    done(["Mark the Work Item done in the Ledger"]) --> more{"More Work Items?"}
+    done(["Work Item done"]) --> more{"More Work Items?"}
     more -- yes --> next
     more -- no --> report(["Decision-first report:<br/>waits, Verdicts, open calls"])
-    report --> ship(["Outside /manager: babysit drives PR to merge-ready"])
+    report --> wrapup(["wrap-up: fold briefs and reports into GLOSSARY,<br/>ADRs, CODING_STANDARDS; delete .agents/ after approval"])
+    wrapup --> ship(["Outside /manager: babysit drives PR to merge-ready"])
 ```
 
 Defaults the flow leaves implicit:
@@ -90,7 +91,7 @@ Defaults the flow leaves implicit:
   findings (never `r3`/`r4` Review rounds); if findings remain, non-blocking
   ones become one follow-up issue before merge, while merge-blocking ones get
   at most one targeted final Build round verified by the Manager (or a
-  follow-up issue and `blocked on user` if any repro still fails).
+  follow-up issue and a question to the user if any repro still fails).
 - Subagent reports include "Choices made" (reversible implementation choices
   the Subagent made with its reason) and "Pre-existing" (one line per problem
   that already behaved the same on the diff base, never reported as a finding
@@ -130,22 +131,20 @@ this repository: they come from the shared checkout at `~/work/prefapp/skills`.
 Every Subagent talks only to the Manager; the user talks only to the Manager.
 Sessions hand work over through files: the brief going in on stdin to
 `subagent launch`, the report coming out at
-`.agents/reports/<item>-<stage>[-<axis>].md`, the diff in the worktree, and the
-Ledger at `.agents/ledger.md`. All messages between the Manager and Subagents
+`.agents/reports/<item>-<stage>[-<axis>].md`, and the diff in the worktree. All messages between the Manager and Subagents
 travel over recado on this machine.
 
 ```mermaid
 sequenceDiagram
     actor U as User
     participant M as Manager
-    participant L as Ledger + reports
+    participant L as Reports
     participant B as Subagent: Build
     participant R as Subagent: Refine
     participant V as Subagents: Review
 
     U->>M: /manager + goal
     M->>U: restate goal and smallest change
-    M->>L: write Goal line and Work Items to .agents/ledger.md
     M->>B: subagent launch --stage build --item I
     B-->>M: QUESTION (product or irreversible choice)
     M-->>B: answer (or ask the User first)

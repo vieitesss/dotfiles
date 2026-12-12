@@ -27,7 +27,7 @@ that inherit the Stage table's Build skills and Verdict contract.
   existing Build and ad-hoc launches, not a single Subagent prompt. Adding a
   Stage would duplicate Build's skills in the Stage table, push orchestration
   logic into the bash launcher, and hide individual candidates from the
-  Manager's Ledger and per-Subagent follow-up loop.
+  Manager's per-Subagent follow-up loop.
 
 ## Consequences
 
@@ -36,5 +36,5 @@ that inherit the Stage table's Build skills and Verdict contract.
 - Candidates automatically get every Build rule, including `tdd`, `coding`,
   `principles`, and the closing Verdict, and the graft goes through normal
   Review before merge.
-- The Manager owns staggering launches, tracking candidate worktrees in the
-  Ledger, and cleaning up losing worktrees once the graft lands.
+- The Manager owns staggering launches, tracking candidate worktrees, and
+  cleaning up losing worktrees once the graft lands.
