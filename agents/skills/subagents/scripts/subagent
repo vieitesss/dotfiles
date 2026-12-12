@@ -8,8 +8,6 @@
 #                   [--harness HARNESS] [--model ROLE|MODEL] [--effort EFFORT] < BRIEF
 #   subagent wait WINDOW|NAME [--idle-seconds N] [--stall-seconds N]
 #   subagent close WINDOW|NAME
-#   subagent ledger [--cwd DIR] [--stage STAGE] ITEM STATUS [NOTE]
-#   subagent ledger [--cwd DIR] --goal TEXT | --show | --add|--remove SECTION TEXT
 #   subagent ls
 #   subagent cap [N|off]
 #
@@ -82,9 +80,7 @@ Usage:
       chose a harness or a model id. A fallback keeps an explicit --effort; a
       role given with --model only loads a profile, so it does not block one.
       A fallback is recorded: the JSON gains
-      "fallback":{"from":"HARNESS/MODEL/EFFORT","to":...,"reason":...}
-      for the switch, and the Ledger's Operations section gains one dated line
-      through the same call `subagent ledger --add operations` makes.
+      "fallback":{"from":"HARNESS/MODEL/EFFORT","to":...,"reason":...}.
       --axis is required by --stage review, and rejected otherwise.
       --cwd defaults to the current directory.
       --harness overrides the harness: pi, agy, claude, or opencode.
@@ -98,13 +94,12 @@ Usage:
   subagent wait WINDOW|NAME [--idle-seconds SECONDS] [--stall-seconds SECONDS]
       Wait until the window's report file is non-empty and either a completion
       message arrives in recado inbox, the Subagent process exits, or the
-      Subagent stays idle in recado agents for SECONDS (default 60). Updates
-      the item's Ledger row to reported, stalled, or exited, and prints
-      {"window", "name", "report", "reason"} as JSON. It returns early with
-      reason harness-error and the matching "line" when the window's final
-      screen shows a quota, rate-limit, provider, network, or folder-trust
-      error on a line the harness itself printed; ordinary work that merely
-      contains such a word keeps the wait going. "line" is present for a
+      Subagent stays idle in recado agents for SECONDS (default 60), and
+      prints {"window", "name", "report", "reason", "env_problems"} as JSON.
+      It returns early with reason harness-error and the matching "line" when
+      the window's final screen shows a quota, rate-limit, provider, network,
+      or folder-trust error on a line the harness itself printed; ordinary
+      work that merely contains such a word keeps the wait going. "line" is present for a
       harness-error result only. Before the report exists, it returns with
       reason stalled when no file in the Subagent's worktree has changed for
       --stall-seconds (default 1200; 0 turns it off): a tool call that hangs
@@ -112,32 +107,9 @@ Usage:
       forever.
 
   subagent close WINDOW|NAME
-      Close the Subagent's Rex window, clear its entry from the Ledger's
-      Subagent cell, then stop the processes the window left running in its
-      worktree (SIGINT, then SIGTERM after 3 seconds), printing every pid and
-      command it stopped. Only that window's own process tree is stopped.
-
-  subagent ledger [--cwd DIR] [--stage STAGE] ITEM STATUS [NOTE]
-      Update ITEM's row in .agents/ledger.md at the main checkout root with
-      STATUS (and optional NOTE), creating the row if missing. Use for
-      Manager-owned transitions such as accepted, sent back, or merged.
-      A row whose status is accepted, merged, or done and that has no open
-      Subagent moves to .agents/ledger-archive.md. A late wait never
-      overwrites such a status.
-  subagent ledger [--cwd DIR] --goal TEXT
-  subagent ledger [--cwd DIR] --show
-  subagent ledger [--cwd DIR] --add decisions|questions|operations TEXT
-  subagent ledger [--cwd DIR] --add decisions [--item ITEM] TEXT
-  subagent ledger [--cwd DIR] --remove decisions|questions|operations TEXT
-      Edit the Goal line, or add or remove a bullet in a ledger section
-      (--remove drops the bullets containing TEXT; --item ties a Decision to
-      one Work Item, so it archives with that item's row). The CLI is the only
-      writer of .agents/ledger.md.
-
-      --show prints the compact Ledger only: the Goal line, the Work Item table,
-      the open Questions, and the Decisions that are session-wide or tagged with
-      an item still in the table. Operations and the Decisions of archived items
-      stay out of it; `cat .agents/ledger.md` prints everything.
+      Close the Subagent's Rex window, then stop the processes the window
+      left running in its worktree (SIGINT, then SIGTERM after 3 seconds),
+      printing every pid and command it stopped. Only that window's own process tree is stopped.
 
   subagent ls
       List every open Subagent on this machine: name, Stage (- when ad-hoc),
@@ -463,398 +435,6 @@ try:
 except ValueError:
     sys.exit(1)
 sys.exit(0 if last_exit is None else 1)'
-}
-
-# ------------------------------------------------------------------ ledger
-
-# Own the Work Item table rows in <main>/.agents/ledger.md under an exclusive
-# file lock so concurrent launches, waits, closes, and ledger calls never
-# clobber each other or hand-written sections (Goal, Open questions, Decisions).
-update_ledger() { # update_ledger MAIN ACTION ITEM [ARGS...]
-    ul_main=$1
-    shift
-    python3 - "$ul_main" "$@" <<'PY'
-import fcntl
-import os
-import re
-import sys
-import tempfile
-
-main_dir = sys.argv[1]
-action = sys.argv[2]
-item = sys.argv[3]
-rest = sys.argv[4:]
-
-agents_dir = os.path.join(main_dir, ".agents")
-ledger_path = os.path.join(agents_dir, "ledger.md")
-lock_path = os.path.join(agents_dir, ".ledger.lock")
-
-if action in ("wait", "close") and not os.path.exists(ledger_path):
-    sys.exit(0)
-
-os.makedirs(agents_dir, exist_ok=True)
-
-HEADERS = ["Item", "Stage", "Status", "Subagent", "Worktree"]
-TERMINAL = ("accepted", "merged", "done")
-SECTIONS = {
-    "decisions": "## Decisions",
-    "questions": "## Open questions to user",
-    "operations": "## Operations",
-}
-archive_path = os.path.join(agents_dir, "ledger-archive.md")
-
-
-def is_terminal(status):
-    return status.split(";")[0].strip().lower() in TERMINAL
-
-
-def is_finished(row):
-    """A row the archive takes: terminal status and no open Subagent."""
-    return is_terminal(row[2]) and row[3] in ("", "-")
-
-
-def take_decisions(lines, items):
-    """Lift the finished items' tagged Decisions bullets out of the ledger.
-
-    Returns the lines left and the bullets that move with their rows."""
-    tags = ["- [" + item + "] " for item in items]
-    start = next(
-        (i for i, l in enumerate(lines) if l.strip() == SECTIONS["decisions"]), None
-    )
-    if start is None:
-        return lines, []
-    end = start + 1
-    while end < len(lines) and not lines[end].startswith("## "):
-        end += 1
-    body = lines[start + 1 : end]
-    moved = [l for l in body if any(l.startswith(tag) for tag in tags)]
-    if not moved:
-        return lines, []
-    kept = [l for l in body if l not in moved]
-    return lines[: start + 1] + tidy_section(kept, end < len(lines)) + lines[end:], moved
-
-
-def archive_decisions(text, bullets):
-    """Append bullets under the archive's `## Decisions`, starting it once."""
-    heading = SECTIONS["decisions"]
-    lines = text.splitlines()
-    start = next((i for i, l in enumerate(lines) if l.strip() == heading), None)
-    if start is None:
-        while lines and lines[-1] == "":
-            lines.pop()
-        return "\n".join(lines + ["", heading, ""] + bullets) + "\n"
-    end = start + 1
-    while end < len(lines) and not lines[end].startswith("## "):
-        end += 1
-    body = [l for l in lines[start + 1 : end] if l != ""]
-    tail = [""] + lines[end:] if end < len(lines) else []
-    return "\n".join(lines[: start + 1] + [""] + body + bullets + tail) + "\n"
-
-
-def write_archive(done, moved):
-    """Append finished rows, and the Decisions that tagged them, to the archive."""
-    if os.path.exists(archive_path):
-        with open(archive_path, "r", encoding="utf-8") as fh:
-            lines = fh.read().splitlines()
-    else:
-        lines = ["# Ledger archive", ""] + format_table(HEADERS, [])
-    found = find_table(lines)
-    table_end = found[1] if found else len(lines)
-    rows = ["| " + " | ".join(r[: len(HEADERS)]) + " |" for r in done]
-    text = "\n".join(lines[:table_end] + rows + lines[table_end:]) + "\n"
-    if moved:
-        text = archive_decisions(text, moved)
-    write_atomic(archive_path, text)
-
-
-def edit_text(lines, action, item, rest):
-    """Goal, Decisions, Open questions, Operations: the hand-written parts."""
-    if action == "goal":
-        goal = "Goal: " + " ".join(rest[0].split())
-        for i, line in enumerate(lines):
-            if line.startswith("Goal:"):
-                lines[i] = goal
-                return lines
-        at = 1 if lines and lines[0].startswith("# ") else 0
-        tail = lines[at:] if lines[at : at + 1] == [""] else [""] + lines[at:]
-        return lines[:at] + ["", goal] + tail
-    heading = SECTIONS[rest[0]]
-    text = " ".join(rest[1].split())
-    start = next((i for i, l in enumerate(lines) if l.strip() == heading), None)
-    if start is None:
-        if action == "remove":
-            return lines
-        while lines and lines[-1] == "":
-            lines.pop()
-        lines = lines + ["", heading]
-        start = len(lines) - 1
-    end = start + 1
-    while end < len(lines) and not lines[end].startswith("## "):
-        end += 1
-    body = lines[start + 1 : end]
-    if action == "add":
-        tag = "" if item == "-" else "[" + item + "] "
-        body.append("- " + tag + text)
-    else:
-        body = [l for l in body if not (l.startswith("- ") and rest[1] in l)]
-    return lines[: start + 1] + tidy_section(body, end < len(lines)) + lines[end:]
-
-
-def tidy_section(body, more):
-    """One blank line after the heading and before the next one, none in runs.
-
-    Without this, every question asked and then answered left a blank line behind."""
-    out = []
-    for line in body:
-        if line.strip() == "":
-            if out and out[-1] != "":
-                out.append("")
-        else:
-            out.append(line)
-    while out and out[-1] == "":
-        out.pop()
-    if not out:
-        return [""] if more else []
-    return [""] + out + ([""] if more else [])
-
-
-def clean_cell(val, limit=None):
-    s = " ".join(str(val).replace("|", "/").split())
-    if limit and len(s) > limit:
-        s = s[: limit - 3].rstrip() + "..."
-    return s
-
-
-def parse_row(line):
-    stripped = line.strip()
-    if not (stripped.startswith("|") and stripped.endswith("|")):
-        return None
-    parts = [p.strip() for p in stripped[1:-1].split("|")]
-    return parts
-
-
-def is_sep_row(cells):
-    if not cells:
-        return False
-    for c in cells:
-        t = c.strip().replace("-", "").replace(":", "")
-        if t or "-" not in c:
-            return False
-    return True
-
-
-def find_table(lines):
-    for i in range(len(lines) - 1):
-        hdr = parse_row(lines[i])
-        sep = parse_row(lines[i + 1])
-        if (
-            hdr
-            and sep
-            and len(hdr) >= 5
-            and len(sep) == len(hdr)
-            and is_sep_row(sep)
-            and hdr[0].lower() == "item"
-        ):
-            end = i + 2
-            rows = []
-            while end < len(lines):
-                r = parse_row(lines[end])
-                if r is None or len(r) != len(hdr):
-                    break
-                rows.append(r)
-                end += 1
-            return i, end, hdr, rows
-    return None
-
-
-def format_table(hdr, rows):
-    widths = [max(3, len(h)) for h in hdr]
-    for r in rows:
-        for idx, cell in enumerate(r):
-            if len(cell) > widths[idx]:
-                widths[idx] = len(cell)
-    out = []
-    out.append("| " + " | ".join(h.ljust(widths[i]) for i, h in enumerate(hdr)) + " |")
-    out.append("| " + " | ".join("-" * widths[i] for i in range(len(hdr))) + " |")
-    for r in rows:
-        out.append("| " + " | ".join(r[i].ljust(widths[i]) for i in range(len(hdr))) + " |")
-    return out
-
-
-def section_body(lines, heading):
-    """The non-blank lines under a `## ` heading of the Ledger."""
-    start = next((i for i, l in enumerate(lines) if l.strip() == heading), None)
-    if start is None:
-        return []
-    end = start + 1
-    while end < len(lines) and not lines[end].startswith("## "):
-        end += 1
-    return [l for l in lines[start + 1 : end] if l.strip()]
-
-
-def compact(lines):
-    """The Ledger's live part: Goal, table, open questions, live Decisions.
-
-    The Manager re-reads this after every compaction. Operations, and the
-    Decisions of items that already left the table, stay one `cat` away."""
-    found = find_table(lines)
-    hdr, rows = (found[2], found[3]) if found else (HEADERS, [])
-    live = [r[0] for r in rows]
-    decisions = []
-    for bullet in section_body(lines, SECTIONS["decisions"]):
-        tag = re.match(r"- \[([^\]]+)\] ", bullet)
-        if tag is None or tag.group(1) in live:
-            decisions.append(bullet)
-    out = [l for l in lines if l.startswith("Goal:")][:1]
-    out += [""] + format_table(hdr, rows)
-    for heading, body in (
-        (SECTIONS["questions"], section_body(lines, SECTIONS["questions"])),
-        (SECTIONS["decisions"], decisions),
-    ):
-        out += ["", heading] + body
-    return "\n".join(out)
-
-
-def write_atomic(path, content):
-    fd, tmp = tempfile.mkstemp(prefix=".ledger.", dir=os.path.dirname(path))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(content)
-        os.replace(tmp, path)
-    except Exception:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
-
-
-with open(lock_path, "a+", encoding="utf-8") as lock_fh:
-    fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
-
-    if action in ("wait", "close") and not os.path.exists(ledger_path):
-        sys.exit(0)
-
-    if os.path.exists(ledger_path):
-        with open(ledger_path, "r", encoding="utf-8") as fh:
-            text = fh.read()
-        lines = text.splitlines()
-    else:
-        lines = ["# Ledger", ""]
-
-    if action == "show":
-        print(compact(lines))
-        sys.exit(0)
-
-    if action in ("goal", "add", "remove"):
-        write_atomic(ledger_path, "\n".join(edit_text(lines, action, item, rest)) + "\n")
-        sys.exit(0)
-
-    found = find_table(lines)
-    if found is None:
-        if action in ("wait", "close"):
-            sys.exit(0)
-        hdr = list(HEADERS)
-        rows = []
-        insert_at = len(lines)
-        for idx, line in enumerate(lines):
-            if line.startswith("## "):
-                insert_at = idx
-                break
-        start, end = insert_at, insert_at
-        created_table = True
-    else:
-        start, end, hdr, rows = found
-        created_table = False
-
-    row_idx = None
-    for idx, r in enumerate(rows):
-        if r[0] == item:
-            row_idx = idx
-            break
-
-    changed = False
-    if action == "launch":
-        stage, axis, name, window, worktree = rest
-        entry = f"{name} {window} ({axis})" if axis else f"{name} {window}"
-        entry = clean_cell(entry)
-        stage_c = clean_cell(stage)
-        worktree_c = clean_cell(worktree)
-        if row_idx is None:
-            row = [clean_cell(item), stage_c, "running", entry, worktree_c]
-            row.extend([""] * (len(hdr) - len(row)))
-            rows.append(row)
-        else:
-            row = rows[row_idx]
-            prev_stage = row[1]
-            prev_sub = row[3]
-            if stage_c == "review" and axis and prev_stage == "review" and prev_sub not in ("", "-"):
-                parts = [p.strip() for p in prev_sub.split(";") if p.strip() and p.strip() != "-"]
-                axis_tag = f"({axis})"
-                kept = [p for p in parts if window not in p.split() and not p.endswith(axis_tag)]
-                kept.append(entry)
-                sub_val = "; ".join(kept)
-            else:
-                sub_val = entry
-            row[1] = stage_c
-            row[2] = "running"
-            row[3] = sub_val
-            row[4] = worktree_c
-        changed = True
-    elif action == "wait":
-        status_val, report_rel = rest
-        # A late wait must not undo a terminal status the Manager already set.
-        if row_idx is not None and not is_terminal(rows[row_idx][2]):
-            full = f"{status_val}; see {report_rel}" if report_rel else status_val
-            rows[row_idx][2] = clean_cell(full, limit=200)
-            changed = True
-    elif action == "close":
-        window = rest[0]
-        if row_idx is not None:
-            prev_sub = rows[row_idx][3]
-            if prev_sub not in ("", "-"):
-                parts = [p.strip() for p in prev_sub.split(";") if p.strip() and p.strip() != "-"]
-                kept = [p for p in parts if window not in p.split()]
-                rows[row_idx][3] = "; ".join(kept) if kept else "-"
-                changed = True
-    elif action == "set":
-        status_val, note, stage_opt = rest
-        full = f"{status_val}; {note}" if note else status_val
-        status_c = clean_cell(full, limit=200)
-        stage_c = clean_cell(stage_opt) if stage_opt else ""
-        if row_idx is None:
-            row = [clean_cell(item), stage_c or "-", status_c, "-", "-"]
-            row.extend([""] * (len(hdr) - len(row)))
-            rows.append(row)
-        else:
-            if stage_c:
-                rows[row_idx][1] = stage_c
-            rows[row_idx][2] = status_c
-        changed = True
-
-    if not changed:
-        sys.exit(0)
-
-    done = [r for r in rows if is_finished(r)]
-    rows = [r for r in rows if not is_finished(r)]
-    table_lines = format_table(hdr, rows)
-    if created_table:
-        before = lines[:start]
-        after = lines[end:]
-        while before and before[-1] == "":
-            before.pop()
-        while after and after[0] == "":
-            after.pop(0)
-        new_lines = before + ([""] if before else []) + table_lines + ([""] + after if after else [])
-    else:
-        new_lines = lines[:start] + table_lines + lines[end:]
-
-    if done:
-        new_lines, moved = take_decisions(new_lines, [r[0] for r in done])
-        write_archive(done, moved)
-
-    write_atomic(ledger_path, "\n".join(new_lines) + "\n")
-PY
 }
 
 # --------------------------------------------------------------- preflight
@@ -1191,26 +771,6 @@ print(json.load(sys.stdin)["block_ids"][0])') || die "cannot read rex window new
         die "agent start failed for $name; window $window is left open"
     fi
 
-    if [ -n "$stage" ]; then
-        wt_branch=$(git -C "$cwd" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
-        if [ -n "$wt_branch" ] && [ "$wt_branch" != HEAD ]; then
-            wt_label="$cwd ($wt_branch)"
-        else
-            wt_label=$cwd
-        fi
-        update_ledger "$main" launch "$item" "$stage" "$axis" "$name" "$window" "$wt_label" ||
-            printf '[subagent] cannot update the ledger for %s; %s is running\n' "$item" "$name" >&2
-    fi
-
-    # The switch outlives the launch line: a dated Operations line says which
-    # profile could not run and what ran instead, through the same call
-    # `subagent ledger --add operations` makes.
-    if [ -n "$fallback_from" ]; then
-        update_ledger "$main" add - operations \
-            "$(date +%Y-%m-%d): $item ${stage_label:-ad-hoc} fell back from $fallback_from to $fallback_to: $fallback_reason" ||
-            printf '[subagent] cannot record the fallback for %s in the ledger\n' "$item" >&2
-    fi
-
     python3 -c 'import json, sys
 out = dict(zip(("name", "window", "block", "report"), sys.argv[1:5]))
 if sys.argv[5]:
@@ -1468,16 +1028,10 @@ cmd_close() {
     boundary=
     tree=
     tree_known=1
-    close_stage=
-    close_item=
-    close_report=
     state_file=$(window_state_file "$window")
     if [ -f "$state_file" ]; then
         worktree=$(sed -n 1p "$state_file")
         block=$(sed -n 2p "$state_file")
-        close_stage=$(sed -n 4p "$state_file")
-        close_item=$(sed -n 5p "$state_file")
-        close_report=$(sed -n 7p "$state_file")
         if [ -n "$worktree" ] && [ -d "$worktree" ] && [ -n "$block" ]; then
             # lsof and /proc report physical paths, so compare in the same terms.
             worktree=$(cd "$worktree" && pwd -P)
@@ -1508,20 +1062,6 @@ cmd_close() {
         return 1
     fi
     rm -f "$state_file"
-
-    ledger_main=
-    if [ -n "$worktree" ]; then
-        ledger_main=$(main_checkout "$worktree")
-        [ -n "$ledger_main" ] || ledger_main=$worktree
-    elif [ -n "$close_report" ]; then
-        case $close_report in
-            */.agents/reports/*) ledger_main=${close_report%/.agents/reports/*} ;;
-        esac
-    fi
-    if [ -n "$ledger_main" ] && [ -n "$close_item" ] && [ "$close_stage" != "-" ]; then
-        update_ledger "$ledger_main" close "$close_item" "$window" ||
-            printf '[subagent] cannot update the ledger for %s\n' "$close_item" >&2
-    fi
 
     if [ -z "$worktree" ]; then
         printf '[subagent] no worktree recorded for %s; nothing to reap\n' "$window" >&2
@@ -1641,28 +1181,10 @@ cmd_wait() {
     worktree=$(sed -n 1p "$state_file")
     block=$(sed -n 2p "$state_file")
     name=$(sed -n 3p "$state_file")
-    stage_label=$(sed -n 4p "$state_file")
-    item=$(sed -n 5p "$state_file")
     caller=$(sed -n 6p "$state_file")
     report=$(sed -n 7p "$state_file")
     [ -n "$block" ] && [ -n "$name" ] && [ -n "$caller" ] && [ -n "$report" ] ||
         die "incomplete window state for $window"
-
-    ledger_main=
-    if [ -n "$worktree" ] && [ -d "$worktree" ]; then
-        ledger_main=$(main_checkout "$worktree")
-        [ -n "$ledger_main" ] || ledger_main=$worktree
-    elif [ -n "$report" ]; then
-        case $report in
-            */.agents/reports/*) ledger_main=${report%/.agents/reports/*} ;;
-        esac
-    fi
-    report_rel=$report
-    if [ -n "$ledger_main" ]; then
-        case $report in
-            "$ledger_main"/*) report_rel=${report#"$ledger_main"/} ;;
-        esac
-    fi
 
     poll_interval=${SUBAGENT_WAIT_POLL:-2}
     # A Subagent stuck in one tool call (a test that loops forever) writes no
@@ -1692,10 +1214,6 @@ cmd_wait() {
                 break
             fi
             if [ "$alive" -eq 0 ]; then
-                if [ -n "$ledger_main" ] && [ -n "$item" ] && [ "$stage_label" != "-" ]; then
-                    update_ledger "$ledger_main" wait "$item" "exited (no report)" "" ||
-                        printf '[subagent] cannot update the ledger for %s\n' "$item" >&2
-                fi
                 die "subagent $name ($window) exited without writing report $report"
             fi
             if [ -n "$stall_marker" ]; then
@@ -1737,19 +1255,6 @@ cmd_wait() {
         fi
         sleep "$poll_interval"
     done
-    # The Ledger update below sets its own EXIT trap, so the marker goes now.
-    [ -z "$stall_marker" ] || rm -f "$stall_marker"
-
-    if [ -n "$ledger_main" ] && [ -n "$item" ] && [ "$stage_label" != "-" ]; then
-        case $reason in
-            inbox) ledger_status=reported ;;
-            idle | harness-error | stalled) ledger_status=stalled ;;
-            exited) ledger_status=exited ;;
-            *) ledger_status=$reason ;;
-        esac
-        update_ledger "$ledger_main" wait "$item" "$ledger_status" "$report_rel" ||
-            printf '[subagent] cannot update the ledger for %s\n' "$item" >&2
-    fi
 
     python3 -c 'import json, sys
 
@@ -1783,121 +1288,6 @@ if len(sys.argv) > 5 and sys.argv[5]:
     out["line"] = sys.argv[5]
 print(json.dumps(out, separators=(",", ":")))' \
         "$window" "$name" "$report" "$reason" "${error_line:-}"
-}
-
-# ------------------------------------------------------------------ ledger
-
-cmd_ledger() {
-    ledger_cwd=
-    ledger_stage=
-    ledger_text_action=
-    ledger_text_args=()
-    ledger_tag=- # a Decision tied to one Work Item; '-' means session-wide
-    ledger_show=
-    while [ $# -gt 0 ]; do
-        case $1 in
-            --show)
-                ledger_show=1
-                shift
-                ;;
-            --cwd | --stage)
-                [ $# -ge 2 ] || die "ledger: $1 needs a value"
-                case $1 in
-                    --cwd) ledger_cwd=$2 ;;
-                    --stage) ledger_stage=$2 ;;
-                esac
-                shift 2
-                ;;
-            --cwd=* | --stage=*)
-                case ${1%%=*} in
-                    --cwd) ledger_cwd=${1#*=} ;;
-                    --stage) ledger_stage=${1#*=} ;;
-                esac
-                shift
-                ;;
-            --goal)
-                [ $# -eq 2 ] || die "ledger: --goal takes exactly one TEXT"
-                ledger_text_action=goal
-                ledger_text_args=("$2")
-                shift 2
-                ;;
-            --add | --remove)
-                ledger_text_action=${1#--}
-                shift
-                [ $# -ge 2 ] || die "ledger: --$ledger_text_action takes SECTION and TEXT"
-                ledger_section=$1
-                shift
-                case $ledger_section in
-                    decisions | questions | operations) ;;
-                    *) die "ledger: --$ledger_text_action SECTION is decisions, questions, or operations, not $ledger_section" ;;
-                esac
-                if [ "${1-}" = --item ]; then
-                    [ $# -ge 3 ] || die "ledger: --item takes ITEM and TEXT"
-                    { [ "$ledger_text_action" = add ] && [ "$ledger_section" = decisions ]; } ||
-                        die 'ledger: --item ties a Decision to one Work Item: ledger --add decisions --item ITEM TEXT'
-                    [ -n "$2" ] || die "ledger: --item needs a non-empty ITEM"
-                    ledger_tag=$2
-                    shift 2
-                fi
-                [ $# -eq 1 ] || die "ledger: --$ledger_text_action takes one TEXT"
-                ledger_text_args=("$ledger_section" "$1")
-                shift
-                ;;
-            --item | --item=*)
-                die 'ledger: --item ties a Decision to one Work Item: ledger --add decisions --item ITEM TEXT'
-                ;;
-            -h | --help)
-                usage
-                exit 0
-                ;;
-            --)
-                shift
-                break
-                ;;
-            -*)
-                die "ledger: unexpected option: $1"
-                ;;
-            *)
-                break
-                ;;
-        esac
-    done
-    if [ -n "$ledger_show" ]; then
-        [ -z "$ledger_text_action" ] && [ $# -eq 0 ] ||
-            die "ledger: --show takes no other argument"
-        ledger_cwd=$(CDPATH='' cd "${ledger_cwd:-$PWD}" && pwd -P) ||
-            die "cwd is not a directory: ${ledger_cwd:-$PWD}"
-        ledger_main=$(main_checkout "$ledger_cwd")
-        [ -n "$ledger_main" ] || ledger_main=$ledger_cwd
-        [ -f "$ledger_main/.agents/ledger.md" ] ||
-            die "no ledger at $ledger_main/.agents/ledger.md"
-        update_ledger "$ledger_main" show -
-        return 0
-    fi
-    if [ -n "$ledger_text_action" ]; then
-        [ $# -eq 0 ] || die "ledger: --$ledger_text_action takes no ITEM or STATUS"
-        ledger_cwd=$(CDPATH='' cd "${ledger_cwd:-$PWD}" && pwd -P) ||
-            die "cwd is not a directory: ${ledger_cwd:-$PWD}"
-        ledger_main=$(main_checkout "$ledger_cwd")
-        [ -n "$ledger_main" ] || ledger_main=$ledger_cwd
-        update_ledger "$ledger_main" "$ledger_text_action" "$ledger_tag" "${ledger_text_args[@]}"
-        return 0
-    fi
-    [ $# -ge 2 ] || die "ledger needs ITEM and STATUS"
-    for ledger_arg in "$@"; do
-        case $ledger_arg in
-            -*) die "ledger: options go before ITEM, and ITEM, STATUS and NOTE never start with '-': $ledger_arg" ;;
-        esac
-    done
-    ledger_item=$1
-    ledger_status=$2
-    shift 2
-    ledger_note=$*
-    ledger_cwd=$(CDPATH='' cd "${ledger_cwd:-$PWD}" && pwd -P) ||
-        die "cwd is not a directory: ${ledger_cwd:-$PWD}"
-    ledger_main=$(main_checkout "$ledger_cwd")
-    [ -n "$ledger_main" ] || ledger_main=$ledger_cwd
-    update_ledger "$ledger_main" set "$ledger_item" "$ledger_status" "$ledger_note" "$ledger_stage"
 }
 
 # ---------------------------------------------------------------- ls & cap
@@ -1940,7 +1330,6 @@ case $command_name in
     launch) cmd_launch "$@" ;;
     wait) cmd_wait "$@" ;;
     close) cmd_close "$@" ;;
-    ledger) cmd_ledger "$@" ;;
     ls) cmd_ls "$@" ;;
     cap) cmd_cap "$@" ;;
     help | -h | --help) usage ;;

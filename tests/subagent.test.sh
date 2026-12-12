@@ -1731,10 +1731,9 @@ expect_not_contains 'chosen on the command line'
 
 rm -rf "$fixture_tmp"
 
-# --- a fallback is recorded on the launch line and in the Ledger -----------
+# --- a fallback is recorded on the launch line -----------------------------
 
-# A Manager that reads only launch's stdout has to see the switch, and the
-# Ledger keeps the dated record its `## Operations` section is for.
+# A Manager that reads only launch's stdout has to see the switch.
 new_fixture
 fixture_agy_usage=$(printf 'Gemini Models\tWeekly Limit Remaining\t0%%\t2026-12-12T21:54:19Z\nClaude and GPT models\tWeekly Limit Remaining\t100%%\t1970-01-01T00:00:00Z\n')
 run_subagent launch --stage write --item changelog <<'BRIEF'
@@ -1753,28 +1752,14 @@ got = json.load(sys.stdin).get("fallback")
 sys.exit(0 if got == want else 1)' ||
     fail "the launch line does not record the fallback; got:
 $output"
-checks=$((checks + 1))
-operations=$(awk '/^## Operations$/{inside = 1; next} /^## /{inside = 0} inside' \
-    "$fixture_repo/.agents/ledger.md" 2>/dev/null || true)
-case "$operations" in
-    *"- $(date +%Y-%m-%d): changelog write fell back from agy/gemini-4-neon-medium/medium to claude/claude-opus-5-5/medium: agy quota exhausted: Gemini Models Weekly Limit Remaining"*) ;;
-    *) fail "the Ledger's Operations section does not carry the switch; got:
-$operations" ;;
-esac
 
-# A launch that switches nothing says nothing: no field, no Operations line.
+# A launch that switches nothing says nothing.
 fixture_agy_usage=
 run_subagent launch --stage write --item changelog2 <<'BRIEF'
 Write the follow-up.
 BRIEF
 expect_status 0
 expect_not_contains '"fallback"'
-checks=$((checks + 1))
-operations=$(awk '/^## Operations$/{inside = 1; next} /^## /{inside = 0} inside' \
-    "$fixture_repo/.agents/ledger.md" 2>/dev/null || true)
-fell_backs=$(printf '%s\n' "$operations" | grep -c 'fell back' || true)
-[ "$fell_backs" -eq 1 ] || fail "the second launch recorded a fallback that did not happen; got:
-$operations"
 
 rm -rf "$fixture_tmp"
 
@@ -1834,17 +1819,15 @@ Build watch.
 BRIEF
 expect_status 0
 watch_name=$(printf '%s' "$output" | python3 -c 'import json, sys; print(json.load(sys.stdin)["name"])')
-ledger_file="$fixture_repo/.agents/ledger.md"
 
 # The agy quota error the Retro hit, on the window's final screen: wait says so
-# now and marks the row stalled, instead of waiting out the idle timeout.
+# now, instead of waiting out the idle timeout.
 fixture_capture=$(printf 'Gemini Models\n\nquota has been exceeded. Please try again later.\n')
 run_subagent wait win-1 </dev/null
 expect_status 0
 expect_contains '"reason":"harness-error"'
 expect_contains '"line":"quota has been exceeded. Please try again later."'
 expect_contains "\"name\":\"$watch_name\""
-expect_file_contains "$ledger_file" ledger stalled
 
 # Claude's folder-trust prompt is the same kind of stuck window.
 fixture_capture=$(printf 'Do you trust this folder?\n 1. Yes, proceed\n 2. No, exit\n')
@@ -1943,260 +1926,6 @@ checks=$((checks + 1))
 case "$(cat "$fixture_log" 2>/dev/null || true)" in
     *window*) fail "rex window new should not be called when whoami omits session_id" ;;
 esac
-rm -rf "$fixture_tmp"
-
-# --- ledger: launch, wait, close, and ledger CLI own Work Item rows ---------
-
-new_fixture
-ledger_file="$fixture_repo/.agents/ledger.md"
-mkdir -p "$fixture_repo/.agents"
-cat > "$ledger_file" <<'LEDGER'
-# Ledger
-
-Goal: Ship the widget cleanly.
-
-## Open questions to user
-
-- none
-
-## Decisions
-
-- keep the existing API (user, 2026-11-25).
-LEDGER
-
-worktree="$fixture_tmp/wt-widget"
-# A worktree is its own start directory, and launch preflights nothing for
-# Claude, so it needs no trust record of its own.
-git -C "$fixture_repo" worktree add -q "$worktree" -b feat-widget
-
-# 1. Build launch creates the Work Items table and row while preserving Goal/Decisions.
-run_subagent launch --stage build --item widget --cwd "$worktree" <<'BRIEF'
-Build widget.
-BRIEF
-expect_status 0
-w1_name=$(printf '%s' "$output" | python3 -c 'import json, sys; print(json.load(sys.stdin)["name"])')
-w1_report=$(printf '%s' "$output" | python3 -c 'import json, sys; print(json.load(sys.stdin)["report"])')
-expect_file_contains "$ledger_file" "ledger" "Goal: Ship the widget cleanly."
-expect_file_contains "$ledger_file" "ledger" "## Decisions"
-expect_file_contains "$ledger_file" "ledger" "keep the existing API"
-expect_file_contains "$ledger_file" "ledger" "| widget"
-expect_file_contains "$ledger_file" "ledger" "| build"
-expect_file_contains "$ledger_file" "ledger" "| running"
-expect_file_contains "$ledger_file" "ledger" "$w1_name win-1"
-expect_file_contains "$ledger_file" "ledger" "$worktree (feat-widget)"
-
-# 2. Ad-hoc launch (no --stage) does not add a row to the Ledger.
-run_subagent launch --item adhoc-check <<'BRIEF'
-Ad-hoc check.
-BRIEF
-expect_status 0
-expect_file_not_contains "$ledger_file" "ledger" "adhoc-check"
-
-# 3. wait updates Status to reported / stalled / exited.
-printf 'Summary\n' > "$w1_report"
-fixture_inbox="{\"messages\":[{\"from\":\"recado://local/$w1_name\",\"kind\":\"complete\",\"meta\":{\"report\":\"$w1_report\"}}]}"
-run_subagent wait win-1 </dev/null
-expect_status 0
-expect_file_contains "$ledger_file" "ledger" "reported; see .agents/reports/widget-build.md"
-
-fixture_inbox=
-fixture_agents="{\"agents\":[{\"name\":\"$w1_name\",\"address\":\"recado://local/$w1_name\",\"state\":\"idle\"}]}"
-run_subagent wait win-1 --idle-seconds 1 </dev/null
-expect_status 0
-expect_file_contains "$ledger_file" "ledger" "stalled; see .agents/reports/widget-build.md"
-
-fixture_agents=
-fixture_exited=blk-1
-run_subagent wait win-1 </dev/null
-expect_status 0
-expect_file_contains "$ledger_file" "ledger" "exited; see .agents/reports/widget-build.md"
-fixture_exited=
-
-# 4. Manager marks accepted via `subagent ledger`, then closes build window -> Subagent becomes '-'
-#    and the finished row moves to the archive.
-archive_file="$fixture_repo/.agents/ledger-archive.md"
-run_subagent ledger --cwd "$worktree" widget accepted "Verdict VERIFIED" </dev/null
-expect_status 0
-expect_file_contains "$ledger_file" "ledger" "accepted; Verdict VERIFIED"
-
-run_subagent close win-1 </dev/null
-expect_status 0
-expect_file_not_contains "$ledger_file" "ledger" "| widget"
-checks=$((checks + 1))
-python3 - "$archive_file" <<'PY' || fail "close did not archive the row with its Subagent cell cleared to '-'"
-import sys
-for line in open(sys.argv[1]):
-    if line.startswith("| widget"):
-        cells = [c.strip() for c in line.strip().strip("|").split("|")]
-        assert cells[1] == "build", cells
-        assert cells[2] == "accepted; Verdict VERIFIED", cells
-        assert cells[3] == "-", cells
-        sys.exit(0)
-sys.exit(1)
-PY
-
-# 5. Parallel review axes append to the same item's Subagent cell; close removes only its own window.
-run_subagent launch --stage review --axis spec --item widget --cwd "$worktree" <<'BRIEF'
-Spec review.
-BRIEF
-expect_status 0
-r1_name=$(printf '%s' "$output" | python3 -c 'import json, sys; print(json.load(sys.stdin)["name"])')
-r1_win=$(printf '%s' "$output" | python3 -c 'import json, sys; print(json.load(sys.stdin)["window"])')
-
-run_subagent launch --stage review --axis break --item widget --cwd "$worktree" <<'BRIEF'
-Break review.
-BRIEF
-expect_status 0
-r2_name=$(printf '%s' "$output" | python3 -c 'import json, sys; print(json.load(sys.stdin)["name"])')
-r2_win=$(printf '%s' "$output" | python3 -c 'import json, sys; print(json.load(sys.stdin)["window"])')
-
-expect_file_contains "$ledger_file" "ledger" "$r1_name $r1_win (spec); $r2_name $r2_win (break)"
-
-run_subagent close "$r1_win" </dev/null
-expect_status 0
-expect_file_not_contains "$ledger_file" "ledger" "$r1_win"
-expect_file_contains "$ledger_file" "ledger" "$r2_name $r2_win (break)"
-
-run_subagent close "$r2_win" </dev/null
-expect_status 0
-expect_file_not_contains "$ledger_file" "ledger" "$r2_win"
-
-# 6. Manager marks merged via `subagent ledger`: the row, with no open Subagent, moves to the
-#    archive (and tests creating a missing row + validation).
-run_subagent ledger widget merged "PR #99" </dev/null
-expect_status 0
-expect_file_contains "$archive_file" "archive" "merged; PR #99"
-expect_file_not_contains "$ledger_file" "ledger" "| widget"
-
-run_subagent ledger --stage build other "sent back" "missing test" </dev/null
-expect_status 0
-expect_file_contains "$ledger_file" "ledger" "| other"
-expect_file_contains "$ledger_file" "ledger" "sent back; missing test"
-
-run_subagent ledger only-item </dev/null
-expect_nonzero
-expect_stderr_contains "ledger needs ITEM and STATUS"
-
-# 7. Ledger file is created automatically when missing on Stage launch.
-rm -f "$ledger_file"
-run_subagent launch --stage write --item docs <<'BRIEF'
-Write docs.
-BRIEF
-expect_status 0
-expect_file_contains "$ledger_file" "ledger" "# Ledger"
-expect_file_contains "$ledger_file" "ledger" "| docs"
-expect_file_contains "$ledger_file" "ledger" "| write"
-expect_file_contains "$ledger_file" "ledger" "| running"
-
-rm -rf "$fixture_tmp"
-
-# --- ledger: --add/--remove keep one blank line around a section's bullets ----
-
-new_fixture
-ledger_file="$fixture_repo/.agents/ledger.md"
-mkdir -p "$fixture_repo/.agents"
-# The blank lines that asked-and-answered questions used to leave behind.
-cat > "$ledger_file" <<'LEDGER'
-# Ledger
-
-Goal: Ship the widget cleanly.
-
-## Open questions to user
-
-
-
-
-## Decisions
-
-- keep the existing API (user, 2026-11-25).
-
-## Operations
-
-- 2026-11-25: staging flushes nightly.
-LEDGER
-
-run_subagent ledger --add questions "first?" </dev/null
-expect_status 0
-run_subagent ledger --remove questions "first" </dev/null
-expect_status 0
-run_subagent ledger --add questions "second?" </dev/null
-expect_status 0
-run_subagent ledger --add questions "third?" </dev/null
-expect_status 0
-run_subagent ledger --remove questions "second" </dev/null
-expect_status 0
-run_subagent ledger --remove operations "flushes" </dev/null
-expect_status 0
-
-checks=$((checks + 1))
-expected='# Ledger
-
-Goal: Ship the widget cleanly.
-
-## Open questions to user
-
-- third?
-
-## Decisions
-
-- keep the existing API (user, 2026-11-25).
-
-## Operations'
-[ "$(cat "$ledger_file")" = "$expected" ] ||
-    fail "ledger --add/--remove left stray blank lines:
-$(cat "$ledger_file")"
-
-rm -rf "$fixture_tmp"
-
-# --- ledger --show prints Goal, table, open questions, and live Decisions ---
-
-new_fixture
-ledger_file="$fixture_repo/.agents/ledger.md"
-mkdir -p "$fixture_repo/.agents"
-# A live item (widget) and a Decision tagged with one that already archived
-# (gone) sit in the same file: --show keeps the first and drops the second.
-cat > "$ledger_file" <<'LEDGER'
-# Ledger
-
-Goal: Ship the widget cleanly.
-
-| Item   | Stage | Status  | Subagent      | Worktree  |
-| ------ | ----- | ------- | ------------- | --------- |
-| widget | build | running | build-7 win-1 | wt-widget |
-
-## Open questions to user
-
-- which store backend?
-
-## Decisions
-
-- keep the existing API (user, 2026-11-25).
-- [widget] widget uses sqlite (build, 2026-11-25).
-- [gone] gone item picked postgres (build, 2026-11-25).
-
-## Operations
-
-- 2026-11-25: staging flushes nightly.
-LEDGER
-
-run_subagent ledger --show </dev/null
-expect_status 0
-expect_contains 'Goal: Ship the widget cleanly.'
-expect_contains '| widget'
-expect_contains 'which store backend?'
-expect_contains 'keep the existing API'
-expect_contains '[widget] widget uses sqlite'
-expect_not_contains '[gone]'
-expect_not_contains 'staging flushes nightly'
-
-# The compact view is a view only: the file still holds everything, and a
-# stray ITEM is refused rather than quietly ignored.
-expect_file_contains "$ledger_file" ledger '[gone] gone item picked postgres'
-expect_file_contains "$ledger_file" ledger 'staging flushes nightly'
-run_subagent ledger --show widget </dev/null
-expect_nonzero
-expect_stderr_contains 'ledger: --show takes no other argument'
-
 rm -rf "$fixture_tmp"
 
 # --- wait counts the report's Environment problems lines -------------------

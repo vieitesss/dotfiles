@@ -1,8 +1,6 @@
 **/.claude/settings.local.json
 **/.claude/.cc-writes/
-.agents/ledger.md
 .agents/reports/
 .agents/briefs/
 .agents/handoff.md
-.agents/.ledger.lock
 .agents/usability/
