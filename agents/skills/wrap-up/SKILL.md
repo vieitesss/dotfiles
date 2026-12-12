@@ -22,11 +22,12 @@ Subagent whose worktree is in this repo.
 5. Show the user:
    - the diff of the domain files;
    - the issues filed and the memory saved;
-   - the deletion list: `.agents/`, plus each worktree whose branch is merged
+   - the deletion list: the untracked files under `.agents/`
+     (`git ls-files --others .agents`), plus each worktree whose branch is merged
      into main (`git worktree list`, `git branch --merged main`) and that branch.
 6. Wait for the user's approval. Then commit the domain files on main, remove
    each listed worktree with `git worktree remove` and its branch with
-   `git branch -d`, and delete `.agents/`.
+   `git branch -d`, and delete the listed files under `.agents/`.
 
-Never delete a worktree with uncommitted changes or a branch not merged into
-main; name them in the final message.
+Never delete a tracked file, a worktree with uncommitted changes, or a branch
+not merged into main; name them in the final message.
