@@ -159,6 +159,13 @@ Claude's trust prompt, or a provider failure pi, claude, or opencode frames with
 such as a passing test named `test_api_error_mapping`, keeps the wait going.
 `"line"` appears on a harness-error result only.
 
+Before the report exists, `wait` also returns with `"reason":"stalled"` when no
+file in the Subagent's worktree (outside `.git` and `node_modules`) has changed
+for `--stall-seconds` (default 1200; `0` turns it off), and marks the Ledger row
+`stalled`. That is a Subagent stuck in one tool call, such as a test that loops
+forever: it prints nothing new and never goes idle. Look at its window before
+closing it, since a long read with no edits also ends this way.
+
 ## Close
 
 Once you accept the report, run `subagent close WINDOW|NAME`. That can come right

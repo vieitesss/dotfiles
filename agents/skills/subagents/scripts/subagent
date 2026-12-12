@@ -6,7 +6,7 @@
 #   subagent stages
 #   subagent launch [--stage STAGE [--axis AXIS]] --item ITEM [--cwd DIR]
 #                   [--harness HARNESS] [--model ROLE|MODEL] [--effort EFFORT] < BRIEF
-#   subagent wait WINDOW|NAME [--idle-seconds N]
+#   subagent wait WINDOW|NAME [--idle-seconds N] [--stall-seconds N]
 #   subagent close WINDOW|NAME
 #   subagent ledger [--cwd DIR] [--stage STAGE] ITEM STATUS [NOTE]
 #   subagent ledger [--cwd DIR] --goal TEXT | --show | --add|--remove SECTION TEXT
@@ -95,7 +95,7 @@ Usage:
           off, minimal, low, medium, high, xhigh, or max. agy ignores it:
           each agy model id carries its effort (gemini-4-neon-high).
 
-  subagent wait WINDOW|NAME [--idle-seconds SECONDS]
+  subagent wait WINDOW|NAME [--idle-seconds SECONDS] [--stall-seconds SECONDS]
       Wait until the window's report file is non-empty and either a completion
       message arrives in recado inbox, the Subagent process exits, or the
       Subagent stays idle in recado agents for SECONDS (default 60). Updates
@@ -105,7 +105,11 @@ Usage:
       screen shows a quota, rate-limit, provider, network, or folder-trust
       error on a line the harness itself printed; ordinary work that merely
       contains such a word keeps the wait going. "line" is present for a
-      harness-error result only.
+      harness-error result only. Before the report exists, it returns with
+      reason stalled when no file in the Subagent's worktree has changed for
+      --stall-seconds (default 1200; 0 turns it off): a tool call that hangs
+      prints nothing and writes nothing, and would otherwise be waited on
+      forever.
 
   subagent close WINDOW|NAME
       Close the Subagent's Rex window, clear its entry from the Ledger's
@@ -1594,8 +1598,17 @@ sys.exit(1)' "$1"
 cmd_wait() {
     window=
     idle_seconds=60
+    stall_seconds=1200
     while [ $# -gt 0 ]; do
         case $1 in
+            --stall-seconds)
+                [ $# -ge 2 ] || die "wait: --stall-seconds needs a value"
+                case $2 in
+                    '' | *[!0-9]*) die "wait: --stall-seconds takes a non-negative integer, not $2" ;;
+                esac
+                stall_seconds=$2
+                shift 2
+                ;;
             --idle-seconds)
                 [ $# -ge 2 ] || die "wait: --idle-seconds needs a value"
                 case $2 in
@@ -1652,6 +1665,17 @@ cmd_wait() {
     fi
 
     poll_interval=${SUBAGENT_WAIT_POLL:-2}
+    # A Subagent stuck in one tool call (a test that loops forever) writes no
+    # report, prints nothing new and never goes idle. Its worktree stops
+    # changing, so a marker touched whenever a file there is newer than it
+    # dates the last change. Without a worktree there is nothing to watch.
+    stall_marker=
+    if [ "$stall_seconds" -gt 0 ] && [ -n "$worktree" ] && [ -d "$worktree" ]; then
+        stall_marker=$(mktemp "${TMPDIR:-/tmp}/subagent-stall.XXXXXX")
+        trap 'rm -f "$stall_marker"' EXIT
+        stall_since=$(date +%s)
+        stall_checked=$stall_since
+    fi
     idle_since=
     reason=
     error_line=
@@ -1673,6 +1697,21 @@ cmd_wait() {
                         printf '[subagent] cannot update the ledger for %s\n' "$item" >&2
                 fi
                 die "subagent $name ($window) exited without writing report $report"
+            fi
+            if [ -n "$stall_marker" ]; then
+                now=$(date +%s)
+                # find walks the worktree, so look every 30 seconds, not every poll.
+                if [ $((now - stall_checked)) -ge 30 ]; then
+                    stall_checked=$now
+                    if [ -n "$(find "$worktree" \( -name .git -o -name node_modules \) -prune -o \
+                        -newer "$stall_marker" -print 2>/dev/null | head -n 1)" ]; then
+                        touch "$stall_marker"
+                        stall_since=$now
+                    elif [ $((now - stall_since)) -ge "$stall_seconds" ]; then
+                        reason=stalled
+                        break
+                    fi
+                fi
             fi
             idle_since=
             sleep "$poll_interval"
@@ -1698,11 +1737,13 @@ cmd_wait() {
         fi
         sleep "$poll_interval"
     done
+    # The Ledger update below sets its own EXIT trap, so the marker goes now.
+    [ -z "$stall_marker" ] || rm -f "$stall_marker"
 
     if [ -n "$ledger_main" ] && [ -n "$item" ] && [ "$stage_label" != "-" ]; then
         case $reason in
             inbox) ledger_status=reported ;;
-            idle | harness-error) ledger_status=stalled ;;
+            idle | harness-error | stalled) ledger_status=stalled ;;
             exited) ledger_status=exited ;;
             *) ledger_status=$reason ;;
         esac
