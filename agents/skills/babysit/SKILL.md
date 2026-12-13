@@ -71,6 +71,16 @@ The orchestrator (the Manager, or you if you run alone) owns the loop between ro
 
 Pass each fresh agent the threads its predecessors rejected, so it flags a repeated comment as a question instead of flipping the verdict.
 
+## Lessons
+
+After the last thread pass, when it accepted any finding, name a class for each accepted finding (for example, "new command skips a sibling's guard", "edited rule contradicts another file"). Search the repo's `CODING_STANDARDS.md`, lint config, and CI checks for each class:
+
+- **Covered:** the rule or check exists and missed it; report it as unwired or too weak.
+- **Mechanical:** a fixed pattern a script can match; propose a lint rule, test, or CI check.
+- **Judgement call:** propose a one-line `CODING_STANDARDS.md` rule the review stage can apply.
+
+List the proposals in the exit report. Leave them unapplied: the user decides.
+
 ## Waiting
 
 Wait on running CI or external state with one background command that exits when the state changes, then end your turn so its completion notification resumes you for the next pass:
