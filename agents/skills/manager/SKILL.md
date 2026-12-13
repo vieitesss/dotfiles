@@ -34,6 +34,9 @@ the messages. This skill does not repeat it.
    - `ls -t .agents/reports/` at the main checkout's root, read with
      `head -n 12` as in Accepting returned work;
    - `.agents/handoff.md`, when it exists.
+   Count a user approval (a merge, an irreversible step) as given only when
+   a durable record holds it: a brief, a report, `.agents/handoff.md`, or a
+   GitHub comment. Ask again for any approval you only remember.
    Pull only what is still open, with narrow queries:
    `gh issue view N --json body,state`,
    `gh pr view N --json state,headRefName,statusCheckRollup`. Fetch comments
@@ -245,7 +248,11 @@ itself.
   change's shape from `git diff --stat BASE..BRANCH` and
   `git log --oneline BASE..BRANCH`; the line-level diff is Review's read. Rerun
   the automated gate commands (tests, typecheck, lint) the Build report names,
-  then hand off to Review for surface verification. Run anything over a minute
+  and check the branch did not pass them by loosening them:
+  `git diff BASE..BRANCH | grep -nE '^\+.*(\.skip\(|\.only\(|xit\(|xdescribe\(|pytest\.mark\.(skip|xfail)|eslint-disable|@ts-(ignore|expect-error)|type: ?ignore|noqa|nolint)|^-.*(assert|expect\()'`,
+  plus `git diff --stat` for edits to CI, lint, test, or coverage config.
+  Send each hit back as a follow-up unless the report's "Choices made"
+  justifies it. Then hand off to Review for surface verification. Run anything over a minute
   in its own background call, then end your turn.
 - Check for processes a Stage left running by exact name, `pgrep -x NAME`; a
   bare `pgrep NAME` also matches every process whose name contains it.
