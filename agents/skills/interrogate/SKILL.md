@@ -26,6 +26,8 @@ When the diff changes executable prose (a skill, an agent instruction, a CI work
 - Grep each edited rule's key term across the doc tree; a file that still states the old rule, or a rule whose scope now covers a case it breaks, is a finding.
 - In a CI workflow, trace each secret and token to every step and subprocess that inherits it.
 
+Probe whether the tests guard the change: invert one condition the diff adds (drop a negation, swap `&&` for `||`, flip a comparison) in a scratch worktree (`git worktree add --detach "$(mktemp -d)" HEAD`), run the suite that covers it, then remove the worktree. A mutation the suite still passes is a finding; its Expected names the test case that is missing.
+
 Every finding's command must be **self-contained and rerunnable** from a clean worktree root without prior shell state, repo edits, or pre-existing temp files (use inline invocations such as `sh -c`, `python3 -c`, or existing test commands). The Manager reruns each finding's command before accepting it; any command that fails to reproduce cold is dropped.
 
 Finish attacking only when every changed behavior, risky boundary, and traced outside-the-diff consumer has been probed or noted as unreachable in this environment.
