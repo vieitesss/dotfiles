@@ -31,6 +31,10 @@ For non-trivial edits, migrations, analyses, or checks, build the smallest rerun
 
 Design every state-changing operation to converge to the target state regardless of retries, restarts, or partial prior runs. Derive each action from current state compared to the goal, make leftover artifacts such as locks, temp files, or partial records recognizable as stale, and write to a temporary path before renaming into place. When a Build Work Item touches install scripts, hooks, state files, or loops, test what happens if the operation runs twice or stops mid-way and add reconciliation where needed.
 
+## Bound destructive operations
+
+Before deleting, moving, or overwriting a path computed from data (a listing, a glob, a variable, a report), resolve it with `realpath` and confirm it sits strictly inside an allowed root, at least one level below it, and that evidence such as `git ls-files`, `git worktree list`, or a record you wrote shows it is yours to remove. When a path fails the check, skip it and name it; keep the operation at its original scope rather than retrying on a parent or a broader glob. When a Build Work Item adds a delete, test it against a symlink pointing outside the root and an empty variable.
+
 ## Separate before serializing shared state
 
 When concurrent actors write to the same file, branch, key, or state object, separate ownership first by giving each actor its own file, key, branch, or directory and merging on read. Shared mutation invites races even when writers touch different fields of one file, and prose instructions are not concurrency control. Mirror the workflow's own split (disjoint Work Items use separate worktrees and report files), and introduce structural serialization such as a lockfile, single writer, or compare-and-swap only when one shared writer is a real invariant.

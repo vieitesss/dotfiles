@@ -25,7 +25,10 @@ Subagent whose worktree is in this repo.
    - the deletion list: the untracked files under `.agents/`
      (`git ls-files --others .agents`), plus each worktree whose branch is merged
      into main (`git worktree list`, `git branch --merged main`) and that branch.
-6. Wait for the user's approval. Then commit the domain files on main, remove
+6. Wait for the user's approval. Before each removal, resolve the path with
+   `realpath` and confirm it is still on the approved list: a file inside this
+   repo's `.agents/`, or a worktree path from `git worktree list` other than
+   the main checkout. Then commit the domain files on main, remove
    each listed worktree with `git worktree remove` and its branch with
    `git branch -d`, and delete the listed files under `.agents/`.
 
