@@ -62,7 +62,6 @@ Read [`RULES.md`](RULES.md) and [`CALIBRATION.md`](CALIBRATION.md). Apply every 
 - **Proven:** a measurement past a RULES.md budget, or a cold walk that hesitated, backtracked, or went past the optimal path, quoting the step.
 - **Judged:** a rule broken in a screenshot with no number or walker evidence behind it. Keep it, labelled `judged`.
 - **One cause, one finding:** collapse repeats of the same cause (one misplaced margin flagged on three text edges) into one finding listing every place.
-- **Consistency across pages** belongs to `component-finder`; reference it when the friction is two screens styling one element kind differently.
 
 **Complete when:** every `friction` verdict is a proven or judged finding, or folded into one.
 
