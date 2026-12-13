@@ -56,7 +56,7 @@ trigger holds; skip it otherwise.
 | Build    | the Work Item changes code, or fixes findings returned by Review                           |
 | Write    | the Work Item is prose: docs, skills, agent instructions                                   |
 | Refine   | Build reshaped an existing module and its tests pass, or the user asks for a cleanup pass  |
-| Review   | after Build or Refine; see Review                                                          |
+| Review   | after Build or Refine, or after Write on executable prose; see Review                      |
 | Retro    | conducting a read-only retrospective of a session, writing one report                      |
 
 `subagent stages` prints each Stage's default harness, model, effort and skills.
@@ -161,8 +161,10 @@ triage sessions see live state.
 
 ## Review
 
-Run Review after Build, and after Refine when Refine ran. Never after Write or
-Retro. Each round gets fresh Subagents, one per axis:
+Run Review after Build, and after Refine when Refine ran. Run it after Write
+only when the Write changed **executable prose**: skills, agent instructions,
+or CI workflows, which an agent or runner carries out. Never after other Write
+or Retro. Each round gets fresh Subagents, one per axis:
 
 1. Take the fixed point, spec source, and standards sources from steps 1 to 3
    of the `review` skill. Do this yourself.
@@ -170,7 +172,8 @@ Retro. Each round gets fresh Subagents, one per axis:
    (`batch`, not `batch-review`):
    - `--axis spec` always;
    - `--axis break` in parallel with `--axis spec` when the diff changes
-     runtime behaviour, not docs, config, or renames;
+     runtime behaviour or executable prose, not other docs, config, or
+     renames;
    - `--axis quality` in parallel with `--axis spec` when the change spans
      several modules or reshapes one. One critic covers the `review` skill's
      Standards and Debt briefs under separate headings; keep it apart from
@@ -193,6 +196,11 @@ Retro. Each round gets fresh Subagents, one per axis:
    the one for the surface the diff changes, or ask the user.
 4. Rerun the command behind each `--axis break` finding before accepting it,
    and drop any finding you cannot reproduce. Present the reports side by side.
+
+When two or more accepted findings trace to one function that re-implements
+what a dependency already does (an argv pre-parser beside oclif's parser, say),
+replace them with one design finding: reuse the dependency. A fix per edge case
+leaves the next edge for the next reviewer.
 
 Group accepted findings by file or theme, at most five per group. Every fix
 group goes to **Build** (Spec and quality alike), must-fix groups

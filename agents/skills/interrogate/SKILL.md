@@ -19,6 +19,13 @@ Then follow steps 2–3 of [`../blast-radius/SKILL.md`](../blast-radius/SKILL.md
 
 Exercise the changed code directly from the worktree root on the real surface a user touches — using the repo's `verify-*` skill when one exists — running tests, invoking commands or functions with adversarial inputs, hitting error paths, and probing integration seams.
 
+When the diff changes executable prose (a skill, an agent instruction, a CI workflow), attack it by following it as its reader would:
+
+- Run each documented command, or its `--help --json`, and check every flag, field, ID, and output shape the text relies on against the real tool or the schema on the default branch.
+- Resolve every relative link from the file that holds it.
+- Grep each edited rule's key term across the doc tree; a file that still states the old rule, or a rule whose scope now covers a case it breaks, is a finding.
+- In a CI workflow, trace each secret and token to every step and subprocess that inherits it.
+
 Every finding's command must be **self-contained and rerunnable** from a clean worktree root without prior shell state, repo edits, or pre-existing temp files (use inline invocations such as `sh -c`, `python3 -c`, or existing test commands). The Manager reruns each finding's command before accepting it; any command that fails to reproduce cold is dropped.
 
 Finish attacking only when every changed behavior, risky boundary, and traced outside-the-diff consumer has been probed or noted as unreachable in this environment.
