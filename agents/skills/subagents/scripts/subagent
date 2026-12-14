@@ -223,8 +223,8 @@ load_profile() { # load_profile ROLE: set profile_* and, if it has one, profile_
             profile_fallback_effort=medium
             ;;
         critic)
-            profile_harness=claude
-            profile_model=claude-opus-5-5
+            profile_harness=agy
+            profile_model=gemini-4-neon-low
             profile_effort=low
             ;;
         *) return 1 ;;

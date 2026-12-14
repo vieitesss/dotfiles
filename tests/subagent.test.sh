@@ -1612,7 +1612,7 @@ rm -rf "$fixture_tmp"
 # caught by wait.
 new_fixture
 printf '{"projects":{}}\n' >"$fixture_home/.claude.json"
-run_subagent launch --stage refine --item widget <<'BRIEF'
+run_subagent launch --stage refine --item widget --harness claude --model claude-opus-5-5 <<'BRIEF'
 Remove the legacy path.
 BRIEF
 expect_status 0
@@ -1626,7 +1626,7 @@ esac
 # No record at all is the same: not a reason to refuse.
 rm -f "$fixture_home/.claude.json"
 rm -f "$fixture_claude_log"
-run_subagent launch --stage refine --item widget <<'BRIEF'
+run_subagent launch --stage refine --item widget --harness claude --model claude-opus-5-5 <<'BRIEF'
 Remove the legacy path.
 BRIEF
 expect_status 0
