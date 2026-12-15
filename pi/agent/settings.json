@@ -1,16 +1,15 @@
 {
-  "lastChangelogVersion": "1.8.0",
+  "lastChangelogVersion": "1.10.0",
   "hideThinkingBlock": true,
   "defaultProvider": "opencode-go",
   "defaultModel": "deepseek-v4.1-flash",
   "defaultThinkingLevel": "max",
   "packages": [
-    "git:github.com/vieitesss/pi-theme-gruber-darker",
     "npm:@ff-labs/pi-fff",
     "npm:@inobit/pi-themes",
     "npm:pi-background-tasks"
   ],
-  "theme": "gruber-lighter",
+  "theme": "system",
   "fullscreenScrollbar": "auto",
   "tuiMode": "fullscreen",
   "modelThinkingLevels": {
