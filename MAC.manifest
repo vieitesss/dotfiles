@@ -4,6 +4,7 @@ agents/skills/*|~/.claude/skills/*
 agents/skills/*|~/.gemini/config/skills/*
 
 claude/statusline.sh|~/.claude/statusline.sh
+claude/settings.json|~/.claude/settings.json
 claude/hooks/caveman-session-start|~/.claude/hooks/caveman-session-start
 caveman/caveman.yaml|~/.caveman/caveman.yaml
 
