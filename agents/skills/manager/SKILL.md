@@ -126,6 +126,10 @@ It prints the name, window, block, and report path. The brief carries:
   per must-fix finding rather than rerunning full adversarial repros, and tell
   Build to move any browser or scripted repro spec into the repo's e2e suite,
   as in Review;
+- decided behaviour only, such as what the user sees or which setting is
+  shared. How and when the code delivers it is the Build's call. Where two
+  spec lines disagree (`VAR=1` here, "VAR set" there), the brief states the
+  one reading, decided by you or by a Question, and Review checks against it;
 - the decisions it brings back as a Question instead of making.
 
 Name sketch and screenshot paths in the brief for the Subagent to read, with

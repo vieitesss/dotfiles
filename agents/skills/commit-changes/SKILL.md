@@ -10,6 +10,16 @@ description: Create conventional, one-line commits from current git changes, spl
 - One logical change per commit. Split independent fixes, features, docs, tests,
   and refactors; combine only when tightly coupled. You own grouping from the
   diffs.
+- A human reviews each commit alone. Keep each one readable in one sitting:
+  aim under about 200 changed lines of hand-written code. Snapshots,
+  fixtures, and lockfiles do not count. Split larger work into steps that
+  each build and pass the repo's checks.
+- A behaviour-preserving refactor goes in its own commit, before the change
+  that needs it. A move or rename goes in its own commit, with no edits
+  inside the moved code. A test goes in the commit of the code it proves.
+- A mechanical change across many files (a rename, a codemod) may be larger
+  if it is the only thing in the commit and the message names it.
+- When the repo's AGENTS.md or CLAUDE.md sets commit rules, follow those.
 - One-line messages only (no body).
 - Do not add yourself as co-author.
 - Leave secrets and sensitive files unstaged (`.env`, keys, credentials). The
