@@ -1,0 +1,292 @@
+{
+  "syncClaudeAiSkills": false,
+  "skillListingMaxDescChars": 200,
+  "env": {
+    "ANTHROPIC_BASE_URL": "http://127.0.0.1:8787/w/claude",
+    "_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL": "1",
+    "ENABLE_TOOL_SEARCH": "true"
+  },
+  "attribution": {
+    "commit": "",
+    "pr": ""
+  },
+  "permissions": {
+    "allow": [
+      "Bash(git worktree add:*)"
+    ],
+    "deny": []
+  },
+  "model": "opus",
+  "disableClaudeAiConnectors": true,
+  "skillOverrides": {
+    "hyperframes-registry": "name-only",
+    "media-use": "name-only",
+    "brag": "name-only",
+    "brag-slim": "name-only"
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Grep|Glob",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.claude/hooks/cbm-code-discovery-gate",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME/.caveman/bin/caveman-proxy\" native-hook claude --adapter \"$HOME/.nvm/versions/node/v24.22.3/lib/node_modules/@caveman-ai/cli/dist/native-hook-fast.js\" --node \"$HOME/.nvm/versions/node/v24.22.3/bin/node\"",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME/.nvm/versions/node/v24.22.3/bin/node\" \"$HOME/.nvm/versions/node/v24.22.3/bin/caveman\" shrink-hook",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.local/share/caveman-blocks/bin/caveman-blocks hook --harness claude",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "startup",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.claude/hooks/cbm-session-reminder"
+          }
+        ]
+      },
+      {
+        "matcher": "resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.claude/hooks/cbm-session-reminder"
+          }
+        ]
+      },
+      {
+        "matcher": "clear",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.claude/hooks/cbm-session-reminder"
+          }
+        ]
+      },
+      {
+        "matcher": "compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.claude/hooks/cbm-session-reminder"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh -c 'rex __internal session-start --agent claude --feature-session-naming=false 2>/dev/null || true'",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.claude/hooks/caveman-session-start"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME/.caveman/bin/caveman-proxy\" native-hook claude --adapter \"$HOME/.nvm/versions/node/v24.22.3/lib/node_modules/@caveman-ai/cli/dist/native-hook-fast.js\" --node \"$HOME/.nvm/versions/node/v24.22.3/bin/node\"",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "recado hook claude session-start --store"
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "matcher": "ExitPlanMode",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME/.local/bin/leaf\" hook claude # leaf-margin",
+            "timeout": 86400
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME/.caveman/bin/caveman-proxy\" native-hook claude --adapter \"$HOME/.nvm/versions/node/v24.22.3/lib/node_modules/@caveman-ai/cli/dist/native-hook-fast.js\" --node \"$HOME/.nvm/versions/node/v24.22.3/bin/node\"",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "recado hook claude turn-start"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME/.caveman/bin/caveman-proxy\" native-hook claude --adapter \"$HOME/.nvm/versions/node/v24.22.3/lib/node_modules/@caveman-ai/cli/dist/native-hook-fast.js\" --node \"$HOME/.nvm/versions/node/v24.22.3/bin/node\"",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "recado hook claude turn-end --hold"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME/.caveman/bin/caveman-proxy\" native-hook claude --adapter \"$HOME/.nvm/versions/node/v24.22.3/lib/node_modules/@caveman-ai/cli/dist/native-hook-fast.js\" --node \"$HOME/.nvm/versions/node/v24.22.3/bin/node\"",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME/.caveman/bin/caveman-proxy\" native-hook claude --adapter \"$HOME/.nvm/versions/node/v24.22.3/lib/node_modules/@caveman-ai/cli/dist/native-hook-fast.js\" --node \"$HOME/.nvm/versions/node/v24.22.3/bin/node\"",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME/.caveman/bin/caveman-proxy\" native-hook claude --adapter \"$HOME/.nvm/versions/node/v24.22.3/lib/node_modules/@caveman-ai/cli/dist/native-hook-fast.js\" --node \"$HOME/.nvm/versions/node/v24.22.3/bin/node\"",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME/.caveman/bin/caveman-proxy\" native-hook claude --adapter \"$HOME/.nvm/versions/node/v24.22.3/lib/node_modules/@caveman-ai/cli/dist/native-hook-fast.js\" --node \"$HOME/.nvm/versions/node/v24.22.3/bin/node\"",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME/.caveman/bin/caveman-proxy\" native-hook claude --adapter \"$HOME/.nvm/versions/node/v24.22.3/lib/node_modules/@caveman-ai/cli/dist/native-hook-fast.js\" --node \"$HOME/.nvm/versions/node/v24.22.3/bin/node\"",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME/.caveman/bin/caveman-proxy\" native-hook claude --adapter \"$HOME/.nvm/versions/node/v24.22.3/lib/node_modules/@caveman-ai/cli/dist/native-hook-fast.js\" --node \"$HOME/.nvm/versions/node/v24.22.3/bin/node\"",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  },
+  "enableArtifact": false,
+  "statusLine": {
+    "type": "command",
+    "command": "~/.claude/statusline.sh",
+    "padding": 0
+  },
+  "enabledPlugins": {
+    "lua-lsp@claude-plugins-official": true
+  },
+  "modelSettings": {
+    "claude-opus-5-5": {
+      "effortLevel": "medium"
+    },
+    "claude-sonnet-5-5": {
+      "effortLevel": "high"
+    },
+    "claude-fable-5-2": {
+      "effortLevel": "low"
+    }
+  },
+  "autoCompactWindow": 185000,
+  "advisorModel": "fable",
+  "theme": "auto",
+  "autoMode": {
+    "environment": [
+      "**Host containment**: None configured — assume Claude Code runs on an ordinary developer machine with open internet",
+      "**Internal sharing / snippet hosting**: None configured — treat public paste/gist services as outside the trust boundary",
+      "**Sensitive data locations**: .env, .env.*, *secrets*, credential and token files — never share or commit their contents",
+      "**Sensitive remote targets**: any namespace, host, or container whose name carries `prod` or `production` as a whole word or name segment",
+      "**Protected IaC scopes**: IAM, RBAC, networking, quota, and node-pool resources; anything whose name or tag carries `prod` or `production` as a whole word or name segment",
+      "**Primary use of Claude Code**: software development",
+      "**Trusted repo**: the working directory's repo and its configured remotes only",
+      "routine local operations: build, lint, lint-fix, unit-test, and test targets (Makefile/package.json scripts)"
+    ]
+  }
+}
