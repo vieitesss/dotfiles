@@ -46,7 +46,6 @@ wezterm|~/.config/wezterm
 
 spaceman/config.toml|~/Library/Application Support/Spaceman/config.toml
 hammerspoon/init.lua|~/.hammerspoon/init.lua
-hammerspoon/keyboard-layout.lua|~/.hammerspoon/keyboard-layout.lua
 karabiner|~/.config/karabiner
 
 pi/agent/settings.json|~/.pi/agent/settings.json

@@ -220,6 +220,4 @@ hs.hotkey.bind({ "alt", "shift" }, "V", function()
 	hs.task.new("/usr/sbin/screencapture", nil, { "-i", "-U", "-J", "video", path }):start()
 end)
 
-require("keyboard-layout")
-
 hs.alert.show("Config loaded")
