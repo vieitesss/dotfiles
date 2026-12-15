@@ -375,33 +375,6 @@ export KUBECONFIG="$HOME/.kube/config"
 
 export LUA_PATH="$LUA_PATH;/usr/local/lib/lua/5.4/?.so"
 
-# NVM lazy loading for faster startup
-export NVM_DIR="$HOME/.nvm"
-if [ -s "$NVM_DIR/nvm.sh" ]; then
-    # Add a real Node binary to PATH without loading nvm. This lets scripts with
-    # shebangs like `#!/usr/bin/env node` work before the lazy wrapper runs.
-    _nvm_lazy_version="$(cat "$NVM_DIR/alias/default" 2>/dev/null)"
-    if [[ -n "$_nvm_lazy_version" && ! -d "$NVM_DIR/versions/node/$_nvm_lazy_version" ]]; then
-        _nvm_lazy_version=""
-    fi
-    if [[ -z "$_nvm_lazy_version" ]]; then
-        _nvm_lazy_version="$(command ls -1dt "$NVM_DIR"/versions/node/v* 2>/dev/null | head -n 1)"
-        _nvm_lazy_version="${_nvm_lazy_version:t}"
-    fi
-    if [[ -n "$_nvm_lazy_version" ]]; then
-        export PATH="$NVM_DIR/versions/node/$_nvm_lazy_version/bin:$PATH"
-    fi
-    unset _nvm_lazy_version
-
-    # Lazy load nvm itself; node/npm/npx resolve through PATH above.
-    nvm() {
-        unset -f nvm
-        \. "$NVM_DIR/nvm.sh"
-        [ -r "$NVM_DIR/bash_completion" ] && \. "$NVM_DIR/bash_completion"
-        nvm "$@"
-    }
-fi
-
 # Ruby version manager (macOS with Homebrew) - lazy loaded
 if [[ -f "/opt/homebrew/opt/chruby/share/chruby/chruby.sh" ]]; then
     # Add ruby to PATH without loading chruby (faster)
@@ -428,13 +401,6 @@ fi
 
 # npm
 export PATH="$HOME/.npm-global/bin:$PATH"
-
-# bun
-export BUN_INSTALL="$HOME/.bun"
-export PATH="$BUN_INSTALL/bin:$PATH"
-
-# Pi
-export PATH="$HOME/.local/share/pi-node/node-v22.22.3-linux-arm64/bin:$PATH"
 
 # Local bin
 export PATH="/usr/local/bin:$PATH"
@@ -495,3 +461,7 @@ fi
 
 # Added by Antigravity CLI installer
 export PATH="/home/vieitesrpi/.local/bin:$PATH"
+
+# mise puts each project's pinned tools (node, bun, go, ...) first on PATH. Last, so nothing above
+# shadows them.
+command -v mise >/dev/null && eval "$(mise activate zsh)"
