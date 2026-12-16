@@ -42,6 +42,11 @@ new_fixture() {
     fixture_agy_usage_fail=
     fixture_stderr="$fixture_tmp/stderr"
     fixture_state="$fixture_tmp/state"
+    fixture_remote_home=
+    fixture_ssh_log="$fixture_tmp/ssh.log"
+    fixture_git_log="$fixture_tmp/git.log"
+    fixture_mise_log="$fixture_tmp/mise.log"
+    fixture_recado_log="$fixture_tmp/recado.log"
     fixture_process=
     fixture_exited=
     fixture_alive_polls=
@@ -75,7 +80,13 @@ new_fixture() {
 #!/usr/bin/env bash
 set -eu
 printf '%s\n' "$@" >> "$REX_STUB_LOG"
-[ "${1:-}" != --autostart=false ] || shift
+while [ "$#" -gt 0 ]; do
+    case $1 in
+        -S) shift 2 ;;
+        --autostart=false) shift ;;
+        *) break ;;
+    esac
+done
 case "$1 ${2:-}" in
     'whoami --json')
         if [ "${REX_STUB_WHOAMI_FAIL:-}" = 1 ]; then
@@ -90,6 +101,12 @@ case "$1 ${2:-}" in
         ;;
     'ls -q')
         printf 'session:test\n'
+        ;;
+    'ls --json')
+        printf '{"sessions":[]}\n'
+        ;;
+    'new subagents')
+        printf '{"session_id":"session:remote-subagents"}\n'
         ;;
     'window new')
         shift 2
@@ -317,6 +334,7 @@ STUB
     # recado stub: whoami names the caller; inbox and agents return fixture JSON.
     cat > "$fixture_bin/recado" <<'STUB'
 #!/usr/bin/env bash
+[ -z "${RECADO_STUB_LOG:-}" ] || printf '%s\n' "$*" >> "$RECADO_STUB_LOG"
 case $1 in
     whoami) printf 'recado://local/manager\n' ;;
     inbox)
@@ -336,8 +354,61 @@ case $1 in
 esac
 STUB
 
+    # ssh stub: runs the remote shell command with an isolated remote HOME;
+    # git's git-receive-pack also goes through here, so pushes hit that HOME.
+    cat > "$fixture_bin/ssh" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+[ -z "${SSH_STUB_LOG:-}" ] || printf 'SSH %s\n' "$*" >> "$SSH_STUB_LOG"
+[ "$#" -gt 0 ] || exit 1
+eval "remote_cmd=\${$#}"
+: "${SSH_STUB_HOME:?SSH_STUB_HOME is not set}"
+mkdir -p "$SSH_STUB_HOME"
+cd "$SSH_STUB_HOME"
+HOME="$SSH_STUB_HOME"
+export HOME
+exec /bin/sh -c "$remote_cmd"
+STUB
+
+    # mise stub: records trust calls during remote worktree preparation.
+    cat > "$fixture_bin/mise" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+[ -z "${MISE_STUB_LOG:-}" ] || printf '%s\n' "$*" >> "$MISE_STUB_LOG"
+STUB
+
+    # git wrapper: logs push invocations, then delegates to the real git.
+    real_git=$(command -v git)
+    cat > "$fixture_bin/git" <<STUB
+#!/usr/bin/env bash
+set -eu
+case " \$* " in
+    *" push "*) [ -z "\${GIT_STUB_LOG:-}" ] || printf '%s\n' "\$*" >> "\$GIT_STUB_LOG" ;;
+esac
+exec $(printf '%q' "$real_git") "\$@"
+STUB
+
     chmod +x "$fixture_bin/rex" "$fixture_bin/recado" "$fixture_bin/pi" \
-        "$fixture_bin/agy" "$fixture_bin/claude" "$fixture_bin/opencode" "$fixture_bin/shell"
+        "$fixture_bin/agy" "$fixture_bin/claude" "$fixture_bin/opencode" \
+        "$fixture_bin/shell" "$fixture_bin/ssh" "$fixture_bin/mise" "$fixture_bin/git"
+}
+
+new_remote_fixture() {
+    new_fixture
+    unset SG_XDG_STATE_HOME
+    fixture_remote_home="$fixture_tmp/remote-home"
+    mkdir -p "$fixture_remote_home/.agents" "$fixture_home/.config/recado"
+    cat > "$fixture_home/.config/recado/machines.toml" <<'TOML'
+[machines.rpi]
+kind = "ssh"
+target = "vieitesrpi"
+TOML
+    cp -R "$fixture_home/.agents/skills" "$fixture_remote_home/.agents/skills"
+    mkdir -p "$fixture_home/work"
+    git -C "$fixture_home/work" init -q
+    git -C "$fixture_home/work" -c user.email=subagent@test -c user.name=subagent \
+        commit -q --allow-empty -m remote-fixture
+    SG_CWD="$fixture_home/work"
 }
 
 run_subagent() { # run_subagent ARGS... < BRIEF
@@ -348,6 +419,7 @@ run_subagent() { # run_subagent ARGS... < BRIEF
         # from the caller cannot make the assertion pass.
         env -u CI -u RECADO_MANAGER -u GIT_EDITOR -u GIT_SEQUENCE_EDITOR -u GIT_TERMINAL_PROMPT \
             -u GIT_PAGER -u PAGER -u GH_PROMPT_DISABLED -u XDG_STATE_HOME -u REX_SESSION \
+            -u XDG_CONFIG_HOME \
             CLAUDECODE=1 \
             HOME="$fixture_home" \
             XDG_STATE_HOME="${SG_XDG_STATE_HOME-$fixture_state}" \
@@ -355,6 +427,11 @@ run_subagent() { # run_subagent ARGS... < BRIEF
             STUB_BIN="$fixture_bin" \
             SHELL="$fixture_bin/shell" BASH_ENV=/dev/null ENV=/dev/null \
             TMPDIR="$fixture_tmp/tmp" \
+            SSH_STUB_LOG="$fixture_ssh_log" \
+            SSH_STUB_HOME="$fixture_remote_home" \
+            GIT_STUB_LOG="$fixture_git_log" \
+            MISE_STUB_LOG="$fixture_mise_log" \
+            RECADO_STUB_LOG="$fixture_recado_log" \
             REX_BLOCK="$fixture_rex_block" \
             REX_STUB_WHOAMI="$fixture_whoami" \
             REX_STUB_WHOAMI_FAIL="$fixture_whoami_fail" \
@@ -2167,6 +2244,102 @@ printf 'Verdict: done.\n\n## Environment problems\n' > "$env_report"
 run_subagent wait win-1 </dev/null
 expect_status 0
 expect_contains '"env_problems":0'
+
+# --- launch --host refuses an unknown host before any ssh -------------------
+new_remote_fixture
+run_subagent launch --host nope --stage build --item widget --cwd "$SG_CWD" <<'BRIEF'
+Build on a host that is not configured.
+BRIEF
+expect_nonzero
+expect_stderr_contains 'unknown host: nope'
+checks=$((checks + 1))
+[ ! -s "$fixture_ssh_log" ] || fail "unknown host still ran ssh: $(cat "$fixture_ssh_log")"
+expect_no_rex_command
+
+# --- launch --host initializes a missing repo, pushes, and records Host -----
+new_remote_fixture
+run_subagent launch --host rpi --stage build --item widget --cwd "$SG_CWD" <<'BRIEF'
+Build the remote widget.
+BRIEF
+expect_status 0
+expect_contains '"name":"subagent-build-'
+remote_name=$(printf '%s' "$output" | python3 -c 'import json, sys; print(json.load(sys.stdin)["name"])')
+remote_report=$(printf '%s' "$output" | python3 -c 'import json, sys; print(json.load(sys.stdin)["report"])')
+checks=$((checks + 1))
+[ "$remote_report" = "$fixture_remote_home/work/.agents/reports/widget-build.md" ] ||
+    fail "expected remote report path; got: $remote_report"
+expect_file_contains "$fixture_ssh_log" "ssh log" "git init"
+expect_file_contains "$fixture_ssh_log" "ssh log" "worktree add"
+expect_file_contains "$fixture_ssh_log" "ssh log" "mise trust"
+expect_file_contains "$fixture_git_log" "git log" "push vieitesrpi:work"
+expect_file_contains "$fixture_git_log" "git log" ":refs/heads/widget"
+expect_log_line "$fixture_mise_log" "mise log" "trust"
+expect_log_line "$fixture_recado_log" "recado log" "send recado://rpi/$remote_name ack"
+expect_prompt_contains "$fixture_remote_home/.agents/skills/tdd/SKILL.md"
+expect_prompt_contains "recado+upstream://$(uname -n)/manager"
+expect_rex_arg -S
+expect_rex_arg rpi
+expect_rex_arg "$fixture_remote_home/personal/work-widget"
+checks=$((checks + 1))
+if [ ! -d "$fixture_remote_home/personal/work-widget" ]; then
+    fail "remote worktree was not created at $fixture_remote_home/personal/work-widget"
+fi
+checks=$((checks + 1))
+remote_record=$fixture_state/subagent/windows/win-1
+if [ "$(sed -n 9p "$remote_record" 2>/dev/null)" != rpi ] ||
+    [ "$(sed -n 1p "$remote_record" 2>/dev/null)" != "$fixture_remote_home/personal/work-widget" ]; then
+    fail "expected remote record with Host rpi and remote worktree; got:
+$(cat "$remote_record" 2>/dev/null)"
+fi
+
+# --- launch --host refuses a remote path that is not a git repo -------------
+new_remote_fixture
+mkdir -p "$fixture_remote_home/work"
+printf 'keep me\n' > "$fixture_remote_home/work/sentinel"
+run_subagent launch --host rpi --stage build --item widget --cwd "$SG_CWD" <<'BRIEF'
+Build where the remote path is not a repo.
+BRIEF
+expect_nonzero
+expect_stderr_contains 'not a git repo'
+expect_stderr_contains 'refusing to overwrite'
+checks=$((checks + 1))
+[ "$(cat "$fixture_remote_home/work/sentinel")" = 'keep me' ] || fail "remote path was overwritten"
+checks=$((checks + 1))
+[ ! -s "$fixture_git_log" ] || fail "push ran into a non-git remote path: $(cat "$fixture_git_log")"
+expect_file_not_contains "$fixture_ssh_log" "ssh log" "git init"
+expect_no_rex_command
+
+# --- launch --host refuses a remote repo lacking the base commit -----------
+new_remote_fixture
+mkdir -p "$fixture_remote_home/work"
+git -C "$fixture_remote_home/work" init -q
+git -C "$fixture_remote_home/work" -c user.email=subagent@test -c user.name=subagent \
+    commit -q --allow-empty -m unrelated
+run_subagent launch --host rpi --stage build --item widget --cwd "$SG_CWD" <<'BRIEF'
+Build where the remote repo has unrelated history.
+BRIEF
+expect_nonzero
+expect_stderr_contains 'lacks base commit'
+expect_stderr_contains 'refusing to overwrite'
+checks=$((checks + 1))
+[ ! -s "$fixture_git_log" ] || fail "push ran into a repo lacking the base commit: $(cat "$fixture_git_log")"
+expect_no_rex_command
+
+# --- launch --host never overwrites an existing remote worktree path --------
+new_remote_fixture
+mkdir -p "$fixture_remote_home/personal/work-widget"
+printf 'keep me\n' > "$fixture_remote_home/personal/work-widget/sentinel"
+run_subagent launch --host rpi --stage build --item widget --cwd "$SG_CWD" <<'BRIEF'
+Build where the remote worktree exists.
+BRIEF
+expect_nonzero
+expect_stderr_contains 'already exists'
+expect_stderr_contains 'refusing to overwrite'
+checks=$((checks + 1))
+[ "$(cat "$fixture_remote_home/personal/work-widget/sentinel")" = 'keep me' ] || fail "remote worktree path was overwritten"
+checks=$((checks + 1))
+[ ! -s "$fixture_git_log" ] || fail "push ran with a remote worktree path present: $(cat "$fixture_git_log")"
+expect_no_rex_command
 
 rm -rf "$fixture_tmp"
 
