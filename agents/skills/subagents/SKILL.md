@@ -159,12 +159,21 @@ for `--stall-seconds` (default 1200; `0` turns it off). That is a Subagent stuck
 forever: it prints nothing new and never goes idle. Look at its window before
 closing it, since a long read with no edits also ends this way.
 
-## Close
+## Fetch and Close
 
-Once you accept the report, run `subagent close WINDOW|NAME|recado://…/<name>`.
-That can come right after TASK COMPLETE. `close` resolves a window id, Subagent
-name, or a recado address's last path segment; an unresolved target exits
-non-zero (`no Subagent or window named X`) and leaves every record untouched.
+Once you accept the report, fetch a remote Subagent's work with
+`subagent fetch NAME`. That fetches its branch from its Host's worktree into
+the local main checkout as a local branch of the same name, and copies the
+report from the Host to the local report path launch printed. It never
+force-updates a diverged local branch: it refuses with the reason. On a local
+Subagent it says so and exits 0.
+
+Then run `subagent close WINDOW|NAME|recado://HOST…/<name>`. That can come
+right after TASK COMPLETE. `close` resolves a window id, Subagent name, or a
+recado address's last path segment; an unresolved target exits non-zero
+(`no Subagent or window named X`) and leaves every record untouched.
+`recado://HOST/<name>` is accepted for a known remote Host; unknown hosts are
+rejected.
 
 `close` also stops what the Subagent left running: the processes still alive in
 its window's process tree, with a working directory inside its worktree — the
@@ -176,6 +185,11 @@ else in that worktree — another Subagent, your own checks — is left alone, a
 so is a Subagent launched in the main checkout, where `close` says it is not
 reaping. If Rex refuses the close, `close` prints the error, keeps the record
 and stops nothing.
+On a remote Subagent, `close` closes its window through `rex -S HOST`, then
+removes the remote worktree and branch. While the branch has commits not in
+the local repo, it refuses that removal, keeping the worktree, the branch and
+the record, and says what is left: run `subagent fetch NAME`, then `close`
+again. The window still closes.
 A window that is already gone still closes cleanly. The tree is what Rex
 reports, so a process reparented to init before `close` runs is not in it and
 survives: that leftover is a known limit, not a reaping bug.
@@ -183,15 +197,17 @@ survives: that leftover is a known limit, not a reaping bug.
 ## Open Subagents and the cap
 
 ```bash
-subagent ls              # every open Subagent on this machine: Stage, item, worktree, and who launched it
+subagent ls              # every open Subagent: Stage, item, worktree, Host, and who launched it
 subagent cap [N|off]     # print, set, or clear the cap on open Stage Subagents
 ```
 
 `ls` reads what each launch recorded and Rex's live windows: every record whose
 agent block is still alive, plus any Rex window titled `subagent-*` with no
-record, flagged `untracked`. It answers "how many are open, and whose" across
-every Manager. Never count `recado agents` output: it lists agents from other
-projects too. A Subagent whose agent exited drops off.
+record, flagged `untracked`, then every Host in `machines.toml` over ssh, each
+row tagged with its Host. An unreachable Host prints one line,
+`HOST unreachable`, and `ls` still exits 0. It answers "how many are open, and
+whose" across every Manager. Never count `recado agents` output: it lists
+agents from other projects too. A Subagent whose agent exited drops off.
 
 Under a cap, a Stage launch past it exits non-zero and lists the open Stage
 Subagents; no window opens. Ad-hoc launches, such as Managers, are not
