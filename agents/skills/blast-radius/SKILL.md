@@ -1,6 +1,6 @@
 ---
 name: blast-radius
-description: Blast radius analysis that finds what a change could break outside its diff and proves its safety fact by running real code. Use for "blast radius of X", "what could this break", "is this safe to merge", or reviewing a risky change.
+description: "Blast radius analysis finding what a change could break outside its diff and proving its safety with real code. Use for \"blast radius of X\", \"what could this break\", or \"is this safe to merge\"."
 ---
 
 # Blast radius

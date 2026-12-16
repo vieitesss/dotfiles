@@ -1,6 +1,6 @@
 ---
 name: usability
-description: "Audit how easy a running app is to use: cold-walk its user journeys, count steps, measure layout and time to usable, and report friction with evidence. Use for /usability, 'usability audit', 'UX audit', 'how easy is this to use', or 'find friction'."
+description: "Audit how easy a running app is to use: cold-walk its journeys, measure steps and layout, and report friction with evidence. Use for /usability, 'usability audit', 'UX audit', or 'find friction'."
 ---
 
 # Usability

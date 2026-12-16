@@ -1,6 +1,6 @@
 ---
 name: wrap-up
-description: "Fold a finished Manager run's briefs and reports into the repo's GLOSSARY, ADRs, and coding standards, file open follow-ups as issues, then delete the run's session files and merged worktrees after the user approves. Use for /wrap-up, when a Manager has no Work Items left, or to clean up a repo's `.agents/` directory."
+description: "Fold a finished Manager run's briefs and reports into GLOSSARY, ADRs, and coding standards, file follow-ups, and delete session files once approved. Use for /wrap-up or cleaning a repo's `.agents/`."
 ---
 
 # Wrap-up
