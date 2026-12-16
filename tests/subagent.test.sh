@@ -54,6 +54,8 @@ new_fixture() {
     fixture_close_fail=
     fixture_close_error=
     fixture_close_refusal=
+    fixture_rex_block_host=
+    fixture_rex_fail_host=
     fixture_rex_block=block:test
     fixture_whoami=
     fixture_whoami_fail=
@@ -81,13 +83,21 @@ new_fixture() {
 #!/usr/bin/env bash
 set -eu
 printf '%s\n' "$@" >> "$REX_STUB_LOG"
+rex_host=local
 while [ "$#" -gt 0 ]; do
     case $1 in
-        -S) shift 2 ;;
+        -S) rex_host=$2; shift 2 ;;
         --autostart=false) shift ;;
         *) break ;;
     esac
 done
+if [ -n "${REX_STUB_FAIL_HOST:-}" ] && [ "$rex_host" = "$REX_STUB_FAIL_HOST" ]; then
+    printf 'Error: rex daemon unreachable on %s\n' "$rex_host" >&2
+    exit 1
+fi
+if [ -n "${REX_STUB_BLOCK_HOST:-}" ] && [ "$rex_host" != "$REX_STUB_BLOCK_HOST" ]; then
+    exit 1
+fi
 case "$1 ${2:-}" in
     'whoami --json')
         if [ "${REX_STUB_WHOAMI_FAIL:-}" = 1 ]; then
@@ -470,6 +480,8 @@ run_subagent() { # run_subagent ARGS... < BRIEF
             REX_STUB_CLOSE_FAIL="$fixture_close_fail" \
             REX_STUB_CLOSE_ERROR="$fixture_close_error" \
             REX_STUB_CLOSE_REFUSAL="$fixture_close_refusal" \
+            REX_STUB_BLOCK_HOST="$fixture_rex_block_host" \
+            REX_STUB_FAIL_HOST="$fixture_rex_fail_host" \
             "$subagent_bash" "$subagent_src" "$@" 2>"$fixture_stderr"
     )
     status=$?
@@ -477,11 +489,11 @@ run_subagent() { # run_subagent ARGS... < BRIEF
     error=$(cat "$fixture_stderr")
 }
 
-write_window_record() { # write_window_record FILE NAME WINDOW_ID
+write_window_record() { # write_window_record FILE NAME WINDOW_ID [HOST]
     mkdir -p "$fixture_state/subagent/windows"
-    printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' \
+    printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' \
         "$fixture_repo" "block:test" "$2" "build" "widget" \
-        "recado://local/manager" "" "$3" \
+        "recado://local/manager" "" "$3" "${4:-local}" \
         >"$fixture_state/subagent/windows/$1"
 }
 
@@ -2584,7 +2596,7 @@ expect_status 0
 checks=$((checks + 1))
 [ ! -e "$fixture_remote_home/personal/work-widget" ] || fail "close after fetch left the remote worktree"
 
-# --- ls lists local records and every Host over ssh, tagged with its Host ---
+# --- ls lists local records and ignores a remote state dir -----------------
 new_remote_fixture
 run_subagent launch --host rpi --stage build --item widget --cwd "$SG_CWD" <<'BRIEF'
 Build the remote widget.
@@ -2599,13 +2611,10 @@ printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' \
 run_subagent ls
 expect_status 0
 expect_contains "$ls_name"
-expect_contains 'subagent-build-onhost'
+expect_not_contains 'subagent-build-onhost'
 checks=$((checks + 1))
 printf '%s\n' "$output" | grep -F -- "$ls_name" | awk '{print $NF}' | grep -Fx rpi >/dev/null ||
     fail "expected local remote-launch row tagged rpi; got:\n$output"
-checks=$((checks + 1))
-printf '%s\n' "$output" | grep -F -- 'subagent-build-onhost' | awk '{print $NF}' | grep -Fx rpi >/dev/null ||
-    fail "expected remote Host row tagged rpi; got:\n$output"
 
 # --- ls still exits 0 and names an unreachable Host -------------------------
 new_remote_fixture
@@ -2618,6 +2627,92 @@ expect_contains 'rpi unreachable'
 checks=$((checks + 1))
 printf '%s\n' "$output" | grep -Fx 'rpi unreachable' >/dev/null ||
     fail "expected one exact 'rpi unreachable' line; got:\n$output"
+
+rm -rf "$fixture_tmp"
+
+# --- ls asks a remote record's Host Rex for its liveness -------------------
+new_remote_fixture
+write_window_record win-1 subagent-build-remote win-1 rpi
+fixture_rex_block_host=rpi
+run_subagent ls
+expect_status 0
+expect_contains 'subagent-build-remote'
+checks=$((checks + 1))
+printf '%s\n' "$output" | grep -F -- 'subagent-build-remote' | awk '{print $NF}' | grep -Fx rpi >/dev/null ||
+    fail "expected remote record tagged rpi; got:\n$output"
+
+rm -rf "$fixture_tmp"
+
+# --- ls keeps a remote record until its Host is reachable ------------------
+new_remote_fixture
+write_window_record win-1 subagent-build-remote win-1 rpi
+fixture_rex_fail_host=rpi
+fixture_ssh_fail_target=vieitesrpi
+run_subagent ls
+expect_status 0
+expect_contains 'subagent-build-remote'
+expect_contains 'rpi unreachable'
+
+rm -rf "$fixture_tmp"
+
+# --- close keeps a remote worktree after a refused diverged fetch ----------
+new_remote_fixture
+run_subagent launch --host rpi --stage build --item widget --cwd "$SG_CWD" <<'BRIEF'
+Build the remote widget.
+BRIEF
+expect_status 0
+diverged_name=$(printf '%s' "$output" | python3 -c 'import json, sys; print(json.load(sys.stdin)["name"])')
+diverged_base=$(git -C "$fixture_home/work" rev-parse HEAD)
+git -C "$fixture_home/work" branch widget "$diverged_base"
+git -C "$fixture_home/work" checkout -q widget
+git -C "$fixture_home/work" -c user.email=subagent@test -c user.name=subagent \
+    commit -q --allow-empty -m local-diverged
+git -C "$fixture_remote_home/personal/work-widget" \
+    -c user.email=subagent@test -c user.name=subagent \
+    commit -q --allow-empty -m remote-diverged
+run_subagent fetch "$diverged_name" </dev/null
+expect_nonzero
+expect_stderr_contains 'diverged'
+run_subagent close "$diverged_name" </dev/null
+expect_nonzero
+expect_stderr_contains 'not in the local repo'
+checks=$((checks + 1))
+[ -f "$fixture_state/subagent/windows/win-1" ] || fail "close after refused fetch dropped the record"
+checks=$((checks + 1))
+[ -d "$fixture_remote_home/personal/work-widget" ] || fail "close after refused fetch removed the remote worktree"
+checks=$((checks + 1))
+if ! git -C "$fixture_remote_home/work" show-ref --verify --quiet refs/heads/widget; then
+    fail "close after refused fetch removed the remote branch"
+fi
+
+rm -rf "$fixture_tmp"
+
+# --- fetch targets the recorded repo, not PWD ------------------------------
+new_remote_fixture
+run_subagent launch --host rpi --stage build --item widget --cwd "$SG_CWD" <<'BRIEF'
+Build the remote widget.
+BRIEF
+expect_status 0
+fetch_name=$(printf '%s' "$output" | python3 -c 'import json, sys; print(json.load(sys.stdin)["name"])')
+git -C "$fixture_remote_home/personal/work-widget" \
+    -c user.email=subagent@test -c user.name=subagent \
+    commit -q --allow-empty -m remote-work
+other_repo="$fixture_tmp/other-repo"
+mkdir -p "$other_repo"
+git -C "$other_repo" init -q
+git -C "$other_repo" -c user.email=subagent@test -c user.name=subagent \
+    commit -q --allow-empty -m other
+SG_CWD=$other_repo
+run_subagent fetch "$fetch_name" </dev/null
+expect_status 0
+checks=$((checks + 1))
+git -C "$fixture_home/work" rev-parse --verify refs/heads/widget >/dev/null 2>&1 ||
+    fail "fetch did not create the branch in the recorded repo"
+checks=$((checks + 1))
+if git -C "$other_repo" rev-parse --verify refs/heads/widget >/dev/null 2>&1; then
+    fail "fetch created the branch in PWD instead of the recorded repo"
+fi
+SG_CWD=
 
 rm -rf "$fixture_tmp"
 
