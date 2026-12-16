@@ -43,3 +43,7 @@ first, and memory decides how far past it a Host can go. `subagent cap` is gone.
 - `subagent ls` asks every Host over SSH, so an unreachable Host shows up as
   unreachable rather than as zero Subagents.
 - The 1 GB budget is forge-view's. A repo with heavier gates needs it raised.
+- Subagent records stay on the launching machine; a remote Host holds only the
+  worktree and its Rex window. `subagent ls` lists another Manager's remote
+  Subagents on a Host as `untracked`, and `fetch`/`close` work only from the
+  machine that launched.
