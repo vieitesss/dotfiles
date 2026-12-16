@@ -79,3 +79,7 @@ The install script should:
   `GLOSSARY.md`, `docs/workflow.md` and `docs/adr/`; the Stage table in
   `agents/skills/subagents/scripts/subagent` is the routing source of truth.
 - Run any command that exercises tmux config through `scripts/tmux-sandbox` (`tests/tmux-sandbox.test.sh`), never against the live server.
+- After every push to `main` from the Mac, ssh to the Raspberry Pi `vieitesrpi`
+  to update `~/dotfiles`. Check `git status` first, stop on local changes, then
+  run `git pull --ff-only` and `./install.sh`. It skips existing destinations
+  and never removes links; check changed or deleted manifest entries by hand.
