@@ -388,6 +388,14 @@ run_subagent() { # run_subagent ARGS... < BRIEF
     error=$(cat "$fixture_stderr")
 }
 
+write_window_record() { # write_window_record FILE NAME WINDOW_ID
+    mkdir -p "$fixture_state/subagent/windows"
+    printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' \
+        "$fixture_repo" "block:test" "$2" "build" "widget" \
+        "recado://local/manager" "" "$3" \
+        >"$fixture_state/subagent/windows/$1"
+}
+
 fail() {
     failures=$((failures + 1))
     printf 'FAIL: %s\n' "$1"
@@ -525,6 +533,14 @@ expect_no_rex_command() {
     checks=$((checks + 1))
     if [ -f "$fixture_log" ] && grep -Fxq window "$fixture_log"; then
         fail "expected no window to be opened; rex got:
+$(cat "$fixture_log")"
+    fi
+}
+
+expect_no_rex_close() {
+    checks=$((checks + 1))
+    if [ -f "$fixture_log" ] && grep -Fxq close "$fixture_log"; then
+        fail "expected no rex window close; rex got:
 $(cat "$fixture_log")"
     fi
 }
@@ -1592,6 +1608,75 @@ expect_rex_arg win-1
 checks=$((checks + 1))
 [ -z "$(find "$fixture_tmp" -path '*/subagent/windows/win-1' -type f)" ] ||
     fail "close of a recado address left the record of win-1"
+
+rm -rf "$fixture_tmp"
+
+# --- close rejects a recado address naming another host --------------------
+
+new_fixture
+write_window_record win-1 subagent-build-1234 win-1
+write_window_record win-2 subagent-other-5678 win-2
+run_subagent close "recado://other-machine/subagent-build-1234" </dev/null
+expect_nonzero
+expect_stderr_contains 'no Subagent or window named recado://other-machine/subagent-build-1234'
+expect_no_rex_close
+checks=$((checks + 1))
+if [ ! -f "$fixture_state/subagent/windows/win-1" ] ||
+    [ ! -f "$fixture_state/subagent/windows/win-2" ]; then
+    fail "close of a non-local recado address dropped a record"
+fi
+
+rm -rf "$fixture_tmp"
+
+# --- close rejects an empty target or trailing-slash name -------------------
+
+new_fixture
+write_window_record win-1 subagent-build-1234 win-1
+write_window_record win-2 '' win-2
+run_subagent close '' </dev/null
+expect_nonzero
+expect_stderr_contains 'no Subagent or window named'
+expect_no_rex_close
+checks=$((checks + 1))
+if [ ! -f "$fixture_state/subagent/windows/win-1" ] ||
+    [ ! -f "$fixture_state/subagent/windows/win-2" ]; then
+    fail "close of an empty target dropped a record"
+fi
+run_subagent close "recado://local/subagent-build-1234/" </dev/null
+expect_nonzero
+expect_stderr_contains 'no Subagent or window named recado://local/subagent-build-1234/'
+expect_no_rex_close
+checks=$((checks + 1))
+if [ ! -f "$fixture_state/subagent/windows/win-1" ] ||
+    [ ! -f "$fixture_state/subagent/windows/win-2" ]; then
+    fail "close of a trailing-slash recado address dropped a record"
+fi
+
+rm -rf "$fixture_tmp"
+
+# --- close matches only exact window ids, not state-file names --------------
+
+new_fixture
+write_window_record window_1 subagent-build-1234 window:1
+write_window_record win-2 subagent-other-5678 win-2
+run_subagent close window_1 </dev/null
+expect_nonzero
+expect_stderr_contains 'no Subagent or window named window_1'
+expect_no_rex_close
+checks=$((checks + 1))
+if [ ! -f "$fixture_state/subagent/windows/window_1" ] ||
+    [ ! -f "$fixture_state/subagent/windows/win-2" ]; then
+    fail "close of a state-file name dropped a record"
+fi
+run_subagent close window/1 </dev/null
+expect_nonzero
+expect_stderr_contains 'no Subagent or window named window/1'
+expect_no_rex_close
+checks=$((checks + 1))
+if [ ! -f "$fixture_state/subagent/windows/window_1" ] ||
+    [ ! -f "$fixture_state/subagent/windows/win-2" ]; then
+    fail "close of a colliding state-file path dropped a record"
+fi
 
 rm -rf "$fixture_tmp"
 
