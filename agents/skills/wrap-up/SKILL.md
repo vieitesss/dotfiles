@@ -17,8 +17,7 @@ Subagent whose worktree is in this repo.
    actions, and unanswered questions. Drop any that the code or an existing
    issue already covers (`gh issue list --state all --search ...`). File the
    rest as GitHub issues. Without a GitHub remote, list them in step 5 instead.
-4. Save session settings the user set, such as the Subagent cap or a Stage's
-   model, to memory.
+4. Save session settings the user set, such as a Stage's model, to memory.
 5. Show the user:
    - the diff of the domain files;
    - the issues filed and the memory saved;
