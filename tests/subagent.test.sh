@@ -88,8 +88,12 @@ case "$1 ${2:-}" in
             printf '{"session_id":"session:test","block_id":"block:test"}\n'
         fi
         ;;
+    'ls -q')
+        printf 'session:test\n'
+        ;;
     'window new')
         shift 2
+        label=$3
         while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
         [ "$#" -gt 0 ] || exit 1
         shift
@@ -101,7 +105,21 @@ case "$1 ${2:-}" in
         # launch is win-1 and its second win-2.
         n=$(($(cat "$REX_STUB_LOG.windows" 2>/dev/null || echo 0) + 1))
         printf '%s\n' "$n" >"$REX_STUB_LOG.windows"
+        printf '%s\twin-%s\n' "$label" "$n" >>"$REX_STUB_LOG.windowlist"
         printf '{"window_id":"win-%s","block_ids":["blk-%s"]}\n' "$n" "$n"
+        ;;
+    'window ls')
+        printf '{"windows":['
+        first=1
+        if [ -f "$REX_STUB_LOG.windowlist" ]; then
+            while IFS="$(printf '\t')" read -r w_label w_id; do
+                [ -n "${w_id:-}" ] || continue
+                [ "$first" -eq 1 ] || printf ','
+                first=0
+                printf '{"label":"%s","window_id":"%s"}' "$w_label" "$w_id"
+            done <"$REX_STUB_LOG.windowlist"
+        fi
+        printf ']}\n'
         ;;
     'block call')
         # REX_STUB_ALIVE_POLLS keeps every block alive for N calls, then exits
@@ -151,6 +169,11 @@ case "$1 ${2:-}" in
         if [ -n "${REX_STUB_CLOSE_ERROR:-}" ]; then
             printf 'Rex connection reset; window still open\n' >&2
             exit 1
+        fi
+        if [ -f "$REX_STUB_LOG.windowlist" ]; then
+            awk -F '\t' -v id="${3:-}" '$2 != id' "$REX_STUB_LOG.windowlist" \
+                >"$REX_STUB_LOG.windowlist.tmp"
+            mv "$REX_STUB_LOG.windowlist.tmp" "$REX_STUB_LOG.windowlist"
         fi
         ;;
     *) exit 1 ;;
@@ -365,6 +388,14 @@ run_subagent() { # run_subagent ARGS... < BRIEF
     error=$(cat "$fixture_stderr")
 }
 
+write_window_record() { # write_window_record FILE NAME WINDOW_ID
+    mkdir -p "$fixture_state/subagent/windows"
+    printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' \
+        "$fixture_repo" "block:test" "$2" "build" "widget" \
+        "recado://local/manager" "" "$3" \
+        >"$fixture_state/subagent/windows/$1"
+}
+
 fail() {
     failures=$((failures + 1))
     printf 'FAIL: %s\n' "$1"
@@ -502,6 +533,14 @@ expect_no_rex_command() {
     checks=$((checks + 1))
     if [ -f "$fixture_log" ] && grep -Fxq window "$fixture_log"; then
         fail "expected no window to be opened; rex got:
+$(cat "$fixture_log")"
+    fi
+}
+
+expect_no_rex_close() {
+    checks=$((checks + 1))
+    if [ -f "$fixture_log" ] && grep -Fxq close "$fixture_log"; then
+        fail "expected no rex window close; rex got:
 $(cat "$fixture_log")"
     fi
 }
@@ -1499,6 +1538,10 @@ rm -rf "$fixture_tmp"
 # --- close succeeds when the window is already gone -----------------------
 
 new_fixture
+run_subagent launch --stage build --item widget <<'BRIEF'
+Build it.
+BRIEF
+expect_status 0
 fixture_close_fail=1
 run_subagent close win-1 </dev/null
 expect_status 0
@@ -1531,6 +1574,126 @@ expect_status 0
 checks=$((checks + 1))
 [ -z "$output" ] || fail "ls still lists exited Subagents:
 $output"
+
+rm -rf "$fixture_tmp"
+
+# --- close rejects an unknown target and keeps every record ----------------
+
+new_fixture
+run_subagent launch --stage build --item widget <<'BRIEF'
+Build it.
+BRIEF
+expect_status 0
+run_subagent close subagent-nonexistent </dev/null
+expect_nonzero
+expect_stderr_contains 'no Subagent or window named subagent-nonexistent'
+checks=$((checks + 1))
+[ -n "$(find "$fixture_tmp" -path '*/subagent/windows/win-1' -type f)" ] ||
+    fail "close of an unknown target dropped the record of win-1"
+
+rm -rf "$fixture_tmp"
+
+# --- close resolves a recado address to the Subagent's window ---------------
+
+new_fixture
+run_subagent launch --stage build --item widget <<'BRIEF'
+Build it.
+BRIEF
+expect_status 0
+name=$(printf '%s' "$output" | python3 -c 'import json, sys; print(json.load(sys.stdin)["name"])')
+run_subagent close "recado://local/$name" </dev/null
+expect_status 0
+expect_stderr_contains 'closed window win-1'
+expect_rex_arg win-1
+checks=$((checks + 1))
+[ -z "$(find "$fixture_tmp" -path '*/subagent/windows/win-1' -type f)" ] ||
+    fail "close of a recado address left the record of win-1"
+
+rm -rf "$fixture_tmp"
+
+# --- close rejects a recado address naming another host --------------------
+
+new_fixture
+write_window_record win-1 subagent-build-1234 win-1
+write_window_record win-2 subagent-other-5678 win-2
+run_subagent close "recado://other-machine/subagent-build-1234" </dev/null
+expect_nonzero
+expect_stderr_contains 'no Subagent or window named recado://other-machine/subagent-build-1234'
+expect_no_rex_close
+checks=$((checks + 1))
+if [ ! -f "$fixture_state/subagent/windows/win-1" ] ||
+    [ ! -f "$fixture_state/subagent/windows/win-2" ]; then
+    fail "close of a non-local recado address dropped a record"
+fi
+
+rm -rf "$fixture_tmp"
+
+# --- close rejects an empty target or trailing-slash name -------------------
+
+new_fixture
+write_window_record win-1 subagent-build-1234 win-1
+write_window_record win-2 '' win-2
+run_subagent close '' </dev/null
+expect_nonzero
+expect_stderr_contains 'no Subagent or window named'
+expect_no_rex_close
+checks=$((checks + 1))
+if [ ! -f "$fixture_state/subagent/windows/win-1" ] ||
+    [ ! -f "$fixture_state/subagent/windows/win-2" ]; then
+    fail "close of an empty target dropped a record"
+fi
+run_subagent close "recado://local/subagent-build-1234/" </dev/null
+expect_nonzero
+expect_stderr_contains 'no Subagent or window named recado://local/subagent-build-1234/'
+expect_no_rex_close
+checks=$((checks + 1))
+if [ ! -f "$fixture_state/subagent/windows/win-1" ] ||
+    [ ! -f "$fixture_state/subagent/windows/win-2" ]; then
+    fail "close of a trailing-slash recado address dropped a record"
+fi
+
+rm -rf "$fixture_tmp"
+
+# --- close matches only exact window ids, not state-file names --------------
+
+new_fixture
+write_window_record window_1 subagent-build-1234 window:1
+write_window_record win-2 subagent-other-5678 win-2
+run_subagent close window_1 </dev/null
+expect_nonzero
+expect_stderr_contains 'no Subagent or window named window_1'
+expect_no_rex_close
+checks=$((checks + 1))
+if [ ! -f "$fixture_state/subagent/windows/window_1" ] ||
+    [ ! -f "$fixture_state/subagent/windows/win-2" ]; then
+    fail "close of a state-file name dropped a record"
+fi
+run_subagent close window/1 </dev/null
+expect_nonzero
+expect_stderr_contains 'no Subagent or window named window/1'
+expect_no_rex_close
+checks=$((checks + 1))
+if [ ! -f "$fixture_state/subagent/windows/window_1" ] ||
+    [ ! -f "$fixture_state/subagent/windows/win-2" ]; then
+    fail "close of a colliding state-file path dropped a record"
+fi
+
+rm -rf "$fixture_tmp"
+
+# --- ls lists an orphan subagent window as untracked ------------------------
+
+new_fixture
+run_subagent launch --stage build --item widget <<'BRIEF'
+Build it.
+BRIEF
+expect_status 0
+name=$(printf '%s' "$output" | python3 -c 'import json, sys; print(json.load(sys.stdin)["name"])')
+find "$fixture_tmp" -path '*/subagent/windows/win-1' -type f -exec rm -f {} +
+run_subagent ls
+expect_status 0
+expect_contains "$name"
+expect_contains 'win-1'
+expect_contains 'untracked'
 
 rm -rf "$fixture_tmp"
 
