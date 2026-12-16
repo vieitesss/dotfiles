@@ -106,14 +106,15 @@ Usage:
       prints nothing and writes nothing, and would otherwise be waited on
       forever.
 
-  subagent close WINDOW|NAME
+  subagent close WINDOW|NAME|recado://.../<name>
       Close the Subagent's Rex window, then stop the processes the window
       left running in its worktree (SIGINT, then SIGTERM after 3 seconds),
       printing every pid and command it stopped. Only that window's own process tree is stopped.
 
   subagent ls
       List every open Subagent on this machine: name, Stage (- when ad-hoc),
-      item, window, caller, and cwd. Subagents whose agent exited drop off.
+      item, window, caller, and cwd. Subagents whose agent exited drop off;
+      Rex windows titled subagent-* with no record show flagged untracked.
 
   subagent cap [N|off]
       Print, set, or clear the machine-wide cap on open Stage Subagents.
@@ -345,14 +346,18 @@ subagent_state_dir() {
     esac
 }
 
-resolve_window() { # resolve_window TARGET: the window id, given a window id or a Subagent name
+resolve_window() { # resolve_window TARGET: window id, Subagent name, or recado://.../<name>
+    case $1 in
+        recado://*) rw_name=${1##*/} ;;
+        *) rw_name=$1 ;;
+    esac
     if [ -f "$(window_state_file "$1")" ]; then
         printf '%s\n' "$1"
         return 0
     fi
     for rw_file in "$(subagent_state_dir)"/*; do
         [ -f "$rw_file" ] || continue
-        if [ "$(sed -n 3p "$rw_file")" = "$1" ]; then
+        if [ "$(sed -n 3p "$rw_file")" = "$rw_name" ]; then
             # Line 8 is the real id; records from before it kept only the file name.
             rw_id=$(sed -n 8p "$rw_file")
             [ -n "$rw_id" ] || rw_id=$(printf '%s' "${rw_file##*/}" | sed 's/^window_/window:/')
@@ -418,10 +423,47 @@ open_records() {
     done
 }
 
+subagent_windows() { # subagent_windows: tab-separated label and id of each subagent-* Rex window
+    sw_sessions=$("$rex_cmd" --autostart=false ls -q 2>/dev/null) || return 0
+    for sw_session in $sw_sessions; do
+        sw_json=$("$rex_cmd" --autostart=false window ls --json -s "$sw_session" 2>/dev/null) || continue
+        [ -n "$sw_json" ] || continue
+        printf '%s' "$sw_json" | python3 -c 'import json, sys
+try:
+    data = json.load(sys.stdin)
+except ValueError:
+    sys.exit(0)
+if not isinstance(data, dict):
+    sys.exit(0)
+for w in data.get("windows") or []:
+    if not isinstance(w, dict):
+        continue
+    label = str(w.get("label") or "")
+    wid = str(w.get("window_id") or "")
+    if label.startswith("subagent-") and wid:
+        print(label + "\t" + wid)'
+    done
+}
+
+untracked_records() { # untracked_records: Rex subagent-* windows with no record, as print_records lines
+    subagent_windows | while IFS=$'\t' read -r ur_label ur_window; do
+        [ -n "$ur_window" ] || continue
+        if [ -f "$(window_state_file "$ur_window")" ]; then
+            continue
+        fi
+        printf '%s\t-\t-\t-\t%s\t-\tuntracked\n' "$ur_label" "$ur_window"
+    done
+}
+
 print_records() { # print_records: records on stdin as aligned columns
-    while IFS=$'\t' read -r r_name r_stage r_item r_caller r_window r_cwd; do
-        printf '%-26s %-14s %-18s %-10s %s  %s\n' \
-            "$r_name" "$r_stage" "$r_item" "$r_window" "$r_caller" "$r_cwd"
+    while IFS=$'\t' read -r r_name r_stage r_item r_caller r_window r_cwd r_note; do
+        if [ -n "${r_note:-}" ]; then
+            printf '%-26s %-14s %-18s %-10s %s  %s  %s\n' \
+                "$r_name" "$r_stage" "$r_item" "$r_window" "$r_caller" "$r_cwd" "$r_note"
+        else
+            printf '%-26s %-14s %-18s %-10s %s  %s\n' \
+                "$r_name" "$r_stage" "$r_item" "$r_window" "$r_caller" "$r_cwd"
+        fi
     done
 }
 
@@ -1020,7 +1062,7 @@ $reap_pid
 
 cmd_close() {
     [ $# -eq 1 ] || die "close needs exactly one WINDOW"
-    window=$(resolve_window "$1") || window=$1
+    window=$(resolve_window "$1") || die "no Subagent or window named $1"
     rex_cmd=$(find_rex) || die "rex not found on PATH or in REX_BIN_DIR"
 
     # Snapshot the window's process tree before Rex tears the window down.
@@ -1295,7 +1337,7 @@ print(json.dumps(out, separators=(",", ":")))' \
 cmd_ls() {
     [ $# -eq 0 ] || die "ls takes no arguments"
     rex_cmd=$(find_rex) || die "rex not found on PATH or in REX_BIN_DIR"
-    open_records | print_records
+    { open_records; untracked_records; } | print_records
 }
 
 cmd_cap() {

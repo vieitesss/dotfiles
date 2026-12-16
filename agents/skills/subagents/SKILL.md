@@ -161,8 +161,10 @@ closing it, since a long read with no edits also ends this way.
 
 ## Close
 
-Once you accept the report, run `subagent close WINDOW|NAME`. That can come right
-after TASK COMPLETE.
+Once you accept the report, run `subagent close WINDOW|NAME|recado://…/<name>`.
+That can come right after TASK COMPLETE. `close` resolves a window id, Subagent
+name, or a recado address's last path segment; an unresolved target exits
+non-zero (`no Subagent or window named X`) and leaves every record untouched.
 
 `close` also stops what the Subagent left running: the processes still alive in
 its window's process tree, with a working directory inside its worktree — the
@@ -185,9 +187,11 @@ subagent ls              # every open Subagent on this machine: Stage, item, wor
 subagent cap [N|off]     # print, set, or clear the cap on open Stage Subagents
 ```
 
-`ls` reads what each launch recorded, so it answers "how many are open, and
-whose" across every Manager. Never count `recado agents` output: it lists
-agents from other projects too. A Subagent whose agent exited drops off.
+`ls` reads what each launch recorded and Rex's live windows: every record whose
+agent block is still alive, plus any Rex window titled `subagent-*` with no
+record, flagged `untracked`. It answers "how many are open, and whose" across
+every Manager. Never count `recado agents` output: it lists agents from other
+projects too. A Subagent whose agent exited drops off.
 
 Under a cap, a Stage launch past it exits non-zero and lists the open Stage
 Subagents; no window opens. Ad-hoc launches, such as Managers, are not
