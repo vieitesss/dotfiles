@@ -1,6 +1,6 @@
 ---
 name: principles
-description: Engineering principles for verification, root-cause debugging, stateful design, and code clarity. Loaded by Refine Subagents; also use when verifying work, tracing a bug or measurement, or simplifying hard-to-trace code.
+description: Engineering principles for verification, root-cause debugging, stateful design, and code clarity. Loaded by Build and Refine Subagents; also use when verifying work, tracing a bug or measurement, or simplifying hard-to-trace code.
 ---
 
 # Engineering principles
@@ -38,6 +38,10 @@ Before deleting, moving, or overwriting a path computed from data (a listing, a 
 ## Separate before serializing shared state
 
 When concurrent actors write to the same file, branch, key, or state object, separate ownership first by giving each actor its own file, key, branch, or directory and merging on read. Shared mutation invites races even when writers touch different fields of one file, and prose instructions are not concurrency control. Mirror the workflow's own split (disjoint Work Items use separate worktrees and report files), and introduce structural serialization such as a lockfile, single writer, or compare-and-swap only when one shared writer is a real invariant.
+
+## Wait on conditions, not time
+
+Synchronize on the observable condition the next step depends on, such as a state file, a registry entry, a listening socket, a process exit, or a log line, and bound the wait with a deadline that fails loudly with the last observed state. A fixed duration is a guess: too short and it races on a slow machine, too long and every run pays the full wait, which is how hardcoded startup and grace sleeps stretch a test suite into minutes. `sleep` belongs only as the poll interval inside a loop that exits on the condition or the deadline. In Build and Refine, apply this to code and tests alike, and replace each fixed sleep the Work Item touches with a wait on the condition it stood in for.
 
 ## Explain the number
 

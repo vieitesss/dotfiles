@@ -67,3 +67,10 @@ keeps its routing rule; its update note says how launching now works.
 
 > Update (2026-12-16): [ADR 0010](0010-subagents-placed-across-hosts-by-load.md) allows remote
 > Hosts chosen by Placement; the "local only" clause no longer holds.
+
+> Update (2026-12-16): Build loads `tdd coding principles` again. Commit
+> `2f7e108` had dropped `principles` from Build without a recorded reason, so
+> the only Stage that loaded it was Refine, which the workflow skips for new
+> code, hotfixes, and small fixes. Pi and Claude Code session logs from
+> 2026-11-25 to 2026-12-16 held 829 Build launches without `principles` in the
+> prompt; all harnesses together held 7 Refine launches.

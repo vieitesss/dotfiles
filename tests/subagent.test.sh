@@ -709,7 +709,7 @@ done
 # Each row owns its skills: a list missing from one row must not pass because
 # another row still prints it.
 expect_row_contains research 'skills research, why'
-expect_row_contains build 'skills tdd, coding'
+expect_row_contains build 'skills tdd, coding, principles'
 expect_row_contains write 'skills writing-for-agents, unslop'
 expect_row_contains refine 'skills zero-tech-debt, principles'
 expect_row_contains 'review --axis break' 'skills interrogate'
@@ -816,7 +816,7 @@ BRIEF
 expect_status 0
 expect_prompt_contains 'tdd/SKILL.md'
 expect_prompt_contains 'coding/SKILL.md'
-expect_file_not_contains "$fixture_prompt" "prompt file" 'principles/SKILL.md'
+expect_prompt_contains 'principles/SKILL.md'
 expect_prompt_contains 'run lint, typecheck, and tests scoped to what you touched'
 expect_prompt_contains 'commit a failing regression test before the fix'
 expect_prompt_contains 'finish once the scoped automated gates are green and report the exact gate commands and outputs'

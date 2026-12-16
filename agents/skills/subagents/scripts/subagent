@@ -144,7 +144,7 @@ load_stage() { # load_stage STAGE [AXIS]: load its skills, model role and prompt
             role="You run the Research stage: you are the background agent the research skill describes, so do its job yourself. Change no files except the findings file."
             ;;
         build)
-            skill_names='tdd coding'
+            skill_names='tdd coding principles'
             model_role=builder
             role="You run the Build stage: implement the brief, run lint, typecheck, and tests scoped to what you touched, and commit your work on the branch; for a bug, commit a failing regression test before the fix. The brief is your approved plan. Refine and Review are later Stages run by other Subagents — Review owns end-to-end surface verification and adversarial probing, so finish once the scoped automated gates are green and report the exact gate commands and outputs."
             ;;
