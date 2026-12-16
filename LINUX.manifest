@@ -9,6 +9,7 @@ git/ignore|~/.config/git/ignore
 tmux/.tmux.conf|~/.tmux.conf
 herdr/config.toml|~/.config/herdr/config.toml
 rex|~/.config/rex
+mise/global.toml|~/.config/mise/config.toml
 
 scripts/tmux-sessions|~/.local/bin/tmux-sessions
 scripts/herdr-spaces|~/.local/bin/herdr-spaces
