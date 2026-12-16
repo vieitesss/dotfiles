@@ -458,9 +458,9 @@ open_records() {
         [ -f "$or_file" ] || continue
         or_name=$(sed -n 3p "$or_file")
         [ -n "$or_name" ] || continue
-        still_alive "$(sed -n 2p "$or_file")" || continue
         or_host=$(sed -n 9p "$or_file")
         [ -n "$or_host" ] || or_host=local
+        record_alive "$(sed -n 2p "$or_file")" "$or_host" || continue
         printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$or_name" "$(sed -n 4p "$or_file")" \
             "$(sed -n 5p "$or_file")" "$(sed -n 6p "$or_file")" "${or_file##*/}" \
             "$(sed -n 1p "$or_file")" "$or_host"
@@ -468,9 +468,9 @@ open_records() {
 }
 
 subagent_windows() { # subagent_windows: tab-separated label and id of each subagent-* Rex window
-    sw_sessions=$("$rex_cmd" --autostart=false ls -q 2>/dev/null) || return 0
+    sw_sessions=$(rex_launch ls -q 2>/dev/null) || return 0
     for sw_session in $sw_sessions; do
-        sw_json=$("$rex_cmd" --autostart=false window ls --json -s "$sw_session" 2>/dev/null) || continue
+        sw_json=$(rex_launch window ls --json -s "$sw_session" 2>/dev/null) || continue
         [ -n "$sw_json" ] || continue
         printf '%s' "$sw_json" | python3 -c 'import json, sys
 try:
@@ -489,13 +489,14 @@ for w in data.get("windows") or []:
     done
 }
 
-untracked_records() { # untracked_records: Rex subagent-* windows with no record, as print_records lines
+untracked_records() { # untracked_records [HOST]: Rex subagent-* windows with no record, as print_records lines
+    ur_host=${1:-local}
     subagent_windows | while IFS=$'\t' read -r ur_label ur_window; do
         [ -n "$ur_window" ] || continue
         if [ -f "$(window_state_file "$ur_window")" ]; then
             continue
         fi
-        printf '%s\t-\t-\t-\t%s\t-\tlocal\tuntracked\n' "$ur_label" "$ur_window"
+        printf '%s\t-\t-\t-\t%s\t-\t%s\tuntracked\n' "$ur_label" "$ur_window" "$ur_host"
     done
 }
 
@@ -520,16 +521,46 @@ rex_launch() { # rex command against the Host the launch targets (local by defau
     fi
 }
 
-still_alive() { # still_alive BLOCK: the agent started and is still running
-    sa_state=$(rex_launch block call -b "$1" process 2>/dev/null) || return 1
-    [ -n "$sa_state" ] || return 1
+still_alive() { # still_alive BLOCK: 0 running, 1 exited, 2 Rex could not answer
+    sa_state=$(rex_launch block call -b "$1" process 2>/dev/null) || return 2
+    [ -n "$sa_state" ] || return 2
     # last_exit stays null until the block's process exits.
     printf '%s' "$sa_state" | python3 -c 'import json, sys
 try:
     last_exit = json.load(sys.stdin).get("last_exit")
 except ValueError:
-    sys.exit(1)
+    sys.exit(2)
 sys.exit(0 if last_exit is None else 1)'
+}
+
+record_alive() { # record_alive BLOCK HOST: true while alive, or when HOST cannot be reached
+    ra_block=$1
+    ra_host=$2
+    ra_prev=${launch_rex_server:-}
+    if [ "$ra_host" = local ]; then
+        launch_rex_server=
+    else
+        launch_rex_server=$ra_host
+    fi
+    ra_status=0
+    still_alive "$ra_block" || ra_status=$?
+    launch_rex_server=$ra_prev
+    [ "$ra_status" -eq 0 ] && return 0
+    [ "$ra_status" -eq 2 ] || return 1
+    if [ "$ra_host" != local ] && ! host_reachable "$ra_host"; then
+        return 0
+    fi
+    return 1
+}
+
+host_reachable() { # host_reachable HOST: true when HOST answers over ssh
+    hr_host=$1
+    machine_lookup "$hr_host" || return 1
+    [ "$machine_kind" = ssh ] || return 1
+    case $machine_target in
+        '' | -*) return 1 ;;
+    esac
+    ssh -o BatchMode=yes -o ConnectTimeout=10 "$machine_target" true >/dev/null 2>&1
 }
 
 # --------------------------------------------------------------- preflight
@@ -766,18 +797,16 @@ remote_host_validate() { # remote_host_validate HOST: die unless HOST is a known
     remote_home=
 }
 
-local_main_for() { # local_main_for REPORT_HINT: local main checkout from PWD or the report path
-    lmf_main=$(main_checkout "$PWD")
-    if [ -z "$lmf_main" ]; then
-        case ${1:-} in
-            */.agents/reports/*)
-                lmf_cand=${1%/.agents/reports/*}
-                if git -C "$lmf_cand" rev-parse --git-dir >/dev/null 2>&1; then
-                    lmf_main=$lmf_cand
-                fi
-                ;;
-        esac
-    fi
+local_main_for() { # local_main_for REPORT_HINT: local main checkout recorded by the report path
+    lmf_main=
+    case ${1:-} in
+        */.agents/reports/*)
+            lmf_cand=${1%/.agents/reports/*}
+            if [ -n "$lmf_cand" ]; then
+                lmf_main=$(main_checkout "$lmf_cand")
+            fi
+            ;;
+    esac
     [ -n "$lmf_main" ] || return 1
     printf '%s\n' "$lmf_main"
 }
@@ -1155,7 +1184,7 @@ $brief"
     esac
 
     if [ "$launch_remote" -eq 1 ]; then
-        # Set after open_records/still_alive so cap counting queries local Rex.
+        # Set after cap counting so launch and startup queries target the Host.
         launch_rex_server=$host
     fi
     printf '[subagent] %s harness %s model %s effort %s\n' "$name" "$harness" "$model" "$effort" >&2
@@ -1358,7 +1387,7 @@ close_remote_subagent() { # close_remote_subagent WINDOW STATE_FILE HOST REX_CMD
                 printf '[subagent] cannot find the local repo to check remote branch %s; kept remote worktree %s, branch %s and record %s\n' "$crw_branch" "$crw_wt" "$crw_branch" "$crw_state" >&2
                 return 1
             }
-            if ! git -C "$crw_local" cat-file -e "${rwi_tip}^{commit}" 2>/dev/null; then
+            if [ -z "$(git -C "$crw_local" for-each-ref --contains "$rwi_tip" refs/heads 2>/dev/null)" ]; then
                 printf '[subagent] remote branch %s on %s has commits not in the local repo (%s); kept remote worktree %s, branch %s and record %s\n' "$crw_branch" "$crw_host" "$rwi_tip" "$crw_wt" "$crw_branch" "$crw_state" >&2
                 printf '[subagent] run `subagent fetch %s`, then `subagent close %s` again\n' "$crw_name" "$crw_name" >&2
                 return 1
@@ -1913,32 +1942,17 @@ print(json.dumps(out, separators=(",", ":")))' \
 cmd_ls() {
     [ $# -eq 0 ] || die "ls takes no arguments"
     rex_cmd=$(find_rex) || die "rex not found on PATH or in REX_BIN_DIR"
-    { open_records; untracked_records; } | print_records
+    { open_records; launch_rex_server=; untracked_records; } | print_records
     machine_hosts | while IFS= read -r ls_host; do
         [ -n "$ls_host" ] || continue
         machine_lookup "$ls_host" || continue
         [ "$machine_kind" = ssh ] || continue
-        remote_target=$machine_target
-        remote_home=
-        ls_script="state=\"\$HOME/.local/state/subagent/windows\"
-for f in \"\$state\"/*; do
-    [ -f \"\$f\" ] || continue
-    n=\$(sed -n 3p \"\$f\")
-    [ -n \"\$n\" ] || continue
-    printf '%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' \"\$(sed -n 2p \"\$f\")\" \"\$n\" \"\$(sed -n 4p \"\$f\")\" \"\$(sed -n 5p \"\$f\")\" \"\$(sed -n 6p \"\$f\")\" \"\${f##*/}\" \"\$(sed -n 1p \"\$f\")\"
-done
-exit 0"
-        if ! ls_rows=$(remote_ssh "$ls_script" 2>/dev/null); then
+        if ! host_reachable "$ls_host"; then
             printf '%s unreachable\n' "$ls_host"
             continue
         fi
-        [ -n "$ls_rows" ] || continue
-        printf '%s\n' "$ls_rows" | while IFS=$'\t' read -r ls_block ls_name ls_stage ls_item ls_caller ls_window ls_cwd; do
-            [ -n "$ls_name" ] || continue
-            launch_rex_server=$ls_host
-            still_alive "$ls_block" || continue
-            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$ls_name" "$ls_stage" "$ls_item" "$ls_caller" "$ls_window" "$ls_cwd" "$ls_host"
-        done | print_records
+        launch_rex_server=$ls_host
+        untracked_records "$ls_host" | print_records
     done
 }
 
