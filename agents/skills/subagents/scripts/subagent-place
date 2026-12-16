@@ -263,15 +263,20 @@ while IFS="$(printf '\t')" read -r place_host place_target; do
     awk -F '\t' -v h="$place_host" '$1 == h && $6 == 1 && $2 != "" { print $2 }' \
         "$place_tmp/records" > "$place_blocks"
     place_block_args=
+    place_local_args=()
     while IFS= read -r place_block; do
         [ -n "$place_block" ] || continue
         place_block_args="$place_block_args $(place_squote "$place_block")"
+        place_local_args+=("$place_block")
     done < "$place_blocks"
 
     place_probe_ok=1
     if [ "$place_host" = local ]; then
-        # shellcheck disable=SC2086 # block args are quoted by place_squote
-        "$place_script_path" --probe $place_block_args > "$place_probe" 2>/dev/null || place_probe_ok=0
+        if [ "${#place_local_args[@]}" -gt 0 ]; then
+            "$place_script_path" --probe "${place_local_args[@]}" > "$place_probe" 2>/dev/null || place_probe_ok=0
+        else
+            "$place_script_path" --probe > "$place_probe" 2>/dev/null || place_probe_ok=0
+        fi
     else
         place_remote_cmd="for d in \"\$HOME/.local/bin\" \"\$HOME/.local/share/mise/shims\"; do if [ -d \"\$d\" ]; then PATH=\"\$d:\$PATH\"; fi; done; export PATH; sh -s -- --probe$place_block_args"
         ssh -o BatchMode=yes -o ConnectTimeout=10 "$place_target" "$place_remote_cmd" \

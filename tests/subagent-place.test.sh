@@ -58,22 +58,17 @@ TOML
     t_ps_local=
     t_ps_remote=
     t_ssh_fail_target=
-    t_rex_fail_host=
 
     cat > "$fixture_bin/rex" <<'STUB'
 #!/usr/bin/env bash
 set -eu
-rex_host=local
 while [ "$#" -gt 0 ]; do
     case $1 in
-        -S) rex_host=$2; shift 2 ;;
+        -S) shift 2 ;;
         --autostart=false) shift ;;
         *) break ;;
     esac
 done
-if [ -n "${REX_STUB_FAIL_HOST:-}" ] && [ "$rex_host" = "$REX_STUB_FAIL_HOST" ]; then
-    exit 2
-fi
 if [ "${1-}" = block ] && [ "${2-}" = call ]; then
     shift 2
     block=
@@ -86,11 +81,7 @@ if [ "${1-}" = block ] && [ "${2-}" = call ]; then
     pid=$(awk -v b="$block" '$1 == b { print $2; exit }' "${REX_STUB_MAP_FILE:-/dev/null}" 2>/dev/null || true)
     [ -n "$pid" ] || pid=999999
     [ -z "${REX_STUB_BLOCK_LOG:-}" ] || printf '%s\n' "$block" >> "$REX_STUB_BLOCK_LOG"
-    case " ${REX_STUB_EXITED:-} " in
-        *" $block "*) last=0 ;;
-        *) last=null ;;
-    esac
-    printf '{"last_exit":%s,"child":{"pid":%s}}\n' "$last" "$pid"
+    printf '{"last_exit":null,"child":{"pid":%s}}\n' "$pid"
     exit 0
 fi
 exit 1
@@ -228,7 +219,6 @@ run_place() {
             SSH_STUB_FAIL_TARGET="$t_ssh_fail_target" \
             REX_STUB_MAP_FILE="$fixture_rex_map" \
             REX_STUB_BLOCK_LOG="$fixture_rex_log" \
-            REX_STUB_FAIL_HOST="$t_rex_fail_host" \
             PS_STUB_TABLE="$t_ps_local" \
             PS_STUB_TABLE_SESS="$t_ps_remote" \
             SYSCTL_NCPU="$t_local_cores" \
@@ -263,15 +253,6 @@ expect_nonzero() {
     [ "$status" -ne 0 ] || fail "expected a non-zero exit; output:
 $output
 $error"
-}
-
-expect_contains() {
-    checks=$((checks + 1))
-    case "$output" in
-        *"$1"*) ;;
-        *) fail "expected stdout to contain '$1'; got:
-$output" ;;
-    esac
 }
 
 expect_last_starts() { # expect_last_starts PREFIX: the final line starts with PREFIX

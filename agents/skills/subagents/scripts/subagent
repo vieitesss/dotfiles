@@ -1321,6 +1321,12 @@ cmd_fetch() {
         if [ "$fetch_local_commit" = "$fetch_remote_commit" ]; then
             printf '[subagent] local branch %s already matches %s/%s\n' "$fetch_branch" "$fetch_host" "$fetch_branch" >&2
         elif git -C "$fetch_local" merge-base --is-ancestor "$fetch_local_commit" "$fetch_remote_commit" 2>/dev/null; then
+            fetch_checked_out=$(git -C "$fetch_local" worktree list --porcelain 2>/dev/null | awk -v ref="refs/heads/$fetch_branch" '
+                /^worktree / { path = substr($0, 10) }
+                $0 == "branch " ref { print path; exit }')
+            if [ -n "$fetch_checked_out" ]; then
+                die "local branch $fetch_branch is checked out in worktree $fetch_checked_out; refusing to move it"
+            fi
             git -C "$fetch_local" update-ref "refs/heads/$fetch_branch" "$fetch_remote_commit" "$fetch_local_commit" ||
                 die "cannot fast-forward local branch $fetch_branch in $fetch_local"
             printf '[subagent] fast-forwarded local branch %s to %s\n' "$fetch_branch" "$fetch_remote_commit" >&2
@@ -2002,8 +2008,8 @@ cmd_cap() {
 
 # -------------------------------------------------------------------- main
 
-# subagent-place sources this file with SUBAGENT_LIB_ONLY=1 to reuse records,
-# hosts and process-tree helpers without running the launcher.
+# subagent-place sources this file with SUBAGENT_LIB_ONLY=1 to reuse records
+# and hosts helpers without running the launcher.
 if [ "${SUBAGENT_LIB_ONLY:-0}" != 1 ]; then
     command_name=${1-}
     shift || true
