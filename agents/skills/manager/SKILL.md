@@ -157,8 +157,8 @@ conflict), or predict overlap from the files the briefs name when a branch has
 no commits yet. Run overlapping items in series. At most one Subagent edits a worktree at
 a time; read-only Stages (Research, Review, Retro) may share one. Run at most
 two concurrent builds per provider, or stagger launches, to avoid rate limits.
-A cap on open Subagents across Managers is `subagent cap`, enforced at launch
-(see `subagents`); never keep that count by hand or by chat.
+Launch places each Subagent on a Host by measured load (see `subagents`);
+never track open Subagents by hand or by chat.
 Create each worktree before you launch into it, and pass its path as `--cwd`.
 
 Merge a branch into main yourself once its Work Item's Review loop is clean.
@@ -311,8 +311,8 @@ Run the `domain-modeling` skill:
 It routes each fact: a domain term to `GLOSSARY.md`, a decision that passes its
 ADR test to `docs/adr/`, a rule a reviewer can check in a diff to
 `CODING_STANDARDS.md`. Commit those edits on main. A ruling that fits none of
-them goes in the issue or PR it governs; a session setting, such as the
-Subagent cap or a Stage's model, goes to memory.
+them goes in the issue or PR it governs; a session setting, such as a
+Stage's model, goes to memory.
 
 ## Wrap-up
 

@@ -10,7 +10,6 @@
 #   subagent fetch NAME
 #   subagent close WINDOW|NAME|recado://HOST/.../<name>
 #   subagent ls
-#   subagent cap [N|off]
 #
 # launch reads the brief on stdin and prints one JSON object on stdout:
 #   {"name": ..., "window": ..., "block": ..., "report": ...}
@@ -73,8 +72,8 @@ Usage:
                   [--harness HARNESS] [--model ROLE|MODEL] [--effort EFFORT] < BRIEF
       Build the prompt, open a Rex window in the caller's session, and print
       {"name", "window", "block", "report"} as JSON. The brief comes on stdin.
-      --host runs the Subagent on a recado ssh machine HOST; local (default)
-          runs here.
+      --host runs the Subagent on a recado ssh machine HOST, or local, and
+          skips subagent-place; without it, subagent-place chooses the Host.
       --stage selects a Stage's skills, role prompt, and default model profile.
           Omit --stage for an ad-hoc Subagent with no Stage skills injected.
       A preflight runs before the window opens: when the resolved harness cannot
@@ -129,11 +128,6 @@ Usage:
       Subagents whose agent exited drop off; Rex windows titled subagent-* with
       no record show flagged untracked. An unreachable Host prints
       `HOST unreachable`, and ls still exits 0.
-
-  subagent cap [N|off]
-      Print, set, or clear the machine-wide cap on open Stage Subagents.
-      A Stage launch past the cap fails and lists the open ones; ad-hoc
-      launches (Managers) are not counted.
 
 REX_BLOCK identifies the caller's Rex terminal (resolved via rex whoami), and recado whoami the caller's address.
 EOF
@@ -345,8 +339,8 @@ skill_path() { # skill_path NAME CWD MAIN: the skill's SKILL.md, or nothing
     return 1
 }
 
-# close needs the worktree and block of the window it closes, and ls and the
-# cap need who launched it and for what, so launch records them once per
+# close needs the worktree and block of the window it closes, and ls needs
+# who launched it and for what, so launch records them once per
 # window, in a file of its own to keep concurrent launches off each other: cwd,
 # block, name, Stage (- when ad-hoc), item, caller, report, the window id, and
 # the Host (a missing Host reads as local). The record lives outside any
@@ -420,7 +414,7 @@ record_window_state() { # record_window_state WINDOW CWD BLOCK NAME STAGE ITEM C
     printf '%s\n' "$2" "$3" "$4" "$5" "$6" "$7" "$8" "$1" "${9:-local}" "${10:-}" >"$rs_file.$$" && mv "$rs_file.$$" "$rs_file"
 }
 
-subagent_home() { # the folder above the window records: the cap and the launch lock
+subagent_home() { # the folder above the window records: the launch lock
     sh_dir=$(subagent_state_dir)
     printf '%s\n' "${sh_dir%/windows}"
 }
@@ -867,6 +861,7 @@ cmd_launch() {
     override_effort=
     override_effort_set=0
     host=local
+    host_given=0
     launch_remote=0
     remote_report=
     launch_rex_server=
@@ -902,7 +897,7 @@ cmd_launch() {
             --harness) override_harness=$value; override_harness_set=1 ;;
             --model) override_model=$value; override_model_set=1 ;;
             --effort) override_effort=$value; override_effort_set=1 ;;
-            --host) host=$value ;;
+            --host) host=$value; host_given=1 ;;
         esac
     done
 
@@ -956,6 +951,21 @@ cmd_launch() {
             [ -n "$override_effort" ] || override_effort='an empty value'
             die "--effort takes off, minimal, low, medium, high, xhigh, or max, not $override_effort"
         fi
+    fi
+
+    if [ "$host_given" -eq 0 ]; then
+        placement_dir=$(CDPATH='' cd "$(dirname "$0")" && pwd -P)
+        placement_cmd=$placement_dir/subagent-place
+        [ -x "$placement_cmd" ] || die "cannot find $placement_cmd"
+        placement_status=0
+        placement_out=$("$placement_cmd") || placement_status=$?
+        placement_line=$(printf '%s\n' "$placement_out" | sed -n '$p')
+        if [ "$placement_status" -ne 0 ]; then
+            [ -n "$placement_line" ] || placement_line="subagent-place exited $placement_status"
+            die "$placement_line"
+        fi
+        host=${placement_line%%:*}
+        [ -n "$host" ] || die "subagent-place named no Host: $placement_line"
     fi
 
     if [ "$host" != local ]; then
@@ -1100,19 +1110,8 @@ print(sid)') ||
         manager=$local_manager
     fi
 
-    # Count and claim a place under one lock, so two Managers launching at
-    # once cannot both take the last one.
     take_lock
     trap release_lock EXIT
-    cap_file=$(subagent_home)/cap
-    if [ -n "$stage" ] && [ -f "$cap_file" ]; then
-        cap=$(cat "$cap_file")
-        open_stage=$(open_records | awk -F '\t' '$2 != "-"')
-        count=$(printf '%s' "$open_stage" | grep -c . || true)
-        [ "$count" -lt "$cap" ] ||
-            die "$count of $cap Stage Subagents are open, the cap \`subagent cap\` set; launch once one is closed:
-$(printf '%s\n' "$open_stage" | print_records)"
-    fi
 
     if [ -n "$stage" ]; then
         stage_label=$stage
@@ -1208,7 +1207,7 @@ $brief"
     esac
 
     if [ "$launch_remote" -eq 1 ]; then
-        # Set after cap counting so launch and startup queries target the Host.
+        # Set after Placement so launch and startup queries target the Host.
         launch_rex_server=$host
     fi
     printf '[subagent] %s harness %s model %s effort %s\n' "$name" "$harness" "$model" "$effort" >&2
@@ -1967,7 +1966,7 @@ print(json.dumps(out, separators=(",", ":")))' \
         "$window" "$name" "$report" "$reason" "${error_line:-}"
 }
 
-# ---------------------------------------------------------------- ls & cap
+# ---------------------------------------------------------------------- ls
 
 cmd_ls() {
     [ $# -eq 0 ] || die "ls takes no arguments"
@@ -1984,26 +1983,6 @@ cmd_ls() {
         launch_rex_server=$ls_host
         untracked_records "$ls_host" | print_records
     done
-}
-
-cmd_cap() {
-    cap_file=$(subagent_home)/cap
-    case $# in
-        0)
-            if [ -f "$cap_file" ]; then cat "$cap_file"; else printf 'off\n'; fi
-            ;;
-        1)
-            case $1 in
-                off) rm -f "$cap_file" ;;
-                '' | *[!0-9]* | 0) die "cap takes a positive number or off, not $1" ;;
-                *)
-                    mkdir -p "$(subagent_home)"
-                    printf '%s\n' "$1" >"$cap_file"
-                    ;;
-            esac
-            ;;
-        *) die "cap takes a positive number or off" ;;
-    esac
 }
 
 # -------------------------------------------------------------------- main
@@ -2023,7 +2002,6 @@ if [ "${SUBAGENT_LIB_ONLY:-0}" != 1 ]; then
         fetch) cmd_fetch "$@" ;;
         close) cmd_close "$@" ;;
         ls) cmd_ls "$@" ;;
-        cap) cmd_cap "$@" ;;
         help | -h | --help) usage ;;
         '')
             usage >&2

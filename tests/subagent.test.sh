@@ -42,6 +42,9 @@ new_fixture() {
     fixture_agy_usage_fail=
     fixture_stderr="$fixture_tmp/stderr"
     fixture_state="$fixture_tmp/state"
+    fixture_place_log="$fixture_tmp/place.log"
+    fixture_place_out=
+    fixture_place_status=
     fixture_remote_home=
     fixture_ssh_fail_target=
     fixture_ssh_log="$fixture_tmp/ssh.log"
@@ -409,9 +412,20 @@ esac
 exec $(printf '%q' "$real_git") "\$@"
 STUB
 
+    # subagent-place stub: defaults to local so every launch stays offline.
+    cp "$subagent_src" "$fixture_bin/subagent"
+    cat > "$fixture_bin/subagent-place" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+[ -z "${SUBAGENT_PLACE_LOG:-}" ] || printf 'called\n' >> "$SUBAGENT_PLACE_LOG"
+printf '%s\n' "${SUBAGENT_PLACE_OUT:-local: fixture}"
+exit "${SUBAGENT_PLACE_STATUS:-0}"
+STUB
+
     chmod +x "$fixture_bin/rex" "$fixture_bin/recado" "$fixture_bin/pi" \
         "$fixture_bin/agy" "$fixture_bin/claude" "$fixture_bin/opencode" \
-        "$fixture_bin/shell" "$fixture_bin/ssh" "$fixture_bin/mise" "$fixture_bin/git"
+        "$fixture_bin/shell" "$fixture_bin/ssh" "$fixture_bin/mise" "$fixture_bin/git" \
+        "$fixture_bin/subagent" "$fixture_bin/subagent-place"
 }
 
 new_remote_fixture() {
@@ -482,7 +496,10 @@ run_subagent() { # run_subagent ARGS... < BRIEF
             REX_STUB_CLOSE_REFUSAL="$fixture_close_refusal" \
             REX_STUB_BLOCK_HOST="$fixture_rex_block_host" \
             REX_STUB_FAIL_HOST="$fixture_rex_fail_host" \
-            "$subagent_bash" "$subagent_src" "$@" 2>"$fixture_stderr"
+            SUBAGENT_PLACE_LOG="$fixture_place_log" \
+            SUBAGENT_PLACE_OUT="$fixture_place_out" \
+            SUBAGENT_PLACE_STATUS="$fixture_place_status" \
+            "$subagent_bash" "$fixture_bin/subagent" "$@" 2>"$fixture_stderr"
     )
     status=$?
     set -e
@@ -1798,73 +1815,65 @@ expect_contains 'untracked'
 
 rm -rf "$fixture_tmp"
 
-# --- the cap refuses a Stage launch past it; Managers are not counted -------
+# --- Placement wait refuses the launch before opening a window --------------
 
 new_fixture
-run_subagent cap
-expect_status 0
-expect_contains 'off'
-run_subagent cap 1
-expect_status 0
-run_subagent cap
-expect_contains '1'
-
-run_subagent launch --stage build --item first <<'BRIEF'
-Build the first.
-BRIEF
-expect_status 0
-
-: > "$fixture_log"
-run_subagent launch --stage build --item second <<'BRIEF'
-Build the second.
+fixture_place_status=1
+fixture_place_out='wait: no Host takes a Subagent (fixture)'
+run_subagent launch --stage build --item widget <<'BRIEF'
+Build it.
 BRIEF
 expect_nonzero
-expect_stderr_contains '1 of 1'
-expect_stderr_contains 'first'
+expect_stderr_contains 'wait: no Host takes a Subagent (fixture)'
+expect_file_contains "$fixture_place_log" "placement log" "called"
 expect_no_rex_command
-
-# An ad-hoc launch is a Manager's, and the cap counts Stage Subagents only.
-run_subagent launch --item manager <<'BRIEF'
-Manage.
-BRIEF
-expect_status 0
-
-# Closing the open Stage Subagent frees its place.
-run_subagent close win-1
-expect_status 0
-run_subagent launch --stage build --item second <<'BRIEF'
-Build the second.
-BRIEF
-expect_status 0
-
-run_subagent cap off
-expect_status 0
-run_subagent cap
-expect_contains 'off'
-
-run_subagent cap many
-expect_nonzero
-expect_stderr_contains 'cap takes a positive number or off'
+checks=$((checks + 1))
+[ ! -d "$fixture_state/subagent/windows" ] || fail "a Placement refusal still recorded a window"
 
 rm -rf "$fixture_tmp"
 
-# --- an exited Stage Subagent leaves its place under the cap ----------------
+# --- Placement chooses rpi and launch takes the --host rpi path -------------
+
+new_remote_fixture
+fixture_place_out='rpi: fixture choice'
+run_subagent launch --stage build --item widget --cwd "$SG_CWD" <<'BRIEF'
+Build the remote widget.
+BRIEF
+expect_status 0
+expect_file_contains "$fixture_place_log" "placement log" "called"
+expect_file_contains "$fixture_ssh_log" "ssh log" "vieitesrpi"
+expect_file_contains "$fixture_ssh_log" "ssh log" "worktree add"
+expect_file_contains "$fixture_git_log" "git log" "push vieitesrpi:work"
+expect_rex_arg -S
+expect_rex_arg rpi
+expect_rex_arg "$fixture_remote_home/personal/work-widget"
+checks=$((checks + 1))
+placed_record=$fixture_state/subagent/windows/win-1
+[ "$(sed -n 9p "$placed_record" 2>/dev/null)" = rpi ] ||
+    fail "Placement chose rpi but record Host is $(sed -n 9p "$placed_record" 2>/dev/null)"
+
+rm -rf "$fixture_tmp"
+
+# --- launch --host skips Placement entirely --------------------------------
 
 new_fixture
-run_subagent cap 1
-run_subagent launch --stage build --item first <<'BRIEF'
-Build the first.
+run_subagent launch --stage build --item widget --host local <<'BRIEF'
+Build it locally.
 BRIEF
 expect_status 0
-fixture_exited=blk-1
-run_subagent launch --stage build --item second <<'BRIEF'
-Build the second.
-BRIEF
-expect_status 0
-# ls leaves the exited agent's record, which close still needs to reap.
-run_subagent ls
-run_subagent close win-1
-expect_stderr_contains 'ran in the main checkout'
+checks=$((checks + 1))
+[ ! -e "$fixture_place_log" ] ||
+    fail "--host still ran subagent-place: $(cat "$fixture_place_log" 2>/dev/null)"
+
+rm -rf "$fixture_tmp"
+
+# --- the cap command is an unknown command ---------------------------------
+
+new_fixture
+cap_cmd=cap
+run_subagent "$cap_cmd"
+expect_nonzero
+expect_stderr_contains 'unknown command: cap'
 
 rm -rf "$fixture_tmp"
 

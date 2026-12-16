@@ -194,11 +194,10 @@ A window that is already gone still closes cleanly. The tree is what Rex
 reports, so a process reparented to init before `close` runs is not in it and
 survives: that leftover is a known limit, not a reaping bug.
 
-## Open Subagents and the cap
+## Open Subagents and Placement
 
 ```bash
 subagent ls              # every open Subagent: Stage, item, worktree, Host, and who launched it
-subagent cap [N|off]     # print, set, or clear the cap on open Stage Subagents
 ```
 
 `ls` reads what each launch recorded and Rex's live windows: every record whose
@@ -209,13 +208,16 @@ row tagged with its Host. An unreachable Host prints one line,
 whose" across every Manager. Never count `recado agents` output: it lists
 agents from other projects too. A Subagent whose agent exited drops off.
 
-Under a cap, a Stage launch past it exits non-zero and lists the open Stage
-Subagents; no window opens. Ad-hoc launches, such as Managers, are not
-counted. Treat the refusal like a Subagent still running: end your turn, and
-launch again once one of yours reports and you close it. When none of the open
-ones is yours, nothing of yours will wake you, so start one background command
-that exits when a place frees, then end your turn:
+Without `--host`, `subagent launch` asks `subagent-place` which Host takes the
+next Subagent, by measured load and memory; `docs/adr/0010-subagents-placed-across-hosts-by-load.md`
+has the rule. `--host HOST` skips Placement. It applies to Stage and ad-hoc
+launches alike. When no Host takes another Subagent, `subagent-place` exits
+non-zero with a `wait` reason: launch prints that reason, exits non-zero, and
+opens no window. Treat the refusal like a Subagent still running: end your
+turn, and launch again once a place frees. When none of the open ones is
+yours, nothing of yours will wake you, so start one background command that
+exits when a place frees, then end your turn:
 
 ```bash
-until [ "$(subagent ls | awk '$2 != "-"' | wc -l)" -lt "$(subagent cap)" ]; do sleep 30; done
+until subagent-place >/dev/null; do sleep 30; done
 ```
