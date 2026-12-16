@@ -1,6 +1,6 @@
 ---
 name: review-github-pr-comments
-description: "Thread pass of `babysit`: triage one PR's review feedback to a verdict per point, fix the accepted ones, reply and resolve. Use when babysit runs its thread pass, or for 'triage the review comments on PR N' without the rest of babysit."
+description: "Thread pass of `babysit`: triage one PR's review comments to a verdict per point, fix and resolve accepted ones. Use for 'triage the review comments on PR N' or when babysit runs it."
 ---
 
 # Review GitHub PR Comments

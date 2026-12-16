@@ -1,0 +1,5 @@
+# Only skills Dani launches himself belong here: skills that set
+# disable-model-invocation: true.
+clockify-fill
+manager
+update-subagents

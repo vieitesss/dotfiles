@@ -1,6 +1,6 @@
 ---
 name: create-video
-description: Create a video (promo, launch, explainer, demo, motion graphics, social clip) from a repo, URL or plain brief, rendered with Hyperframes or fframes. Use for /create-video, "make a video", "turn this into a video", "launch video".
+description: "Create a video (promo, launch, explainer, demo, social clip) from a repo, URL or brief with Hyperframes or fframes. Use for /create-video, \"make a video\", or \"turn this into a video\"."
 argument-hint: "[project path | website URL | brief] [--renderer auto|hyperframes|fframes] [--format landscape|vertical|square] [--duration s] [--tone t] [--title t] [--voice] [--no-music] [--no-sfx]"
 ---
 

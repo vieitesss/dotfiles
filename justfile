@@ -9,6 +9,7 @@ install *args="":
 
 check:
     ./scripts/check-shell.sh
+    ./scripts/check-skills
     ./tests/install.test.sh
     ./tests/tmux-sandbox.test.sh
     ./tests/system-appearance.test.sh

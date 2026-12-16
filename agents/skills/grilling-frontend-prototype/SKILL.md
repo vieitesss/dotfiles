@@ -1,5 +1,5 @@
 ---
-name: grilling-frontend-prototyping
+name: grilling-frontend-prototype
 description: "Converge on a frontend look through rounds of prototypes and grilling verdicts. Use when the user wants to iterate on how a UI should look with throwaway prototypes."
 ---
 
