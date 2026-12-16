@@ -31,6 +31,7 @@ new_fixture() {
     fixture_root="$fixture_tmp/root"
     fixture_ssh_log="$fixture_tmp/ssh.log"
     fixture_rex_map="$fixture_tmp/rex-map"
+    fixture_rex_log="$fixture_tmp/rex-block.log"
     fixture_stderr="$fixture_tmp/stderr"
 
     mkdir -p "$fixture_home/.config/recado" "$fixture_bin" "$fixture_remote_bin" \
@@ -42,6 +43,7 @@ kind = "ssh"
 target = "vieitesrpi"
 TOML
     : > "$fixture_rex_map"
+    : > "$fixture_rex_log"
 
     t_local_cores=8
     t_local_load=0.40
@@ -83,6 +85,7 @@ if [ "${1-}" = block ] && [ "${2-}" = call ]; then
     done
     pid=$(awk -v b="$block" '$1 == b { print $2; exit }' "${REX_STUB_MAP_FILE:-/dev/null}" 2>/dev/null || true)
     [ -n "$pid" ] || pid=999999
+    [ -z "${REX_STUB_BLOCK_LOG:-}" ] || printf '%s\n' "$block" >> "$REX_STUB_BLOCK_LOG"
     case " ${REX_STUB_EXITED:-} " in
         *" $block "*) last=0 ;;
         *) last=null ;;
@@ -224,6 +227,7 @@ run_place() {
             SSH_STUB_REMOTE_BIN="$fixture_remote_bin" \
             SSH_STUB_FAIL_TARGET="$t_ssh_fail_target" \
             REX_STUB_MAP_FILE="$fixture_rex_map" \
+            REX_STUB_BLOCK_LOG="$fixture_rex_log" \
             REX_STUB_FAIL_HOST="$t_rex_fail_host" \
             PS_STUB_TABLE="$t_ps_local" \
             PS_STUB_TABLE_SESS="$t_ps_remote" \
@@ -235,7 +239,7 @@ run_place() {
             VM_STAT_SPECULATIVE="$t_vm_speculative" \
             NPROC_STUB="$t_rpi_cores" \
             SUBAGENT_PLACE_ROOT="$fixture_root" \
-            "$place_bash" "$place_src" 2>"$fixture_stderr"
+            "$place_bash" "$place_src" "$@" 2>"$fixture_stderr"
     )
     status=$?
     set -e
@@ -337,6 +341,31 @@ t_ps_local='100 1 100 122880'
 run_place
 expect_status 0
 expect_last_starts 'local:'
+
+# --- local probe receives bare block ids and counts their RSS --------------
+new_fixture
+t_ssh_fail_target=vieitesrpi
+t_local_load=0.40
+t_vm_free=200000
+t_vm_inactive=0
+t_vm_speculative=0
+write_record win-local b-local subagent-build-local local 202001010000
+add_rex b-local 100
+t_ps_local='100 1 100 900000'
+run_place
+expect_status 0
+expect_last_starts 'local:'
+checks=$((checks + 1))
+[ "$(sort -u "$fixture_rex_log")" = 'b-local' ] ||
+    fail "local probe did not receive bare block id 'b-local'; got: $(sort -u "$fixture_rex_log")"
+run_place --probe b-local
+expect_status 0
+checks=$((checks + 1))
+case "$output" in
+    *"rss_kb	b-local	900000"*) ;;
+    *) fail "local probe did not report b-local's non-zero RSS; got:
+$output" ;;
+esac
 
 # --- RAM rule: ADR 0010's rpi examples -------------------------------------
 
