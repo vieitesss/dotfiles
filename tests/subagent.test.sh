@@ -2256,6 +2256,21 @@ checks=$((checks + 1))
 [ ! -s "$fixture_ssh_log" ] || fail "unknown host still ran ssh: $(cat "$fixture_ssh_log")"
 expect_no_rex_command
 
+# --- launch --host ignores keys in a section after the requested machine ---
+new_remote_fixture
+cat >> "$fixture_home/.config/recado/machines.toml" <<'TOML'
+
+[other]
+kind = "local"
+target = "wrong"
+TOML
+run_subagent launch --host rpi --stage build --item widget --cwd "$SG_CWD" <<'BRIEF'
+Build with another machines.toml section present.
+BRIEF
+expect_status 0
+expect_file_contains "$fixture_ssh_log" "ssh log" "vieitesrpi"
+expect_file_not_contains "$fixture_ssh_log" "ssh log" "wrong"
+
 # --- launch --host initializes a missing repo, pushes, and records Host -----
 new_remote_fixture
 run_subagent launch --host rpi --stage build --item widget --cwd "$SG_CWD" <<'BRIEF'
@@ -2292,6 +2307,20 @@ if [ "$(sed -n 9p "$remote_record" 2>/dev/null)" != rpi ] ||
 $(cat "$remote_record" 2>/dev/null)"
 fi
 
+# --- launch --host pushes a new local commit into an existing remote repo ---
+new_remote_fixture
+run_subagent launch --host rpi --stage build --item widget --cwd "$SG_CWD" <<'BRIEF'
+First remote launch.
+BRIEF
+expect_status 0
+git -C "$fixture_home/work" -c user.email=subagent@test -c user.name=subagent \
+    commit -q --allow-empty -m second
+run_subagent launch --host rpi --stage build --item gadget --cwd "$SG_CWD" <<'BRIEF'
+Second remote launch from a new local commit.
+BRIEF
+expect_status 0
+expect_file_contains "$fixture_git_log" "git log" "refs/heads/gadget"
+
 # --- launch --host refuses a remote path that is not a git repo -------------
 new_remote_fixture
 mkdir -p "$fixture_remote_home/work"
@@ -2307,6 +2336,41 @@ checks=$((checks + 1))
 checks=$((checks + 1))
 [ ! -s "$fixture_git_log" ] || fail "push ran into a non-git remote path: $(cat "$fixture_git_log")"
 expect_file_not_contains "$fixture_ssh_log" "ssh log" "git init"
+expect_no_rex_command
+
+# --- launch --host refuses a broken symlink at the remote repo path -------
+new_remote_fixture
+ln -s /nonexistent-target "$fixture_remote_home/work"
+run_subagent launch --host rpi --stage build --item widget --cwd "$SG_CWD" <<'BRIEF'
+Build where a broken symlink is at the remote repo path.
+BRIEF
+expect_nonzero
+expect_stderr_contains 'not a git repo'
+expect_stderr_contains 'refusing to overwrite'
+checks=$((checks + 1))
+if [ ! -L "$fixture_remote_home/work" ] ||
+    [ "$(readlink "$fixture_remote_home/work")" != /nonexistent-target ]; then
+    fail "broken symlink at remote repo path was replaced"
+fi
+expect_file_not_contains "$fixture_ssh_log" "ssh log" "git init"
+checks=$((checks + 1))
+[ ! -s "$fixture_git_log" ] || fail "push ran over a broken symlink: $(cat "$fixture_git_log")"
+expect_no_rex_command
+
+# --- launch --host refuses a non-directory at the remote repo path --------
+new_remote_fixture
+printf 'keep me\n' > "$fixture_remote_home/work"
+run_subagent launch --host rpi --stage build --item widget --cwd "$SG_CWD" <<'BRIEF'
+Build where a file is at the remote repo path.
+BRIEF
+expect_nonzero
+expect_stderr_contains 'not a git repo'
+expect_stderr_contains 'refusing to overwrite'
+checks=$((checks + 1))
+[ "$(cat "$fixture_remote_home/work")" = 'keep me' ] || fail "remote file at repo path was overwritten"
+expect_file_not_contains "$fixture_ssh_log" "ssh log" "git init"
+checks=$((checks + 1))
+[ ! -s "$fixture_git_log" ] || fail "push ran into a file at the remote repo path: $(cat "$fixture_git_log")"
 expect_no_rex_command
 
 # --- launch --host refuses a remote repo lacking the base commit -----------
