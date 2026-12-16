@@ -1,4 +1,7 @@
 #!/bin/sh
 
 # Fast commit gate; `just check` is the full check.
-exec ./scripts/check-shell.sh
+status=0
+./scripts/check-shell.sh || status=1
+./scripts/check-skills || status=1
+exit "$status"

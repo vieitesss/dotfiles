@@ -1,0 +1,295 @@
+#!/usr/bin/env python3
+"""Validate repo skills, stage wiring, line budgets, and installed symlinks."""
+
+import os
+import re
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SKILLS_DIR = REPO_ROOT / "agents/skills"
+ALLOWLIST = REPO_ROOT / "scripts/check-skills.allowlist"
+SUBAGENT = REPO_ROOT / "agents/skills/subagents/scripts/subagent"
+MANIFESTS = (REPO_ROOT / "MAC.manifest", REPO_ROOT / "LINUX.manifest")
+INSTALLED_ROOTS = (
+    "~/.agents/skills",
+    "~/.pi/agent/skills",
+    "~/.gemini/config/skills",
+    "~/.claude/skills",
+)
+# Stage skills owned by this repo. Kept explicit so deleting one still fails
+# in a fresh-HOME run where no installed skill roots exist.
+REPO_OWNED_STAGE_SKILLS = frozenset({"interrogate", "principles", "unslop", "why"})
+MAX_LINES = 400
+MAX_DESCRIPTION = 200
+
+failures = []
+
+
+def fail(message):
+    failures.append(message)
+
+
+def parse_scalar(text):
+    """Decode one simple YAML scalar from the text after a key's colon."""
+    text = text.strip()
+    if text.startswith('"'):
+        chars = []
+        i = 1
+        while i < len(text):
+            ch = text[i]
+            if ch == "\\":
+                i += 1
+                if i >= len(text):
+                    raise ValueError("dangling escape in double-quoted scalar")
+                code = text[i]
+                i += 1
+                escapes = {
+                    '"': '"',
+                    "\\": "\\",
+                    "/": "/",
+                    "n": "\n",
+                    "t": "\t",
+                    "r": "\r",
+                    "0": "\0",
+                    "a": "\a",
+                    "b": "\b",
+                    "e": "\x1b",
+                    "f": "\f",
+                    "v": "\v",
+                    " ": " ",
+                }
+                if code in escapes:
+                    chars.append(escapes[code])
+                elif code in ("x", "u", "U"):
+                    width = {"x": 2, "u": 4, "U": 8}[code]
+                    digits = text[i : i + width]
+                    if len(digits) != width:
+                        raise ValueError("short unicode escape in double-quoted scalar")
+                    chars.append(chr(int(digits, 16)))
+                    i += width
+                elif code == "\n":
+                    pass
+                else:
+                    raise ValueError("unknown escape in double-quoted scalar: \\" + code)
+                continue
+            if ch == '"':
+                tail = text[i + 1 :].strip()
+                if tail and not tail.startswith("#"):
+                    raise ValueError("unexpected text after double-quoted scalar")
+                return "".join(chars)
+            chars.append(ch)
+            i += 1
+        raise ValueError("unterminated double-quoted scalar")
+    if text.startswith("'"):
+        chars = []
+        i = 1
+        while i < len(text):
+            ch = text[i]
+            if ch == "'":
+                if i + 1 < len(text) and text[i + 1] == "'":
+                    chars.append("'")
+                    i += 2
+                    continue
+                tail = text[i + 1 :].strip()
+                if tail and not tail.startswith("#"):
+                    raise ValueError("unexpected text after single-quoted scalar")
+                return "".join(chars)
+            chars.append(ch)
+            i += 1
+        raise ValueError("unterminated single-quoted scalar")
+    comment = re.search(r"[ \t]#", text)
+    if comment:
+        text = text[: comment.start()]
+    return text.strip()
+
+
+def parse_frontmatter(text):
+    """Parse simple top-level YAML frontmatter; return a dict of values."""
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        raise ValueError("missing opening ---")
+    close = None
+    for index in range(1, len(lines)):
+        if lines[index].strip() == "---":
+            close = index
+            break
+    if close is None:
+        raise ValueError("missing closing ---")
+
+    body = lines[1:close]
+    data = {}
+    i = 0
+    while i < len(body):
+        line = body[i]
+        if not line.strip() or line.lstrip().startswith("#"):
+            i += 1
+            continue
+        match = re.match(r"^([A-Za-z0-9_-]+):(.*)$", line)
+        if not match:
+            raise ValueError("invalid frontmatter line %d: %s" % (i + 2, line))
+        key, rest = match.groups()
+        rest = rest.strip()
+        if rest in (">", "|", ">-", "|-", ">+", "|+"):
+            style = rest[0]
+            collected = []
+            i += 1
+            while i < len(body):
+                next_line = body[i]
+                if next_line.strip() and not next_line.startswith((" ", "\t")):
+                    break
+                collected.append(next_line)
+                i += 1
+            indents = [len(l) - len(l.lstrip(" ")) for l in collected if l.strip()]
+            indent = min(indents) if indents else 0
+            stripped = [
+                l[indent:] if l.strip() else "" for l in collected
+            ]
+            while stripped and not stripped[-1].strip():
+                stripped.pop()
+            if style == ">":
+                data[key] = " ".join(l.strip() for l in stripped if l.strip())
+            else:
+                data[key] = "\n".join(stripped)
+            continue
+        try:
+            data[key] = parse_scalar(rest)
+        except ValueError as exc:
+            raise ValueError("frontmatter line %d: %s" % (i + 2, exc))
+        i += 1
+    return data
+
+
+def read_allowlist():
+    if not ALLOWLIST.is_file():
+        return set()
+    names = set()
+    for line in ALLOWLIST.read_text().splitlines():
+        name = line.split("#", 1)[0].strip()
+        if name:
+            names.add(name)
+    return names
+
+
+def stage_skill_names():
+    try:
+        text = SUBAGENT.read_text()
+    except OSError as exc:
+        fail("cannot read %s: %s" % (SUBAGENT.relative_to(REPO_ROOT), exc))
+        return []
+    names = []
+    pattern = re.compile(r"\bskill_names=(?:\"([^\"]*)\"|'([^']*)'|([^\s;#]*))")
+    for line in text.splitlines():
+        for match in pattern.finditer(line):
+            value = next(g for g in match.groups() if g is not None)
+            names.extend(value.split())
+    return names
+
+
+def installed_skill_dirs():
+    seen = []
+    for manifest in MANIFESTS:
+        if not manifest.is_file():
+            continue
+        for raw in manifest.read_text().splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "|" not in line:
+                continue
+            source, destination = (part.strip() for part in line.split("|", 1))
+            if source.startswith("agents/skills/") and destination.endswith("/*"):
+                directory = Path(os.path.expanduser(destination[:-2]))
+                if directory not in seen:
+                    seen.append(directory)
+    return seen
+
+
+def main():
+    allowlist = read_allowlist()
+    repo_skills = {}
+    repo_skill_names = set()
+
+    if not SKILLS_DIR.is_dir():
+        fail("missing agents/skills directory")
+        skill_dirs = []
+    else:
+        skill_dirs = sorted(
+            p for p in SKILLS_DIR.iterdir()
+            if p.is_dir() and not p.name.startswith(".")
+        )
+
+    for directory in skill_dirs:
+        name = directory.name
+        repo_skill_names.add(name)
+        skill_file = directory / "SKILL.md"
+        if not skill_file.is_file():
+            fail("%s: missing SKILL.md" % name)
+            continue
+        text = skill_file.read_text()
+        line_count = len(text.splitlines())
+        if line_count > MAX_LINES:
+            fail("%s: SKILL.md has %d lines (max %d)" % (name, line_count, MAX_LINES))
+        try:
+            data = parse_frontmatter(text)
+        except ValueError as exc:
+            fail("%s: invalid frontmatter: %s" % (name, exc))
+            continue
+        skill_name = data.get("name", "")
+        description = data.get("description", "")
+        if not skill_name:
+            fail("%s: missing frontmatter name" % name)
+        elif skill_name != name:
+            fail("%s: frontmatter name %r does not match directory" % (name, skill_name))
+        if not description:
+            fail("%s: missing frontmatter description" % name)
+        disabled = data.get("disable-model-invocation", "").strip().lower() == "true"
+        if disabled:
+            if name not in allowlist:
+                fail("%s: disable-model-invocation is not in scripts/check-skills.allowlist" % name)
+        elif description and len(description) > MAX_DESCRIPTION:
+            fail(
+                "%s: description is %d chars (max %d)"
+                % (name, len(description), MAX_DESCRIPTION)
+            )
+        repo_skills[name] = {"disabled": disabled}
+
+    wired = stage_skill_names()
+    expanded_roots = [Path(os.path.expanduser(root)) for root in INSTALLED_ROOTS]
+    existing_roots = [root for root in expanded_roots if root.is_dir()]
+    for name in sorted(set(wired)):
+        if name in repo_skill_names:
+            if repo_skills.get(name, {}).get("disabled"):
+                fail(
+                    "stage skill %s is repo-owned and has disable-model-invocation: true"
+                    % name
+                )
+        elif name in REPO_OWNED_STAGE_SKILLS:
+            fail("repo-owned stage skill %s is absent from agents/skills" % name)
+        elif existing_roots:
+            if not any((root / name).is_dir() for root in existing_roots):
+                fail(
+                    "stage skill %s is missing from agents/skills and installed skill roots"
+                    % name
+                )
+        # With no installed skill root (fresh CI HOME), missing external stage
+        # skills are skipped; repo-owned ones were handled above.
+
+    for directory in installed_skill_dirs():
+        if not directory.is_dir():
+            continue
+        for child in sorted(directory.iterdir()):
+            if child.is_symlink() and not child.exists():
+                fail("dangling symlink %s -> %s" % (child, os.readlink(child)))
+
+    if failures:
+        for message in failures:
+            print("FAIL: %s" % message, file=sys.stderr)
+        return 1
+    print(
+        "ok: %d skills validated, %d stage skills wired, %d manifests checked"
+        % (len(skill_dirs), len(set(wired)), len(MANIFESTS))
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
