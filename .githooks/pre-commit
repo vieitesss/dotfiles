@@ -1,0 +1,4 @@
+#!/bin/sh
+
+# Fast commit gate; `just check` is the full check.
+exec ./scripts/check-shell.sh

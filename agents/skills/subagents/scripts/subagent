@@ -1174,6 +1174,8 @@ $brief"
     launch_shell=${SHELL:-/bin/sh}
     launch_shell_flag=-lc
     if [ "$launch_remote" -eq 1 ]; then
+        # The single-quoted command expands on the remote host, not locally.
+        # shellcheck disable=SC2016
         prompt_file=$(remote_ssh 'mktemp "${TMPDIR:-/tmp}"/subagent-prompt.XXXXXX') ||
             die "cannot create a prompt file on $host"
         if ! printf '%s\n' "$prompt" | remote_ssh "cat > $(q "$prompt_file")"; then
@@ -1418,6 +1420,8 @@ close_remote_subagent() { # close_remote_subagent WINDOW STATE_FILE HOST REX_CMD
             }
             if [ -z "$(git -C "$crw_local" for-each-ref --contains "$rwi_tip" refs/heads 2>/dev/null)" ]; then
                 printf '[subagent] remote branch %s on %s has commits not in the local repo (%s); kept remote worktree %s, branch %s and record %s\n' "$crw_branch" "$crw_host" "$rwi_tip" "$crw_wt" "$crw_branch" "$crw_state" >&2
+                # The backticks are literal text to print, not command substitutions.
+                # shellcheck disable=SC2016
                 printf '[subagent] run `subagent fetch %s`, then `subagent close %s` again\n' "$crw_name" "$crw_name" >&2
                 return 1
             fi

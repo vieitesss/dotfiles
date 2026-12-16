@@ -131,6 +131,72 @@ fi
 expect "regular entry is linked" \
     test "$(readlink "$home/.config/fresh" 2>/dev/null)" = "$root/dirs/fresh"
 
+# Hook wiring: a root nested inside a git work tree must not touch the outer
+# repo's config.
+outer="$work/outer"
+nested="$outer/nested"
+nested_home="$work/nested-home"
+mkdir -p "$outer" "$nested/.githooks" "$nested_home"
+git -C "$outer" init -q
+printf '#!/bin/sh\nexit 0\n' > "$nested/.githooks/pre-commit"
+printf '# empty\n' > "$nested/MAC.manifest"
+cp "$nested/MAC.manifest" "$nested/LINUX.manifest"
+
+env DOTFILES_ROOT="$nested" HOME="$nested_home" "$install_bash" "$repo_root/install.sh" >/dev/null 2>&1
+rc=$?
+expect "nested non-git fixture exits 0" test "$rc" -eq 0
+expect "nested non-git fixture leaves outer repo hooksPath unset" \
+    test -z "$(git -C "$outer" config --local --get core.hooksPath 2>/dev/null)"
+
+# Git root with the hook: core.hooksPath is set, and a second run skips it.
+hook_root="$work/hook-repo"
+hook_home="$work/hook-home"
+mkdir -p "$hook_root/.githooks" "$hook_home"
+git -C "$hook_root" init -q
+printf '#!/bin/sh\nexit 0\n' > "$hook_root/.githooks/pre-commit"
+printf '# empty\n' > "$hook_root/MAC.manifest"
+cp "$hook_root/MAC.manifest" "$hook_root/LINUX.manifest"
+
+hook_output=$(env DOTFILES_ROOT="$hook_root" HOME="$hook_home" "$install_bash" "$repo_root/install.sh" 2>&1)
+rc=$?
+expect "git root with hook exits 0" test "$rc" -eq 0
+expect "git root with hook sets core.hooksPath" \
+    test "$(git -C "$hook_root" config --local --get core.hooksPath 2>/dev/null)" = ".githooks"
+case "$hook_output" in
+    *"HOOKS: core.hooksPath set to .githooks"*) pass "setting core.hooksPath is reported" ;;
+    *) fail "setting core.hooksPath is not reported" ;;
+esac
+
+second_output=$(env DOTFILES_ROOT="$hook_root" HOME="$hook_home" "$install_bash" "$repo_root/install.sh" 2>&1)
+rc=$?
+expect "second run with hook exits 0" test "$rc" -eq 0
+expect "second run keeps core.hooksPath set" \
+    test "$(git -C "$hook_root" config --local --get core.hooksPath 2>/dev/null)" = ".githooks"
+case "$second_output" in
+    *"SKIP: core.hooksPath"*) pass "already-set core.hooksPath is reported as skipped" ;;
+    *) fail "already-set core.hooksPath is not reported as skipped" ;;
+esac
+
+# Existing local value: kept, warned about, install still succeeds.
+other_root="$work/other-repo"
+other_home="$work/other-home"
+mkdir -p "$other_root/.githooks" "$other_home"
+git -C "$other_root" init -q
+printf '#!/bin/sh\nexit 0\n' > "$other_root/.githooks/pre-commit"
+printf '# empty\n' > "$other_root/MAC.manifest"
+cp "$other_root/MAC.manifest" "$other_root/LINUX.manifest"
+git -C "$other_root" config --local core.hooksPath .other-hooks
+
+other_output=$(env DOTFILES_ROOT="$other_root" HOME="$other_home" "$install_bash" "$repo_root/install.sh" 2>&1)
+rc=$?
+expect "existing hooksPath fixture exits 0" test "$rc" -eq 0
+expect "existing core.hooksPath is kept" \
+    test "$(git -C "$other_root" config --local --get core.hooksPath 2>/dev/null)" = ".other-hooks"
+case "$other_output" in
+    *"WARN: core.hooksPath"*) pass "existing core.hooksPath is warned about" ;;
+    *) fail "existing core.hooksPath is not warned about" ;;
+esac
+
 if [ "$failed" -ne 0 ]; then
     echo
     echo "--- install.sh output ---"

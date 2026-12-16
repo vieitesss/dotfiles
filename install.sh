@@ -131,6 +131,32 @@ render_template() {
     fi
 }
 
+configure_git_hooks() {
+    # Only a repo root counts: a fixture tree nested inside another repo would
+    # otherwise resolve that outer repo's top level through git.
+    toplevel=$(git -C "$repo_root" rev-parse --show-toplevel 2>/dev/null) || return 0
+    resolved_root=$(CDPATH='' cd "$repo_root" && pwd -P) || return 0
+    resolved_toplevel=$(CDPATH='' cd "$toplevel" && pwd -P) || return 0
+    [ "$resolved_root" = "$resolved_toplevel" ] || return 0
+    [ -f "$repo_root/.githooks/pre-commit" ] || return 0
+
+    if current=$(git -C "$repo_root" config --local --get core.hooksPath 2>/dev/null); then
+        if [ "$current" = ".githooks" ]; then
+            echo "SKIP: core.hooksPath already set to .githooks"
+        else
+            echo "WARN: core.hooksPath is set to $current; leaving it unchanged" >&2
+        fi
+        return 0
+    fi
+
+    if git -C "$repo_root" config --local core.hooksPath .githooks 2>/dev/null; then
+        echo "HOOKS: core.hooksPath set to .githooks in $repo_root"
+    else
+        echo "WARN: failed to set core.hooksPath in $repo_root" >&2
+    fi
+    return 0
+}
+
 install_entry() {
     source_path=$1
     dest_path=$2
@@ -225,6 +251,8 @@ for requested_app in $requested_apps; do
         *) echo "WARN: no manifest entries for application: $requested_app" >&2 ;;
     esac
 done
+
+configure_git_hooks
 
 echo
 echo "Done."
