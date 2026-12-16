@@ -2389,6 +2389,51 @@ checks=$((checks + 1))
 [ ! -s "$fixture_git_log" ] || fail "push ran into a repo lacking the base commit: $(cat "$fixture_git_log")"
 expect_no_rex_command
 
+# --- launch --host names every root it looked for when remote lacks them ---
+new_remote_fixture
+mkdir -p "$fixture_remote_home/work"
+git -C "$fixture_remote_home/work" init -q
+git -C "$fixture_remote_home/work" -c user.email=subagent@test -c user.name=subagent \
+    commit -q --allow-empty -m unrelated
+first_root=$(git -C "$fixture_home/work" rev-list --max-parents=0 HEAD)
+first_branch=$(git -C "$fixture_home/work" symbolic-ref --short HEAD)
+git -C "$fixture_home/work" checkout -q --orphan newer-root
+GIT_COMMITTER_DATE="2030-01-01T00:00:00Z" GIT_AUTHOR_DATE="2030-01-01T00:00:00Z" \
+    git -C "$fixture_home/work" -c user.email=subagent@test -c user.name=subagent \
+    commit -q --allow-empty -m newer-root
+second_root=$(git -C "$fixture_home/work" rev-parse HEAD)
+git -C "$fixture_home/work" -c user.email=subagent@test -c user.name=subagent \
+    merge -q --allow-unrelated-histories --no-edit "$first_branch"
+run_subagent launch --host rpi --stage build --item widget --cwd "$SG_CWD" <<'BRIEF'
+Build from a multi-root local repo into an unrelated remote repo.
+BRIEF
+expect_nonzero
+expect_stderr_contains 'lacks base commit'
+expect_stderr_contains "$first_root"
+expect_stderr_contains "$second_root"
+expect_stderr_contains 'refusing to overwrite'
+checks=$((checks + 1))
+[ ! -s "$fixture_git_log" ] || fail "push ran into a repo lacking the base commit: $(cat "$fixture_git_log")"
+expect_no_rex_command
+
+# --- launch --host accepts a multi-root local repo when remote has older root ---
+new_remote_fixture
+mkdir -p "$fixture_remote_home/work"
+git -C "$fixture_remote_home/work" init -q
+first_branch=$(git -C "$fixture_home/work" symbolic-ref --short HEAD)
+git -C "$fixture_home/work" push -q "$fixture_remote_home/work" HEAD:refs/heads/older
+git -C "$fixture_home/work" checkout -q --orphan newer-root
+GIT_COMMITTER_DATE="2030-01-01T00:00:00Z" GIT_AUTHOR_DATE="2030-01-01T00:00:00Z" \
+    git -C "$fixture_home/work" -c user.email=subagent@test -c user.name=subagent \
+    commit -q --allow-empty -m newer-root
+git -C "$fixture_home/work" -c user.email=subagent@test -c user.name=subagent \
+    merge -q --allow-unrelated-histories --no-edit "$first_branch"
+run_subagent launch --host rpi --stage build --item widget --cwd "$SG_CWD" <<'BRIEF'
+Build from a multi-root local repo into a remote repo sharing the older root.
+BRIEF
+expect_status 0
+expect_file_contains "$fixture_git_log" "git log" "refs/heads/widget"
+
 # --- launch --host never overwrites an existing remote worktree path --------
 new_remote_fixture
 mkdir -p "$fixture_remote_home/personal/work-widget"
