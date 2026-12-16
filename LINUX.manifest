@@ -20,6 +20,7 @@ scripts/agy-resume-hook|~/.local/bin/agy-resume-hook
 scripts/antigravity|~/.local/bin/antigravity
 scripts/lib|~/.local/bin/lib
 agents/skills/subagents/scripts/subagent|~/.local/bin/subagent
+agents/skills/subagents/scripts/subagent-place|~/.local/bin/subagent-place
 
 alacritty|~/.config/alacritty
 ghostty|~/.config/ghostty

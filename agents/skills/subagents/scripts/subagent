@@ -467,6 +467,30 @@ open_records() {
     done
 }
 
+record_mtime() { # record_mtime FILE: the record's launch time as epoch seconds
+    stat -c '%Y' "$1" 2>/dev/null || stat -f '%m' "$1" 2>/dev/null || printf '0\n'
+}
+
+# place_records: one tab-separated line per Subagent record for subagent-place:
+# host, block, window, name, launch epoch, open (1 while the agent runs, else 0)
+place_records() {
+    rex_cmd=$(find_rex) || die "rex not found on PATH or in REX_BIN_DIR"
+    for pr_file in "$(subagent_state_dir)"/*; do
+        [ -f "$pr_file" ] || continue
+        pr_name=$(sed -n 3p "$pr_file")
+        [ -n "$pr_name" ] || continue
+        pr_host=$(sed -n 9p "$pr_file")
+        [ -n "$pr_host" ] || pr_host=local
+        pr_block=$(sed -n 2p "$pr_file")
+        pr_window=$(sed -n 8p "$pr_file")
+        [ -n "$pr_window" ] || pr_window=${pr_file##*/}
+        pr_open=0
+        record_alive "$pr_block" "$pr_host" && pr_open=1
+        printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$pr_host" "$pr_block" "$pr_window" \
+            "$pr_name" "$(record_mtime "$pr_file")" "$pr_open"
+    done
+}
+
 subagent_windows() { # subagent_windows: tab-separated label and id of each subagent-* Rex window
     sw_sessions=$(rex_launch ls -q 2>/dev/null) || return 0
     for sw_session in $sw_sessions; do
@@ -1978,26 +2002,30 @@ cmd_cap() {
 
 # -------------------------------------------------------------------- main
 
-command_name=${1-}
-shift || true
-case $command_name in
-    stages)
-        [ $# -eq 0 ] || die "stages takes no arguments"
-        print_stages
-        ;;
-    launch) cmd_launch "$@" ;;
-    wait) cmd_wait "$@" ;;
-    fetch) cmd_fetch "$@" ;;
-    close) cmd_close "$@" ;;
-    ls) cmd_ls "$@" ;;
-    cap) cmd_cap "$@" ;;
-    help | -h | --help) usage ;;
-    '')
-        usage >&2
-        exit 2
-        ;;
-    *)
-        usage >&2
-        die "unknown command: $command_name"
-        ;;
-esac
+# subagent-place sources this file with SUBAGENT_LIB_ONLY=1 to reuse records,
+# hosts and process-tree helpers without running the launcher.
+if [ "${SUBAGENT_LIB_ONLY:-0}" != 1 ]; then
+    command_name=${1-}
+    shift || true
+    case $command_name in
+        stages)
+            [ $# -eq 0 ] || die "stages takes no arguments"
+            print_stages
+            ;;
+        launch) cmd_launch "$@" ;;
+        wait) cmd_wait "$@" ;;
+        fetch) cmd_fetch "$@" ;;
+        close) cmd_close "$@" ;;
+        ls) cmd_ls "$@" ;;
+        cap) cmd_cap "$@" ;;
+        help | -h | --help) usage ;;
+        '')
+            usage >&2
+            exit 2
+            ;;
+        *)
+            usage >&2
+            die "unknown command: $command_name"
+            ;;
+    esac
+fi
