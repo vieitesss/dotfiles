@@ -346,21 +346,36 @@ subagent_state_dir() {
     esac
 }
 
-resolve_window() { # resolve_window TARGET: window id, Subagent name, or recado://.../<name>
-    case $1 in
-        recado://*) rw_name=${1##*/} ;;
-        *) rw_name=$1 ;;
+resolve_window() { # resolve_window TARGET: window id, Subagent name, or recado://local/<name>
+    rw_target=$1
+    [ -n "$rw_target" ] || return 1
+    rw_name=$rw_target
+    case $rw_target in
+        recado://*)
+            rw_rest=${rw_target#recado://}
+            rw_host=${rw_rest%%/*}
+            [ "$rw_host" = local ] || return 1
+            case $rw_rest in
+                */*) rw_name=${rw_rest#*/} ;;
+                *) return 1 ;;
+            esac
+            case $rw_name in
+                '' | */) return 1 ;;
+            esac
+            ;;
     esac
-    if [ -f "$(window_state_file "$1")" ]; then
-        printf '%s\n' "$1"
-        return 0
-    fi
+    [ -n "$rw_name" ] || return 1
     for rw_file in "$(subagent_state_dir)"/*; do
         [ -f "$rw_file" ] || continue
-        if [ "$(sed -n 3p "$rw_file")" = "$rw_name" ]; then
-            # Line 8 is the real id; records from before it kept only the file name.
-            rw_id=$(sed -n 8p "$rw_file")
-            [ -n "$rw_id" ] || rw_id=$(printf '%s' "${rw_file##*/}" | sed 's/^window_/window:/')
+        # Line 8 is the real id; records from before it kept only the file name.
+        rw_id=$(sed -n 8p "$rw_file")
+        [ -n "$rw_id" ] || rw_id=$(printf '%s' "${rw_file##*/}" | sed 's/^window_/window:/')
+        rw_record_name=$(sed -n 3p "$rw_file")
+        if [ -n "$rw_id" ] && [ "$rw_target" = "$rw_id" ]; then
+            printf '%s\n' "$rw_id"
+            return 0
+        fi
+        if [ -n "$rw_record_name" ] && [ "$rw_name" = "$rw_record_name" ]; then
             printf '%s\n' "$rw_id"
             return 0
         fi
