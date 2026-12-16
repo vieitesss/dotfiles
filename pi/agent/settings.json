@@ -1,8 +1,8 @@
 {
   "lastChangelogVersion": "1.10.0",
   "hideThinkingBlock": true,
-  "defaultProvider": "opencode-go",
-  "defaultModel": "deepseek-v4.1-flash",
+  "defaultProvider": "anthropic",
+  "defaultModel": "claude-opus-5-5",
   "defaultThinkingLevel": "max",
   "packages": [
     "npm:@ff-labs/pi-fff",
