@@ -43,6 +43,7 @@ new_fixture() {
     fixture_stderr="$fixture_tmp/stderr"
     fixture_state="$fixture_tmp/state"
     fixture_remote_home=
+    fixture_ssh_fail_target=
     fixture_ssh_log="$fixture_tmp/ssh.log"
     fixture_git_log="$fixture_tmp/git.log"
     fixture_mise_log="$fixture_tmp/mise.log"
@@ -360,6 +361,16 @@ STUB
 #!/usr/bin/env bash
 set -eu
 [ -z "${SSH_STUB_LOG:-}" ] || printf 'SSH %s\n' "$*" >> "$SSH_STUB_LOG"
+if [ -n "${SSH_STUB_FAIL_TARGET:-}" ]; then
+    ssh_matched=0
+    for ssh_arg in "$@"; do
+        [ "$ssh_arg" = "$SSH_STUB_FAIL_TARGET" ] && ssh_matched=1
+    done
+    if [ "$ssh_matched" -eq 1 ]; then
+        printf 'ssh: connect to host %s port 22: Connection refused\n' "$SSH_STUB_FAIL_TARGET" >&2
+        exit 255
+    fi
+fi
 [ "$#" -gt 0 ] || exit 1
 eval "remote_cmd=\${$#}"
 : "${SSH_STUB_HOME:?SSH_STUB_HOME is not set}"
@@ -429,6 +440,7 @@ run_subagent() { # run_subagent ARGS... < BRIEF
             TMPDIR="$fixture_tmp/tmp" \
             SSH_STUB_LOG="$fixture_ssh_log" \
             SSH_STUB_HOME="$fixture_remote_home" \
+            SSH_STUB_FAIL_TARGET="$fixture_ssh_fail_target" \
             GIT_STUB_LOG="$fixture_git_log" \
             MISE_STUB_LOG="$fixture_mise_log" \
             RECADO_STUB_LOG="$fixture_recado_log" \
@@ -2281,8 +2293,8 @@ expect_contains '"name":"subagent-build-'
 remote_name=$(printf '%s' "$output" | python3 -c 'import json, sys; print(json.load(sys.stdin)["name"])')
 remote_report=$(printf '%s' "$output" | python3 -c 'import json, sys; print(json.load(sys.stdin)["report"])')
 checks=$((checks + 1))
-[ "$remote_report" = "$fixture_remote_home/work/.agents/reports/widget-build.md" ] ||
-    fail "expected remote report path; got: $remote_report"
+[ "$remote_report" = "$fixture_home/work/.agents/reports/widget-build.md" ] ||
+    fail "expected local report path; got: $remote_report"
 expect_file_contains "$fixture_ssh_log" "ssh log" "git init"
 expect_file_contains "$fixture_ssh_log" "ssh log" "worktree add"
 expect_file_contains "$fixture_ssh_log" "ssh log" "mise trust"
@@ -2302,7 +2314,8 @@ fi
 checks=$((checks + 1))
 remote_record=$fixture_state/subagent/windows/win-1
 if [ "$(sed -n 9p "$remote_record" 2>/dev/null)" != rpi ] ||
-    [ "$(sed -n 1p "$remote_record" 2>/dev/null)" != "$fixture_remote_home/personal/work-widget" ]; then
+    [ "$(sed -n 1p "$remote_record" 2>/dev/null)" != "$fixture_remote_home/personal/work-widget" ] ||
+    [ "$(sed -n 10p "$remote_record" 2>/dev/null)" != "$fixture_remote_home/work/.agents/reports/widget-build.md" ]; then
     fail "expected remote record with Host rpi and remote worktree; got:
 $(cat "$remote_record" 2>/dev/null)"
 fi
@@ -2449,6 +2462,162 @@ checks=$((checks + 1))
 checks=$((checks + 1))
 [ ! -s "$fixture_git_log" ] || fail "push ran with a remote worktree path present: $(cat "$fixture_git_log")"
 expect_no_rex_command
+
+# --- fetch brings a remote Subagent's branch and report back ---------------
+new_remote_fixture
+run_subagent launch --host rpi --stage build --item widget --cwd "$SG_CWD" <<'BRIEF'
+Build the remote widget.
+BRIEF
+expect_status 0
+fetch_name=$(printf '%s' "$output" | python3 -c 'import json, sys; print(json.load(sys.stdin)["name"])')
+fetch_report=$(printf '%s' "$output" | python3 -c 'import json, sys; print(json.load(sys.stdin)["report"])')
+git -C "$fixture_remote_home/personal/work-widget" -c user.email=subagent@test -c user.name=subagent \
+    commit -q --allow-empty -m remote-work
+remote_tip=$(git -C "$fixture_remote_home/personal/work-widget" rev-parse HEAD)
+printf 'Verdict: done.\n' > "$fixture_remote_home/work/.agents/reports/widget-build.md"
+run_subagent fetch "$fetch_name" </dev/null
+expect_status 0
+checks=$((checks + 1))
+local_tip=$(git -C "$fixture_home/work" rev-parse refs/heads/widget 2>/dev/null) || local_tip=
+[ "$local_tip" = "$remote_tip" ] || fail "expected local branch widget at $remote_tip; got: $local_tip"
+checks=$((checks + 1))
+[ -f "$fetch_report" ] && [ "$(cat "$fetch_report")" = 'Verdict: done.' ] ||
+    fail "expected fetched report at $fetch_report; content: $(cat "$fetch_report" 2>/dev/null)"
+
+# --- fetch on a local Subagent says so and exits 0 -------------------------
+new_fixture
+write_window_record win-1 subagent-build-1234 win-1
+run_subagent fetch subagent-build-1234 </dev/null
+expect_status 0
+expect_stderr_contains 'local'
+
+# --- fetch refuses to force-update a diverged local branch ------------------
+new_remote_fixture
+run_subagent launch --host rpi --stage build --item widget --cwd "$SG_CWD" <<'BRIEF'
+Build the remote widget.
+BRIEF
+expect_status 0
+diverged_name=$(printf '%s' "$output" | python3 -c 'import json, sys; print(json.load(sys.stdin)["name"])')
+diverged_base=$(git -C "$fixture_home/work" rev-parse HEAD)
+git -C "$fixture_home/work" branch widget "$diverged_base"
+git -C "$fixture_home/work" checkout -q widget
+git -C "$fixture_home/work" -c user.email=subagent@test -c user.name=subagent \
+    commit -q --allow-empty -m local-diverged
+local_before=$(git -C "$fixture_home/work" rev-parse refs/heads/widget)
+git -C "$fixture_remote_home/personal/work-widget" -c user.email=subagent@test -c user.name=subagent \
+    commit -q --allow-empty -m remote-diverged
+run_subagent fetch "$diverged_name" </dev/null
+expect_nonzero
+expect_stderr_contains 'diverged'
+expect_stderr_contains 'refusing to force-update'
+checks=$((checks + 1))
+local_after=$(git -C "$fixture_home/work" rev-parse refs/heads/widget)
+[ "$local_after" = "$local_before" ] || fail "diverged local branch moved from $local_before to $local_after"
+
+# --- close on a remote Subagent cleans up its window, worktree and branch ---
+new_remote_fixture
+run_subagent launch --host rpi --stage build --item widget --cwd "$SG_CWD" <<'BRIEF'
+Build the remote widget.
+BRIEF
+expect_status 0
+close_name=$(printf '%s' "$output" | python3 -c 'import json, sys; print(json.load(sys.stdin)["name"])')
+run_subagent close "$close_name" </dev/null
+expect_status 0
+expect_stderr_contains 'removed remote worktree'
+expect_rex_arg -S
+expect_rex_arg rpi
+expect_rex_arg close
+checks=$((checks + 1))
+[ ! -e "$fixture_remote_home/personal/work-widget" ] || fail "remote worktree survived close"
+checks=$((checks + 1))
+if git -C "$fixture_remote_home/work" show-ref --verify --quiet refs/heads/widget; then
+    fail "remote branch widget survived close"
+fi
+checks=$((checks + 1))
+[ ! -f "$fixture_state/subagent/windows/win-1" ] || fail "remote close kept the window record"
+
+# --- close resolves recado://rpi/NAME for a known remote Host ----------------
+new_remote_fixture
+run_subagent launch --host rpi --stage build --item widget --cwd "$SG_CWD" <<'BRIEF'
+Build the remote widget.
+BRIEF
+expect_status 0
+rpi_close_name=$(printf '%s' "$output" | python3 -c 'import json, sys; print(json.load(sys.stdin)["name"])')
+run_subagent close "recado://rpi/$rpi_close_name" </dev/null
+expect_status 0
+expect_stderr_contains 'closed window win-1 on rpi'
+checks=$((checks + 1))
+[ ! -f "$fixture_state/subagent/windows/win-1" ] || fail "recado://rpi close kept the window record"
+
+# --- close refuses to remove a remote branch with unfetched commits ---------
+new_remote_fixture
+run_subagent launch --host rpi --stage build --item widget --cwd "$SG_CWD" <<'BRIEF'
+Build the remote widget.
+BRIEF
+expect_status 0
+unfetched_name=$(printf '%s' "$output" | python3 -c 'import json, sys; print(json.load(sys.stdin)["name"])')
+git -C "$fixture_remote_home/personal/work-widget" -c user.email=subagent@test -c user.name=subagent \
+    commit -q --allow-empty -m unfetched
+unfetched_tip=$(git -C "$fixture_remote_home/personal/work-widget" rev-parse HEAD)
+run_subagent close "$unfetched_name" </dev/null
+expect_nonzero
+expect_stderr_contains 'closed window win-1 on rpi'
+expect_stderr_contains 'not in the local repo'
+expect_stderr_contains 'subagent fetch'
+expect_stderr_contains 'then `subagent close'
+checks=$((checks + 1))
+[ -f "$fixture_state/subagent/windows/win-1" ] || fail "refused remote close dropped the record"
+checks=$((checks + 1))
+[ -d "$fixture_remote_home/personal/work-widget" ] || fail "refused remote close removed the worktree"
+checks=$((checks + 1))
+if ! git -C "$fixture_remote_home/work" show-ref --verify --quiet refs/heads/widget; then
+    fail "refused remote close removed the branch"
+fi
+checks=$((checks + 1))
+if git -C "$fixture_home/work" cat-file -e "${unfetched_tip}^{commit}" 2>/dev/null; then
+    fail "refused remote close fetched the unfetched commit"
+fi
+run_subagent fetch "$unfetched_name" </dev/null
+expect_status 0
+run_subagent close "$unfetched_name" </dev/null
+expect_status 0
+checks=$((checks + 1))
+[ ! -e "$fixture_remote_home/personal/work-widget" ] || fail "close after fetch left the remote worktree"
+
+# --- ls lists local records and every Host over ssh, tagged with its Host ---
+new_remote_fixture
+run_subagent launch --host rpi --stage build --item widget --cwd "$SG_CWD" <<'BRIEF'
+Build the remote widget.
+BRIEF
+expect_status 0
+ls_name=$(printf '%s' "$output" | python3 -c 'import json, sys; print(json.load(sys.stdin)["name"])')
+mkdir -p "$fixture_remote_home/.local/state/subagent/windows"
+printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' \
+    "$fixture_remote_home/work" "block:test" subagent-build-onhost build remoteitem \
+    recado://local/host-manager '' win-host-1 \
+    > "$fixture_remote_home/.local/state/subagent/windows/win-host-1"
+run_subagent ls
+expect_status 0
+expect_contains "$ls_name"
+expect_contains 'subagent-build-onhost'
+checks=$((checks + 1))
+printf '%s\n' "$output" | grep -F -- "$ls_name" | awk '{print $NF}' | grep -Fx rpi >/dev/null ||
+    fail "expected local remote-launch row tagged rpi; got:\n$output"
+checks=$((checks + 1))
+printf '%s\n' "$output" | grep -F -- 'subagent-build-onhost' | awk '{print $NF}' | grep -Fx rpi >/dev/null ||
+    fail "expected remote Host row tagged rpi; got:\n$output"
+
+# --- ls still exits 0 and names an unreachable Host -------------------------
+new_remote_fixture
+write_window_record win-1 subagent-build-local win-1
+fixture_ssh_fail_target=vieitesrpi
+run_subagent ls
+expect_status 0
+expect_contains 'subagent-build-local'
+expect_contains 'rpi unreachable'
+checks=$((checks + 1))
+printf '%s\n' "$output" | grep -Fx 'rpi unreachable' >/dev/null ||
+    fail "expected one exact 'rpi unreachable' line; got:\n$output"
 
 rm -rf "$fixture_tmp"
 

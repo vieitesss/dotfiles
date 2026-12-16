@@ -7,7 +7,8 @@
 #   subagent launch [--host HOST] [--stage STAGE [--axis AXIS]] --item ITEM [--cwd DIR]
 #                   [--harness HARNESS] [--model ROLE|MODEL] [--effort EFFORT] < BRIEF
 #   subagent wait WINDOW|NAME [--idle-seconds N] [--stall-seconds N]
-#   subagent close WINDOW|NAME
+#   subagent fetch NAME
+#   subagent close WINDOW|NAME|recado://HOST/.../<name>
 #   subagent ls
 #   subagent cap [N|off]
 #
@@ -108,15 +109,26 @@ Usage:
       prints nothing and writes nothing, and would otherwise be waited on
       forever.
 
-  subagent close WINDOW|NAME|recado://.../<name>
+  subagent fetch NAME
+      Fetch a remote Subagent's branch from its Host into the local main checkout
+      as a local branch of the same name, and copy its report back. A local
+      Subagent says so and exits 0.
+
+  subagent close WINDOW|NAME|recado://HOST/.../<name>
       Close the Subagent's Rex window, then stop the processes the window
       left running in its worktree (SIGINT, then SIGTERM after 3 seconds),
       printing every pid and command it stopped. Only that window's own process tree is stopped.
+      A remote Subagent closes through rex -S HOST, then its remote worktree and
+      branch are removed; removal is refused while the branch has commits not
+      in the local repo. recado://HOST/<name> is accepted for a known remote
+      Host; unknown hosts are rejected.
 
   subagent ls
-      List every open Subagent on this machine: name, Stage (- when ad-hoc),
-      item, window, caller, and cwd. Subagents whose agent exited drop off;
-      Rex windows titled subagent-* with no record show flagged untracked.
+      List every open Subagent on this machine, then every Host in machines.toml
+      over ssh: name, Stage (- when ad-hoc), item, window, caller, cwd, and Host.
+      Subagents whose agent exited drop off; Rex windows titled subagent-* with
+      no record show flagged untracked. An unreachable Host prints
+      `HOST unreachable`, and ls still exits 0.
 
   subagent cap [N|off]
       Print, set, or clear the machine-wide cap on open Stage Subagents.
@@ -349,15 +361,15 @@ subagent_state_dir() {
     esac
 }
 
-resolve_window() { # resolve_window TARGET: window id, Subagent name, or recado://local/<name>
+resolve_window() { # resolve_window TARGET: window id, Subagent name, or recado://HOST/<name>
     rw_target=$1
     [ -n "$rw_target" ] || return 1
     rw_name=$rw_target
+    rw_explicit_host=
     case $rw_target in
         recado://*)
             rw_rest=${rw_target#recado://}
             rw_host=${rw_rest%%/*}
-            [ "$rw_host" = local ] || return 1
             case $rw_rest in
                 */*) rw_name=${rw_rest#*/} ;;
                 *) return 1 ;;
@@ -365,6 +377,15 @@ resolve_window() { # resolve_window TARGET: window id, Subagent name, or recado:
             case $rw_name in
                 '' | */) return 1 ;;
             esac
+            if [ "$rw_host" = local ]; then
+                rw_explicit_host=local
+            else
+                [ -n "$rw_host" ] || return 1
+                command -v ssh >/dev/null 2>&1 || return 1
+                machine_lookup "$rw_host" || return 1
+                [ "$machine_kind" = ssh ] || return 1
+                rw_explicit_host=$rw_host
+            fi
             ;;
     esac
     [ -n "$rw_name" ] || return 1
@@ -374,6 +395,9 @@ resolve_window() { # resolve_window TARGET: window id, Subagent name, or recado:
         rw_id=$(sed -n 8p "$rw_file")
         [ -n "$rw_id" ] || rw_id=$(printf '%s' "${rw_file##*/}" | sed 's/^window_/window:/')
         rw_record_name=$(sed -n 3p "$rw_file")
+        rw_record_host=$(sed -n 9p "$rw_file")
+        [ -n "$rw_record_host" ] || rw_record_host=local
+        [ -z "$rw_explicit_host" ] || [ "$rw_explicit_host" = "$rw_record_host" ] || continue
         if [ -n "$rw_id" ] && [ "$rw_target" = "$rw_id" ]; then
             printf '%s\n' "$rw_id"
             return 0
@@ -390,10 +414,10 @@ window_state_file() { # window_state_file WINDOW
     printf '%s/%s\n' "$(subagent_state_dir)" "$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')"
 }
 
-record_window_state() { # record_window_state WINDOW CWD BLOCK NAME STAGE ITEM CALLER REPORT HOST
+record_window_state() { # record_window_state WINDOW CWD BLOCK NAME STAGE ITEM CALLER REPORT HOST REMOTE_REPORT
     rs_file=$(window_state_file "$1")
     mkdir -p "${rs_file%/*}" || return 0
-    printf '%s\n' "$2" "$3" "$4" "$5" "$6" "$7" "$8" "$1" "${9:-local}" >"$rs_file.$$" && mv "$rs_file.$$" "$rs_file"
+    printf '%s\n' "$2" "$3" "$4" "$5" "$6" "$7" "$8" "$1" "${9:-local}" "${10:-}" >"$rs_file.$$" && mv "$rs_file.$$" "$rs_file"
 }
 
 subagent_home() { # the folder above the window records: the cap and the launch lock
@@ -435,9 +459,11 @@ open_records() {
         or_name=$(sed -n 3p "$or_file")
         [ -n "$or_name" ] || continue
         still_alive "$(sed -n 2p "$or_file")" || continue
-        printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$or_name" "$(sed -n 4p "$or_file")" \
+        or_host=$(sed -n 9p "$or_file")
+        [ -n "$or_host" ] || or_host=local
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$or_name" "$(sed -n 4p "$or_file")" \
             "$(sed -n 5p "$or_file")" "$(sed -n 6p "$or_file")" "${or_file##*/}" \
-            "$(sed -n 1p "$or_file")"
+            "$(sed -n 1p "$or_file")" "$or_host"
     done
 }
 
@@ -469,18 +495,19 @@ untracked_records() { # untracked_records: Rex subagent-* windows with no record
         if [ -f "$(window_state_file "$ur_window")" ]; then
             continue
         fi
-        printf '%s\t-\t-\t-\t%s\t-\tuntracked\n' "$ur_label" "$ur_window"
+        printf '%s\t-\t-\t-\t%s\t-\tlocal\tuntracked\n' "$ur_label" "$ur_window"
     done
 }
 
 print_records() { # print_records: records on stdin as aligned columns
-    while IFS=$'\t' read -r r_name r_stage r_item r_caller r_window r_cwd r_note; do
+    while IFS=$'\t' read -r r_name r_stage r_item r_caller r_window r_cwd r_host r_note; do
+        [ -n "${r_host:-}" ] || r_host=local
         if [ -n "${r_note:-}" ]; then
-            printf '%-26s %-14s %-18s %-10s %s  %s  %s\n' \
-                "$r_name" "$r_stage" "$r_item" "$r_window" "$r_caller" "$r_cwd" "$r_note"
+            printf '%-26s %-14s %-18s %-10s %s  %s  %s  %s\n' \
+                "$r_name" "$r_stage" "$r_item" "$r_window" "$r_caller" "$r_cwd" "$r_note" "$r_host"
         else
-            printf '%-26s %-14s %-18s %-10s %s  %s\n' \
-                "$r_name" "$r_stage" "$r_item" "$r_window" "$r_caller" "$r_cwd"
+            printf '%-26s %-14s %-18s %-10s %s  %s  %s\n' \
+                "$r_name" "$r_stage" "$r_item" "$r_window" "$r_caller" "$r_cwd" "$r_host"
         fi
     done
 }
@@ -581,6 +608,21 @@ machine_lookup() { # machine_lookup HOST: set machine_kind and machine_target fr
         esac
     done <"$ml_file"
     [ -n "$machine_kind" ] && [ -n "$machine_target" ]
+}
+
+machine_hosts() { # machine_hosts: every [machines.NAME] section in recado's machines.toml
+    mh_file=${XDG_CONFIG_HOME:-$HOME/.config}/recado/machines.toml
+    [ -f "$mh_file" ] || return 0
+    while IFS= read -r mh_line || [ -n "$mh_line" ]; do
+        mh_trim=$(printf '%s' "$mh_line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+        case $mh_trim in
+            \[machines.*\])
+                mh_name=${mh_trim#'[machines.'}
+                mh_name=${mh_name%']'}
+                [ -n "$mh_name" ] && printf '%s\n' "$mh_name"
+                ;;
+        esac
+    done <"$mh_file"
 }
 
 remote_ssh() { # remote_ssh SCRIPT: run SCRIPT on the launch target with local bins on PATH
@@ -710,6 +752,52 @@ printf '%s\n' \"\$report\""
     remote_ssh "$rpr_script"
 }
 
+remote_host_validate() { # remote_host_validate HOST: die unless HOST is a known ssh machine; set remote_target
+    rhv_host=$1
+    command -v ssh >/dev/null 2>&1 || die "ssh is not on PATH; $rhv_host needs ssh"
+    machine_lookup "$rhv_host" ||
+        die "unknown host: $rhv_host (not a recado ssh machine in ${ml_file:-machines.toml})"
+    [ "$machine_kind" = ssh ] ||
+        die "host $rhv_host is not an ssh machine in recado machines.toml (kind: ${machine_kind:-unset})"
+    case $machine_target in
+        '' | -*) die "host $rhv_host has an unusable ssh target: ${machine_target:-<empty>}" ;;
+    esac
+    remote_target=$machine_target
+    remote_home=
+}
+
+local_main_for() { # local_main_for REPORT_HINT: local main checkout from PWD or the report path
+    lmf_main=$(main_checkout "$PWD")
+    if [ -z "$lmf_main" ]; then
+        case ${1:-} in
+            */.agents/reports/*)
+                lmf_cand=${1%/.agents/reports/*}
+                if git -C "$lmf_cand" rev-parse --git-dir >/dev/null 2>&1; then
+                    lmf_main=$lmf_cand
+                fi
+                ;;
+        esac
+    fi
+    [ -n "$lmf_main" ] || return 1
+    printf '%s\n' "$lmf_main"
+}
+
+remote_worktree_info() { # remote_worktree_info WT BRANCH: set rwi_status, rwi_repo, rwi_tip
+    rwi_wt=$1
+    rwi_branch=$2
+    rwi_out=$(remote_ssh "wt=$(q "$rwi_wt")
+branch=$(q "$rwi_branch")
+if [ ! -d \"\$wt\" ]; then printf 'wt-missing\\n\\n\\n'; exit 0; fi
+common=\$(git -C \"\$wt\" rev-parse --git-common-dir 2>/dev/null) || { printf 'not-git\\n\\n\\n'; exit 0; }
+case \$common in /*) ;; *) common=\"\$wt/\$common\" ;; esac
+repo=\$(CDPATH='' cd \"\$common/..\" 2>/dev/null && pwd -P) || { printf 'not-git\\n\\n\\n'; exit 0; }
+tip=\$(git -C \"\$wt\" rev-parse --verify \"refs/heads/\$branch^{commit}\" 2>/dev/null) || { printf 'no-branch\\n%s\\n\\n' \"\$repo\"; exit 0; }
+printf 'ok\\n%s\\n%s\\n' \"\$repo\" \"\$tip\"") || return 1
+    rwi_status=$(printf '%s\n' "$rwi_out" | sed -n 1p)
+    rwi_repo=$(printf '%s\n' "$rwi_out" | sed -n 2p)
+    rwi_tip=$(printf '%s\n' "$rwi_out" | sed -n 3p)
+}
+
 # ------------------------------------------------------------------ launch
 
 cmd_launch() {
@@ -727,6 +815,7 @@ cmd_launch() {
     override_effort_set=0
     host=local
     launch_remote=0
+    remote_report=
     launch_rex_server=
     fallback_from=
     fallback_to=
@@ -985,21 +1074,23 @@ $(printf '%s\n' "$open_stage" | print_records)"
         report_name=$item
     fi
 
-    if [ "$launch_remote" -eq 1 ]; then
-        report=$(remote_prepare_report "$launch_main/.agents/reports" "$report_name") ||
-            die "cannot prepare report directory on $host"
-    else
-        report_dir="$main/.agents/reports"
-        report=$report_dir/$report_name.md
-        if [ -e "$report" ]; then
-            round=2
-            while [ -e "$report_dir/$report_name-r$round.md" ]; do
-                round=$((round + 1))
-            done
-            report=$report_dir/$report_name-r$round.md
-        fi
-        mkdir -p "$report_dir"
+    report_dir="$main/.agents/reports"
+    report=$report_dir/$report_name.md
+    if [ -e "$report" ]; then
+        round=2
+        while [ -e "$report_dir/$report_name-r$round.md" ]; do
+            round=$((round + 1))
+        done
+        report=$report_dir/$report_name-r$round.md
     fi
+    if [ "$launch_remote" -eq 1 ]; then
+        remote_report=$(remote_prepare_report "$launch_main/.agents/reports" "$report_name") ||
+            die "cannot prepare report directory on $host"
+    fi
+    mkdir -p "$report_dir"
+
+    report_write=$report
+    [ "$launch_remote" -eq 0 ] || report_write=$remote_report
 
     send_cmd="recado send \"\$RECADO_MANAGER\" --kind complete"
     send_cmd="$send_cmd --meta $(q "item=$item")"
@@ -1017,7 +1108,7 @@ Read and follow these skills:
 $skills"
     fi
     prompt="$prompt
-Write your full report to $report; the completion report is one line pointing at it.
+Write your full report to $report_write; the completion report is one line pointing at it.
 Report through recado to $manager (\`\$RECADO_MANAGER\` in your environment). Its send and ask commands below are the complete route. Ask if the reporting command fails.
 Run these exact commands to report and to ask (the address and tag are already filled in; never retype them):
 $send_cmd \"[$(dq "$tag")] TASK COMPLETE: <one line>\"
@@ -1092,7 +1183,7 @@ print(json.load(sys.stdin)["window_id"])') || die "cannot read rex window new ou
     block=$(printf '%s' "$created" | python3 -c 'import json, sys
 print(json.load(sys.stdin)["block_ids"][0])') || die "cannot read rex window new output: $created"
     printf '[subagent] %s window %s block %s\n' "$name" "$window" "$block" >&2
-    record_window_state "$window" "$launch_cwd" "$block" "$name" "${stage_label:--}" "$item" "$manager" "$report" "$launch_host" ||
+    record_window_state "$window" "$launch_cwd" "$block" "$name" "${stage_label:--}" "$item" "$manager" "$report" "$launch_host" "$remote_report" ||
         printf '[subagent] cannot record %s; close cannot reap it\n' "$window" >&2
     release_lock
     trap - EXIT
@@ -1135,7 +1226,171 @@ print(json.dumps(out, separators=(",", ":")))' \
         "$fallback_from" "$fallback_to" "$fallback_reason"
 }
 
+# ------------------------------------------------------------------- fetch
+
+cmd_fetch() {
+    [ $# -eq 1 ] || die "fetch needs exactly one NAME"
+    fetch_window=$(resolve_window "$1") || die "no Subagent or window named $1"
+    fetch_state=$(window_state_file "$fetch_window")
+    fetch_host=$(sed -n 9p "$fetch_state")
+    [ -n "$fetch_host" ] || fetch_host=local
+    fetch_name=$(sed -n 3p "$fetch_state")
+    if [ "$fetch_host" = local ]; then
+        printf '[subagent] %s is local; nothing to fetch\n' "$fetch_name" >&2
+        return 0
+    fi
+    fetch_report_local=$(sed -n 7p "$fetch_state")
+    fetch_report_remote=$(sed -n 10p "$fetch_state")
+    fetch_wt=$(sed -n 1p "$fetch_state")
+    fetch_branch=$(sed -n 5p "$fetch_state")
+    [ -n "$fetch_wt" ] && [ -n "$fetch_branch" ] ||
+        die "incomplete remote window state for $fetch_window"
+    remote_host_validate "$fetch_host"
+    fetch_local=$(local_main_for "$fetch_report_local") ||
+        die "cannot find the local main checkout; run fetch from inside the local git repo"
+    remote_worktree_info "$fetch_wt" "$fetch_branch" ||
+        die "ssh $fetch_host failed while reading $fetch_wt"
+    case $rwi_status in
+        ok) ;;
+        wt-missing) die "remote worktree on $fetch_host is gone: $fetch_wt" ;;
+        not-git) die "remote worktree on $fetch_host is not a git checkout: $fetch_wt" ;;
+        no-branch) die "remote branch $fetch_branch not found in $fetch_wt on $fetch_host" ;;
+        *) die "ssh $fetch_host returned unexpected status '$rwi_status' for $fetch_wt" ;;
+    esac
+    if ! GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh -o BatchMode=yes -o ConnectTimeout=10}" \
+        git -C "$fetch_local" fetch "$machine_target:$rwi_repo" "refs/heads/$fetch_branch" >&2; then
+        die "git fetch from $fetch_host failed for branch $fetch_branch"
+    fi
+    fetch_remote_commit=$(git -C "$fetch_local" rev-parse --verify 'FETCH_HEAD^{commit}' 2>/dev/null) ||
+        die "git fetch from $fetch_host did not give a commit for branch $fetch_branch"
+    fetch_local_commit=$(git -C "$fetch_local" rev-parse --verify "refs/heads/$fetch_branch^{commit}" 2>/dev/null) || fetch_local_commit=
+    if [ -n "$fetch_local_commit" ]; then
+        if [ "$fetch_local_commit" = "$fetch_remote_commit" ]; then
+            printf '[subagent] local branch %s already matches %s/%s\n' "$fetch_branch" "$fetch_host" "$fetch_branch" >&2
+        elif git -C "$fetch_local" merge-base --is-ancestor "$fetch_local_commit" "$fetch_remote_commit" 2>/dev/null; then
+            git -C "$fetch_local" update-ref "refs/heads/$fetch_branch" "$fetch_remote_commit" "$fetch_local_commit" ||
+                die "cannot fast-forward local branch $fetch_branch in $fetch_local"
+            printf '[subagent] fast-forwarded local branch %s to %s\n' "$fetch_branch" "$fetch_remote_commit" >&2
+        elif git -C "$fetch_local" merge-base --is-ancestor "$fetch_remote_commit" "$fetch_local_commit" 2>/dev/null; then
+            printf '[subagent] local branch %s already contains %s/%s\n' "$fetch_branch" "$fetch_host" "$fetch_branch" >&2
+        else
+            die "local branch $fetch_branch has diverged from $fetch_host/$fetch_branch (local $fetch_local_commit, remote $fetch_remote_commit); refusing to force-update it"
+        fi
+    else
+        git -C "$fetch_local" update-ref "refs/heads/$fetch_branch" "$fetch_remote_commit" ||
+            die "cannot create local branch $fetch_branch in $fetch_local"
+        printf '[subagent] created local branch %s at %s\n' "$fetch_branch" "$fetch_remote_commit" >&2
+    fi
+    if [ -n "$fetch_report_remote" ] && [ -n "$fetch_report_local" ]; then
+        fetch_tmp=$(mktemp "${TMPDIR:-/tmp}/subagent-report.XXXXXX") || die "cannot create a temporary report file"
+        fetch_copy_status=0
+        remote_ssh "if [ -f $(q "$fetch_report_remote") ]; then cat $(q "$fetch_report_remote"); else exit 3; fi" >"$fetch_tmp" ||
+            fetch_copy_status=$?
+        if [ "$fetch_copy_status" -eq 0 ]; then
+            mkdir -p "${fetch_report_local%/*}" || {
+                rm -f "$fetch_tmp"
+                die "cannot create report directory ${fetch_report_local%/*}"
+            }
+            mv "$fetch_tmp" "$fetch_report_local" || {
+                rm -f "$fetch_tmp"
+                die "cannot write report to $fetch_report_local"
+            }
+            printf '[subagent] copied report to %s\n' "$fetch_report_local" >&2
+        else
+            rm -f "$fetch_tmp"
+            if [ "$fetch_copy_status" -eq 3 ]; then
+                printf '[subagent] no report on %s at %s\n' "$fetch_host" "$fetch_report_remote" >&2
+            else
+                die "cannot copy report from $fetch_host"
+            fi
+        fi
+    fi
+}
+
 # ------------------------------------------------------------------- close
+
+close_remote_subagent() { # close_remote_subagent WINDOW STATE_FILE HOST REX_CMD
+    crw_window=$1
+    crw_state=$2
+    crw_host=$3
+    crw_rex=$4
+    crw_name=$(sed -n 3p "$crw_state")
+    [ -n "$crw_name" ] || crw_name=$crw_window
+    crw_wt=$(sed -n 1p "$crw_state")
+    crw_branch=$(sed -n 5p "$crw_state")
+    crw_report=$(sed -n 7p "$crw_state")
+
+    crw_status=0
+    crw_output=$("$crw_rex" -S "$crw_host" --autostart=false window close "$crw_window" 2>&1) || crw_status=$?
+    if [ "$crw_status" -eq 0 ]; then
+        printf '[subagent] closed window %s on %s\n' "$crw_window" "$crw_host" >&2
+    elif [ "$crw_status" -eq 3 ] &&
+        printf '%s' "$crw_output" | grep -Eqi 'window target .*not found'; then
+        printf '[subagent] window %s on %s is already gone\n' "$crw_window" "$crw_host" >&2
+    else
+        printf '[subagent] rex could not close window %s on %s: %s\n' "$crw_window" "$crw_host" "$crw_output" >&2
+        printf '[subagent] kept record %s; stopped nothing\n' "$crw_state" >&2
+        return 1
+    fi
+
+    if [ -z "$crw_wt" ] || [ -z "$crw_branch" ]; then
+        printf '[subagent] remote worktree or branch missing from %s; kept record %s\n' "$crw_state" "$crw_state" >&2
+        return 1
+    fi
+    remote_host_validate "$crw_host"
+    if ! remote_worktree_info "$crw_wt" "$crw_branch"; then
+        printf '[subagent] ssh %s failed while checking %s; kept record %s\n' "$crw_host" "$crw_wt" "$crw_state" >&2
+        return 1
+    fi
+    case $rwi_status in
+        wt-missing)
+            printf '[subagent] remote worktree %s on %s is already gone\n' "$crw_wt" "$crw_host" >&2
+            rm -f "$crw_state"
+            return 0
+            ;;
+        not-git)
+            printf '[subagent] remote path %s on %s is not a git checkout; kept record %s\n' "$crw_wt" "$crw_host" "$crw_state" >&2
+            return 1
+            ;;
+        no-branch) ;;
+        ok)
+            crw_local=$(local_main_for "$crw_report") || {
+                printf '[subagent] cannot find the local repo to check remote branch %s; kept remote worktree %s, branch %s and record %s\n' "$crw_branch" "$crw_wt" "$crw_branch" "$crw_state" >&2
+                return 1
+            }
+            if ! git -C "$crw_local" cat-file -e "${rwi_tip}^{commit}" 2>/dev/null; then
+                printf '[subagent] remote branch %s on %s has commits not in the local repo (%s); kept remote worktree %s, branch %s and record %s\n' "$crw_branch" "$crw_host" "$rwi_tip" "$crw_wt" "$crw_branch" "$crw_state" >&2
+                printf '[subagent] run `subagent fetch %s`, then `subagent close %s` again\n' "$crw_name" "$crw_name" >&2
+                return 1
+            fi
+            ;;
+        *)
+            printf "[subagent] ssh %s returned unexpected status '%s' for %s; kept record %s\n" "$crw_host" "$rwi_status" "$crw_wt" "$crw_state" >&2
+            return 1
+            ;;
+    esac
+
+    crw_repo=$rwi_repo
+    if [ "$rwi_status" = no-branch ]; then
+        crw_cleanup="git -C $(q "$crw_repo") worktree remove --force $(q "$crw_wt")"
+    else
+        crw_cleanup="git -C $(q "$crw_repo") worktree remove --force $(q "$crw_wt") && git -C $(q "$crw_repo") branch -D $(q "$crw_branch")"
+    fi
+    crw_clean_err=0
+    crw_clean_out=$(remote_ssh "$crw_cleanup" 2>&1) || crw_clean_err=$?
+    if [ "$crw_clean_err" -ne 0 ]; then
+        printf '[subagent] could not remove remote worktree %s or branch %s on %s: %s\n' "$crw_wt" "$crw_branch" "$crw_host" "$crw_clean_out" >&2
+        printf '[subagent] kept record %s\n' "$crw_state" >&2
+        return 1
+    fi
+    rm -f "$crw_state"
+    if [ "$rwi_status" = no-branch ]; then
+        printf '[subagent] removed remote worktree %s on %s (branch %s was already gone)\n' "$crw_wt" "$crw_host" "$crw_branch" >&2
+    else
+        printf '[subagent] removed remote worktree %s and branch %s on %s\n' "$crw_wt" "$crw_branch" "$crw_host" >&2
+    fi
+    return 0
+}
 
 # A process that outlives its Rex window still belongs to the window's process
 # tree, and still has its cwd inside the worktree. Both are required, so closing
@@ -1377,6 +1632,14 @@ cmd_close() {
     [ $# -eq 1 ] || die "close needs exactly one WINDOW"
     window=$(resolve_window "$1") || die "no Subagent or window named $1"
     rex_cmd=$(find_rex) || die "rex not found on PATH or in REX_BIN_DIR"
+    close_state_file=$(window_state_file "$window")
+    close_host=
+    [ -f "$close_state_file" ] && close_host=$(sed -n 9p "$close_state_file")
+    [ -n "$close_host" ] || close_host=local
+    if [ "$close_host" != local ]; then
+        close_remote_subagent "$window" "$close_state_file" "$close_host" "$rex_cmd" || return 1
+        return 0
+    fi
 
     # Snapshot the window's process tree before Rex tears the window down.
     worktree=
@@ -1651,6 +1914,32 @@ cmd_ls() {
     [ $# -eq 0 ] || die "ls takes no arguments"
     rex_cmd=$(find_rex) || die "rex not found on PATH or in REX_BIN_DIR"
     { open_records; untracked_records; } | print_records
+    machine_hosts | while IFS= read -r ls_host; do
+        [ -n "$ls_host" ] || continue
+        machine_lookup "$ls_host" || continue
+        [ "$machine_kind" = ssh ] || continue
+        remote_target=$machine_target
+        remote_home=
+        ls_script="state=\"\$HOME/.local/state/subagent/windows\"
+for f in \"\$state\"/*; do
+    [ -f \"\$f\" ] || continue
+    n=\$(sed -n 3p \"\$f\")
+    [ -n \"\$n\" ] || continue
+    printf '%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' \"\$(sed -n 2p \"\$f\")\" \"\$n\" \"\$(sed -n 4p \"\$f\")\" \"\$(sed -n 5p \"\$f\")\" \"\$(sed -n 6p \"\$f\")\" \"\${f##*/}\" \"\$(sed -n 1p \"\$f\")\"
+done
+exit 0"
+        if ! ls_rows=$(remote_ssh "$ls_script" 2>/dev/null); then
+            printf '%s unreachable\n' "$ls_host"
+            continue
+        fi
+        [ -n "$ls_rows" ] || continue
+        printf '%s\n' "$ls_rows" | while IFS=$'\t' read -r ls_block ls_name ls_stage ls_item ls_caller ls_window ls_cwd; do
+            [ -n "$ls_name" ] || continue
+            launch_rex_server=$ls_host
+            still_alive "$ls_block" || continue
+            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$ls_name" "$ls_stage" "$ls_item" "$ls_caller" "$ls_window" "$ls_cwd" "$ls_host"
+        done | print_records
+    done
 }
 
 cmd_cap() {
@@ -1684,6 +1973,7 @@ case $command_name in
         ;;
     launch) cmd_launch "$@" ;;
     wait) cmd_wait "$@" ;;
+    fetch) cmd_fetch "$@" ;;
     close) cmd_close "$@" ;;
     ls) cmd_ls "$@" ;;
     cap) cmd_cap "$@" ;;
