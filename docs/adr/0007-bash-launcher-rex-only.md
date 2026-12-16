@@ -64,3 +64,6 @@ keeps its routing rule; its update note says how launching now works.
 > `writing-for-agents unslop` for Write, and `interrogate` for Review's `break`
 > axis (other Review axes keep `review`). Model profiles are unchanged except
 > the writer profile now uses `medium` effort.
+
+> Update (2026-12-16): [ADR 0010](0010-subagents-placed-across-hosts-by-load.md) allows remote
+> Hosts chosen by Placement; the "local only" clause no longer holds.

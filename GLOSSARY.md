@@ -46,6 +46,10 @@ _Avoid_: Supervisor, parent, orchestrator
 An agent launched in its own session to run one Stage of a Work Item (under a Manager) or an ad-hoc task and report back; it never delegates.
 _Avoid_: Child, worker, delegate
 
+**Placement**:
+The choice of which Host runs the next Subagent, made at launch from each Host's measured load and memory.
+_Avoid_: Load balancing, scheduling, dispatch
+
 **Work Item**:
 One thing to deliver in a session, small enough to pass through the Stages on its own.
 _Avoid_: Task, ticket, job
