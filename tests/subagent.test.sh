@@ -2526,6 +2526,28 @@ checks=$((checks + 1))
 local_after=$(git -C "$fixture_home/work" rev-parse refs/heads/widget)
 [ "$local_after" = "$local_before" ] || fail "diverged local branch moved from $local_before to $local_after"
 
+# --- fetch refuses to move a branch checked out in a linked worktree --------
+new_remote_fixture
+run_subagent launch --host rpi --stage build --item widget --cwd "$SG_CWD" <<'BRIEF'
+Build the remote widget.
+BRIEF
+expect_status 0
+worktree_name=$(printf '%s' "$output" | python3 -c 'import json, sys; print(json.load(sys.stdin)["name"])')
+linked_base=$(git -C "$fixture_home/work" rev-parse HEAD)
+git -C "$fixture_home/work" worktree add -q -b widget "$fixture_tmp/linked-widget" "$linked_base"
+linked_widget=$(CDPATH='' cd "$fixture_tmp/linked-widget" && pwd -P)
+linked_before=$(git -C "$fixture_home/work" rev-parse refs/heads/widget)
+git -C "$fixture_remote_home/personal/work-widget" -c user.email=subagent@test -c user.name=subagent \
+    commit -q --allow-empty -m remote-work
+run_subagent fetch "$worktree_name" </dev/null
+expect_nonzero
+expect_stderr_contains "$linked_widget"
+expect_stderr_contains 'checked out'
+checks=$((checks + 1))
+linked_after=$(git -C "$fixture_home/work" rev-parse refs/heads/widget)
+[ "$linked_after" = "$linked_before" ] ||
+    fail "fetch moved a branch checked out in $linked_widget from $linked_before to $linked_after"
+
 # --- close on a remote Subagent cleans up its window, worktree and branch ---
 new_remote_fixture
 run_subagent launch --host rpi --stage build --item widget --cwd "$SG_CWD" <<'BRIEF'
