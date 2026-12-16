@@ -1,0 +1,9 @@
+# Not mise/config.toml: mise loads that name as a project config in any
+# directory, raising an untrusted-config error in every dotfiles worktree.
+[settings]
+# Worktrees of every project are created under ~/personal; trust them without a prompt.
+trusted_config_paths = ["~/personal"]
+
+[tools]
+# Fallback for shells outside a project that pins its own version.
+node = "24"
