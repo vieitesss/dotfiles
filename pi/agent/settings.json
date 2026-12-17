@@ -2,7 +2,7 @@
   "lastChangelogVersion": "1.10.0",
   "hideThinkingBlock": true,
   "defaultProvider": "anthropic",
-  "defaultModel": "claude-opus-5-5",
+  "defaultModel": "claude-sonnet-5-5",
   "defaultThinkingLevel": "max",
   "packages": [
     "npm:@ff-labs/pi-fff",
@@ -22,7 +22,8 @@
     "openai-codex/gpt-6-sol": "medium",
     "anthropic/claude-opus-5-5": "medium",
     "anthropic/claude-fable-5-2": "low",
-    "github-copilot/claude-opus-5.5": "medium"
+    "github-copilot/claude-opus-5.5": "medium",
+    "anthropic/claude-sonnet-5-5": "high"
   },
   "enableInstallTelemetry": false,
   "quietStartup": false,

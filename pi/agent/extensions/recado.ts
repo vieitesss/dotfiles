@@ -1,10 +1,4 @@
 // recado-shim: "5"
-/**
- * recado's Pi extension: turns recado messages into user turns and reports the
- * session and turn lifecycle to `recado hook pi ...`.
- *
- * Installed by "recado skill setup"; remove it with "recado skill remove".
- */
 import { execFile, type ExecFileException } from "node:child_process";
 import * as fs from "node:fs";
 import * as net from "node:net";
@@ -12,13 +6,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-// hookTimeout bounds one call to recado. A hook runs on Pi's event loop, the
-// thread the human types on, so a wedged CLI would freeze the session; a call
-// that runs out counts as a failed hook, which the session is told about and
-// which hands no message over.
 const hookTimeout = 5_000;
 
-// stateDir mirrors recado's state root: $RECADO_STATE_DIR, else XDG state.
 function stateDir(): string {
 	if (process.env.RECADO_STATE_DIR) return process.env.RECADO_STATE_DIR;
 	const base = process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state");
@@ -41,8 +30,6 @@ function ownedDir(dir: string): void {
 const launcherAddr =
 	!process.env.RECADO_HARNESS || process.env.RECADO_HARNESS === "pi" ? process.env.RECADO_ADDR : undefined;
 
-// agentID is the launcher's RECADO_ADDR when it set one, else the session id
-// lowercased into recado's id charset.
 function agentID(ctx: ExtensionContext): string {
 	if (launcherAddr) return launcherAddr.slice(launcherAddr.lastIndexOf("/") + 1);
 	const raw = ctx.sessionManager.getSessionId() || `pi-${process.pid}`;
@@ -50,16 +37,12 @@ function agentID(ctx: ExtensionContext): string {
 	return id || `pi-${process.pid}`;
 }
 
-// hookFailure says why a call to recado failed, for the notice the human reads.
 function hookFailure(err: ExecFileException, stderr: string): string {
 	if (err.code === "ENOENT") return "recado is not on PATH";
 	if (err.killed) return `recado did not answer within ${hookTimeout}ms`;
 	return stderr.trim() || err.message;
 }
 
-// hook runs one recado hook and returns the messages recado could not push
-// itself. It rejects with the reason when the hook failed or its answer is
-// unusable.
 function hook(event: string, sock?: string): Promise<string[]> {
 	const args = ["hook", "pi", event, "--json"];
 	if (sock) args.push("--endpoint", sock);
@@ -77,8 +60,6 @@ function hook(event: string, sock?: string): Promise<string[]> {
 	});
 }
 
-// waiting is one message waiting for the session: its text, and the answer
-// recado is waiting on when recado pushed it over the socket.
 type waiting = { text: string; reply?: (ok: boolean, err?: string) => void };
 
 export default function (pi: ExtensionAPI) {
@@ -114,7 +95,6 @@ export default function (pi: ExtensionAPI) {
 		}
 	}
 
-	// report runs a hook and queues whatever the shim must deliver itself.
 	async function report(ctx: ExtensionContext, event: string, endpoint?: string) {
 		try {
 			const pending = await hook(event, endpoint);
