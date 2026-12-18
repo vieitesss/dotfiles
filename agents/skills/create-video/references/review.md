@@ -1,6 +1,6 @@
 # Review
 
-Two gates, both required: the **technical gate** proves the file is correct; the **aesthetic frame gate** proves it is worth watching. Run them on drafts, fix, and run them again on the final. Verdicts and fixes go to `work/review.md`. Commands run from the output root unless stated.
+Three gates, all required: the **technical gate** proves the file is correct; the **semantic gate** proves it says the right thing; the **aesthetic frame gate** proves it is worth watching. A render with wrong button text fails even if it looks good. Run them on drafts, fix, and run them again on the final. Verdicts and fixes go to `work/review.md`. Commands run from the output root unless stated.
 
 ## Technical gate
 
@@ -19,6 +19,21 @@ Two gates, both required: the **technical gate** proves the file is correct; the
 
 **Gate:** width x height and fps match the format; duration matches the renderer's resolved timeline and the plan within 0.1 s; an audio stream exists exactly when audio was planned; all stills were read; with audio, loudness holds and each key cue is observed or honestly reported.
 
+## Semantic gate
+
+Verify content, not only looks. List every text string in the brief and plan (`On screen` lines, labels, buttons, formulas), then read every still at full size and tick, in `work/review.md`:
+
+- [ ] Every brief text appears on screen.
+- [ ] Each appears exactly once where the plan puts it (no duplicated labels).
+- [ ] Each is spelled and cased exactly as in the brief, letter by letter.
+- [ ] No on-screen text is missing from the brief or plan (no invented labels, placeholder copy or model-made words).
+- [ ] Button, menu and UI text matches the source verbatim.
+- [ ] Numbers, units and formulas match the source.
+- [ ] Beat 1 shows the clean initial state: no warnings, errors or queues before the conflict beat.
+- [ ] Every element reads as what it is (a queue is a horizontal line of waiting tokens).
+
+**Gate:** every box is ticked; any miss is fixed and the affected stills re-captured.
+
 ## Aesthetic frame gate
 
 Build a contact sheet from the stills, cells at one third of the canvas width (a phone-size proxy):
@@ -33,6 +48,9 @@ Judge it as a stranger scrolling a feed, not as the author. For every cell, answ
 - **One hero?** The eye lands on one thing first, and it is the scene's planned hero.
 - **Legible at phone size?** Every line meant to be read is readable in the cell; anything smaller is clearly texture.
 - **Motion with intent?** Comparing a scene's settled still with its neighbours, the camera moved and elements arrived by different named techniques; everything floating up the same way fails.
+- **Camera moved?** Framing changes within every beat (scale, position or focus). A video whose camera never moves fails, however clean each frame looks. Large dead space in a settled cell is a framing failure.
+- **One visual language?** Every element matches the scene's line weight, fills and type, or the plan justifies the exception.
+- **Clean text entry?** Diagram text arrives row by row; no scrambled or glitching formulas or labels in any mid-transition cell.
 - **Postable?** Any settled cell could be posted alone. Mid-transition cells show a choreographed handoff (a morph, wipe or whip), never a muddy double exposure.
 - **Depth and color?** Layers separate; semantic colors keep their meaning across scenes.
 - **Silence decided?** Every silent stretch is in the audio plan; a silent cut feels twice as long.

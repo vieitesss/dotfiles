@@ -16,7 +16,7 @@ One pipeline: understand → storyboard → tools → compose → review → del
 | `plan` | Steps 1–2 | approved `video-plan.md` | repo, URL or brief |
 | `build` | Steps 3–6 | delivered `video.mp4` | an existing `video-plan.md` (its folder is the output root) |
 | `stills` | [`references/stills.md`](references/stills.md) | posters, thumbnails, social graphics, key frames | a brief or a plan |
-| `review` | Step 5 only | `work/review.md` with verdicts and fixes | an existing video or composition |
+| `review` | Step 5 only | `work/review.md` with verdicts and fixes (content and aesthetics) | an existing video or composition |
 
 Infer the mode from the request ("storyboard this" is `plan`, "make a LinkedIn graphic" is `stills`, "what's wrong with this video" is `review`). The split follows a hard boundary: **plan mode names intent and technique; build mode owns mechanics.** A plan says "mask reveal, slow push-in toward the deploy button"; only build decides easing curves, selectors, durations to the frame and runtime code.
 
@@ -27,7 +27,9 @@ These hold in every mode; the references deepen them, never relax them.
 - **Show the thing.** Real UI, copy, data and flows from the source; the product doing its job beats the product describing itself. Never abstract filler.
 - **Every frame postable.** Any frozen frame is worth sharing on its own: one hero, clear hierarchy, nothing half-built except mid-transition.
 - **Name the motion.** Every entrance, camera move and transition has a named technique from [`references/motion.md`](references/motion.md). "Animated" is not a direction; fade-and-rise on everything is a slide deck.
-- **Every scene has a camera.** Push-in, pan or rack focus guides the eye; a frame static for more than 3 s states its reason.
+- **The camera always moves.** Every beat declares its camera move in the storyboard (push-in, pull-back, pan, focus shift) and the build implements at least one move per beat; a video whose camera never moves fails review. Camera moves also fix dead space: frame tight on a compact start, pull back as elements separate, push in on the part that is acting. A static hold longer than 3 s inside a beat states its reason.
+- **One visual language.** Every element inherits the scene's style: in a dark precision scene a thought bubble is thin outlines and monospace symbols, not white cartoon fill. An element that needs a different style gets the reason written in the plan.
+- **Start at rest.** Beat 1 shows the system in its clean initial state; conflict (warnings, queues, errors) enters after, never from frame zero.
 - **Readable beats flashy.** One hero at large scale per scene, readable text at 28 px or larger at 1080p, and every line held long enough to read (the reading floor in [`references/storyboard.md`](references/storyboard.md)).
 - **Typeset text in code; generate only the visual.** Exact words, UI and logos are rendered by the composition; image and video models supply backgrounds, illustration and atmosphere ([`references/tools.md`](references/tools.md)).
 - **The hook lands in the first 2 s.** Plan it before anything else.
@@ -86,7 +88,7 @@ Paths in this skill are relative to the output root. Renderer commands run insid
 
 Write `video-plan.md` with the template and rules in [`references/storyboard.md`](references/storyboard.md); read the vocabulary sections of [`references/motion.md`](references/motion.md) to name each scene's camera, entrances and transition. Key frames for the hero scenes are optional and come from stills mode.
 
-**Gate:** every scene has all storyboard fields filled (hero, camera, entrance technique per element, transition, sound, hold check); the resolved duration equals the target; every text line meets the reading floor; every on-screen string traces to the source facts or is marked as authored copy; the audio plan names provenance and license per file; with `--voice`, the narration source is confirmed. In `plan` mode, the user approves the plan and the run stops here.
+**Gate:** every scene has all storyboard fields filled (hero, camera move, entrance technique per element, transition, sound, hold check); every beat declares at least one camera move; any element styled outside the plan's visual language has its reason written; S1 shows the clean initial state; the resolved duration equals the target; every text line meets the reading floor; every on-screen string traces to the source facts or is marked as authored copy; the audio plan names provenance and license per file; with `--voice`, the narration source is confirmed. In `plan` mode, the user approves the plan and the run stops here.
 
 ## Step 3: Choose the tools
 
@@ -106,9 +108,9 @@ Guides: use the installed official domain guides when present; otherwise fetch t
 
 ## Step 5: Review
 
-Run both gates in [`references/review.md`](references/review.md): the **technical gate** (renderer check, probe, loudness and cue sync) and the **aesthetic frame gate** (a contact sheet judged as a viewer, not the author). Fix and re-run until both hold; render the final `video.mp4` once the drafts pass.
+Run the three gates in [`references/review.md`](references/review.md): the **technical gate** (renderer check, probe, loudness and cue sync), the **semantic gate** (every brief text present once and spelled right, nothing invented) and the **aesthetic frame gate** (a contact sheet judged as a viewer, not the author). A render that looks good with wrong text fails. Fix and re-run until all three hold; render the final `video.mp4` once the drafts pass.
 
-**Gate:** both gates pass with their evidence in `work/` and verdicts in `work/review.md`. In `review` mode, deliver `work/review.md` and stop.
+**Gate:** all three gates pass with their evidence in `work/` and verdicts in `work/review.md`. In `review` mode, deliver `work/review.md` and stop.
 
 ## Step 6: Deliver
 

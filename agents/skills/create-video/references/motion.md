@@ -21,18 +21,26 @@ Every entrance names one technique. Mix them by role; fade-and-rise as the only 
 | Draw-on | strokes draw along their path | connectors, arrows, diagrams |
 | Simulated interaction | cursor, typing, toggles, state changes | the product in use |
 
+Text in technical diagrams (formulas, labels, check lists) enters clean: row by row, each row landing with its tick. No scramble, glitch or decode effects on formulas or labels; they make the exact words unreadable at the moment they matter.
+
 ## Camera
 
-Every scene has a camera; the camera decides where the eye goes.
+The camera always moves: every beat declares at least one move in the plan and the build implements it. The camera decides where the eye goes, and it is how dead space gets fixed instead of tolerated.
 
-- **Push-in:** slow scale 1.0 → about 1.06 over the scene, toward the hero.
+- **Push-in:** slow scale 1.0 → about 1.06 over the scene, toward the hero; push in on the part that is acting (a gate while its checks tick).
+- **Pull-back:** start tight on a compact layout and widen as elements separate, so the frame stays full.
 - **Pan:** travel across a diagram, table or terminal, landing on each part as it matters. Show a large diagram piece by piece; the whole view comes last, if at all.
-- **Rack focus:** blur the old subject, sharpen the new one.
-- **Static** longer than 3 s needs a reason written in the plan (a deadpan hold, a reading-heavy beat).
+- **Rack focus (focus shift):** blur the old subject, sharpen the new one.
+- **Static** longer than 3 s inside a beat needs a reason written in the plan (a deadpan hold, a reading-heavy beat); the beat still carries a move.
+- **Dead space:** a large empty region in a settled frame is a framing bug; reframe with a push-in or pull-back rather than adding filler.
 
 ## Depth
 
 Cheap depth reads as production value: background slowest, cards mid, captions front, each layer moving at its own rate under the same camera move. Add a soft shadow or blur gradient between layers to separate planes.
+
+## Visual language
+
+Every element inherits the scene's style: line weight, fill, corner radius, type family. In a dark precision scene a thought bubble is a thin outline with monospace symbols, not a white cartoon fill. An element drawn in another style needs its reason in the plan's `Visual language` line.
 
 ## Hierarchy and legibility
 
@@ -64,6 +72,7 @@ Easing is the house style:
 | Deliberately playful pops | `back.out`; never the default |
 | Elastic | sparingly, one moment per video at most |
 
+- At least one camera move per beat, as declared in the plan; a beat with no move is a build bug.
 - Entrances 300–600 ms, exits 200–300 ms; stagger 40–80 ms between siblings; a fast move carries a few pixels of motion blur along its axis.
 - Arrive slow, leave clean: long-tailed arrivals, one smooth exit motion.
 - Perspective tilt stays at or under 6° and resolves to 0° before the hold.

@@ -24,6 +24,7 @@ Creative angle: <one sentence: why this video and no other>
 Hook (0–2 s): <the opening image, word or motion that earns the rest>
 Flow worth showing: <entry → key action → result, or "none: brief-only">
 Visual identity: bg <hex>, text <hex>, accent <hex>, display font, body font, strongest source visual
+Visual language: <line weight, fills, symbol type, e.g. thin outlines + monospace glyphs>; exceptions: <element — reason, or none>
 Semantic color: <color = meaning, e.g. teal = system path, orange = human decision>
 Poster beat: <scene and moment>
 Share copy (draft): <one sentence>
@@ -42,7 +43,7 @@ Cue guidance: <measured beats to lock, or "timed to the storyboard">
 ### S1 · <name> · <start>–<end> s
 Hero: <the one element this scene is about>
 On screen: "<verbatim copy>" (source | authored)
-Camera: <push-in toward X | pan from A to B | rack focus from A to B | static: reason>
+Camera: <push-in toward X | pull-back to reveal Y | pan from A to B | focus shift from A to B> (at least one move; a static hold over 3 s states its reason)
 Entrances: <element> — <technique>; <element> — <technique>
 Interaction: <cursor, typing, state change, or none>
 Transition out: <technique> → S2
@@ -59,6 +60,9 @@ Default arc: **Hook (2–3 s) → Reveal (2–4 s) → 2–3 highlights → Payo
 - Specific: the project's own copy and claims; generic SaaS phrasing ("streamline your workflow") is banned.
 - Funny earns its place: humor comes from the project's own absurdity.
 - Long technical content (a diagram, a terminal, a table) is split across beats with the camera walking the viewer through it; never the whole thing at once.
+- **Start at rest.** Beat 1 shows the system in its clean initial state (for example short teal load bars, no warnings, no queues). Conflict enters after, as its own named event; it is never present from frame zero.
+- **Things read as what they are.** A queue is a horizontal line of waiting tokens, not a decorative pile; a status is a label or tick, not a vague glow.
+- **Every element inherits the visual language.** Annotations, bubbles, icons and callouts use the scene's line weight, fills and type; a different style needs its reason under `Visual language: exceptions`.
 
 ## What to show
 
@@ -89,11 +93,11 @@ Presets are defaults; freeform direction ("fake Series A launch from 2016") maps
 |---|---|---|---|
 | `default` | punchy, playful, clean | 4–5 | push-ins, shared-element morphs, brand-color mask wipes |
 | `polished` | serious, restrained, premium | 3–4, long holds | slow push-ins, rack focus, crossfade through the background |
-| `deadpan` | calm, dry, big empty space | 3–4, 4–7 s each | near-static with stated reason, slow cuts; the pace is the joke |
+| `deadpan` | calm, dry, big empty space | 3–4, 4–7 s each | slow, small moves (a creeping push-in still counts), slow cuts; the pace is the joke |
 | `cinematic` | trailer-scale, big type | 4–5 | parallax depth, perspective tilt settling flat, whip pans |
 | `chaotic` | fast, loud, ALL CAPS | 6–8, some under 2 s | hard cuts, zoom punches, kinetic type |
 | `app-store` | feature cards, clean | 4–6 | pans across cards, clip-path wipes, staggered reveals |
-| `yc-parody` | deadpan startup launch played straight (launch videos only) | 4–5, one claim each | hard cuts, minimal motion |
+| `yc-parody` | deadpan startup launch played straight (launch videos only) | 4–5, one claim each | hard cuts, one small move per beat |
 
 ## Beat planning
 
