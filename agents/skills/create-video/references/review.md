@@ -10,14 +10,15 @@ Three gates, all required: the **technical gate** proves the file is correct; th
    ```bash
    ffprobe -v error -show_entries stream=codec_type,width,height,r_frame_rate,nb_frames,duration -of default=nw=1 video.mp4
    ```
-4. **With audio planned:** the loudness gate in [`audio.md`](audio.md), then sync. For each of 1–3 key cues (hook hit, reveal, payoff) at time `T`, extract the waveform around it and the frame at it:
+4. **Playback and motion check:** review includes playback, not only extracted stills. Watch the rendered video in motion — or measure per-frame label displacement across text-bearing segments against the ~7 px/frame budget in [`motion.md`](motion.md) — because temporal defects (judder, double-image ghosting, subpixel shimmer) exist between frames even when every extracted frame is clean. If a reported defect does not appear in extracted frames, suspect a temporal/playback artifact (frame rate, displacement, fractional scale) before changing DOM structure.
+5. **With audio planned:** the loudness gate in [`audio.md`](audio.md), then sync. For each of 1–3 key cues (hook hit, reveal, payoff) at time `T`, extract the waveform around it and the frame at it:
    ```bash
    ffmpeg -v error -y -ss <T-0.5> -t 1 -i video.mp4 -filter_complex "[0:a]showwavespic=s=1200x240[w]" -map "[w]" -frames:v 1 work/cue-<T>-wave.png
    ffmpeg -v error -y -ss <T> -i video.mp4 -frames:v 1 work/cue-<T>-frame.png
    ```
    The frame shows the visible event landing and the waveform onset sits near the image centre (within 10% of the width, 0.1 s). A missed cue is fixed and re-rendered; a cue that cannot be observed is reported as unobserved, and "verified" is reserved for observed cues.
 
-**Gate:** width x height and fps match the format; duration matches the renderer's resolved timeline and the plan within 0.1 s; an audio stream exists exactly when audio was planned; all stills were read; with audio, loudness holds and each key cue is observed or honestly reported.
+**Gate:** width x height and fps match the format; duration matches the renderer's resolved timeline and the plan within 0.1 s; an audio stream exists exactly when audio was planned; all stills were read; playback/motion check passed; with audio, loudness holds and each key cue is observed or honestly reported.
 
 ## Semantic gate
 

@@ -27,10 +27,11 @@ Text in technical diagrams (formulas, labels, check lists) enters clean: row by 
 
 The camera always moves: every beat declares at least one move in the plan and the build implements it. The camera decides where the eye goes, and it is how dead space gets fixed instead of tolerated.
 
-- **Push-in:** slow scale 1.0 → about 1.06 over the scene, toward the hero; push in on the part that is acting (a gate while its checks tick).
+- **Push-in:** scale 1.0 → about 1.06 toward the hero during a transition or beat entry, settling still before reading begins; push in on the part that is acting (a gate while its checks tick).
 - **Pull-back:** start tight on a compact layout and widen as elements separate, so the frame stays full.
 - **Pan:** travel across a diagram, table or terminal, landing on each part as it matters. Show a large diagram piece by piece; the whole view comes last, if at all.
 - **Rack focus (focus shift):** blur the old subject, sharpen the new one.
+- **Hold still on reading beats:** camera moves happen during transitions and beat changes, then hold completely still while formulas or labels are read. Never run a slow continuous micro-zoom over readable text: fractional CSS scale makes subpixel antialiasing shimmer.
 - **Static** longer than 3 s inside a beat needs a reason written in the plan (a deadpan hold, a reading-heavy beat); the beat still carries a move.
 - **Dead space:** a large empty region in a settled frame is a framing bug; reframe with a push-in or pull-back rather than adding filler.
 - **Safe margins:** every named element stays fully inside the frame at every moment of a move, not just at the settled end. The camera never pushes an element so that it clips, or so that it covers or overlaps a panel it does not belong to (a thought bubble never sits over the gate).
@@ -78,8 +79,9 @@ Easing is the house style:
 - Entrances 300–600 ms, exits 200–300 ms; stagger 40–80 ms between siblings; a fast move carries a few pixels of motion blur along its axis.
 - Arrive slow, leave clean: long-tailed arrivals, one smooth exit motion.
 - Perspective tilt stays at or under 6° and resolves to 0° before the hold.
-- Push-in scale stays at or under 1.06 on readable scenes; zooms that change the subject are camera moves, eased `power4.inOut`.
+- Push-in scale stays at or under 1.06 on readable scenes; camera moves ease `power4.inOut` during transitions and settle still before reading beats (no slow continuous zoom over text).
 - Parallax rates: background about 0.3x, mid layer 0.6x, front 1x of the camera travel.
 - Text is rigid with its panel: a label lives inside its panel's layer and moves with it as one unit, never as its own parallax layer or a separate copy. Doubled, offset or trailing text is a build bug.
+- Displacement budget: no text label moves more than ~7 px per frame at delivery resolution. If a morph or transition must travel further, lengthen it or move the camera with it to cut relative displacement.
 - Check safe margins across the whole move: at the move's extreme scale and offset every named element is still fully in frame and clear of panels it does not belong to.
 - fframes uses springs and `timeline!` instead of named eases: match the curve shape (fast attack, long tail for entrances; symmetric for camera moves) ([`fframes.md`](fframes.md)).

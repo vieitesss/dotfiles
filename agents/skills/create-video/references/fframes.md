@@ -17,10 +17,10 @@ The official guide is `skills/fframes-video` (`SKILL.md` plus `references/api.md
 
 ## Scaffold
 
-Run from the output root, and always pass `--yes`. The command below is the landscape default; substitute `--format` and `--template` from the plan's canvas:
+Run from the output root, and always pass `--yes`. The command below is the landscape default (`--fps 60` whenever any text label moves; `--fps 30` only when no label moves); substitute `--format` and `--template` from the plan's canvas:
 
 ```bash
-cargo fframes new composition --template multi-scene --format landscape --fps 30 --yes
+cargo fframes new composition --template multi-scene --format landscape --fps 60 --yes
 ```
 
 | Plan format | `--format` | Canvas |

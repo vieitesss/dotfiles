@@ -27,7 +27,7 @@ These hold in every mode; the references deepen them, never relax them.
 - **Show the thing.** Real UI, copy, data and flows from the source; the product doing its job beats the product describing itself. Never abstract filler.
 - **Every frame postable.** Any frozen frame is worth sharing on its own: one hero, clear hierarchy, nothing half-built except mid-transition.
 - **Name the motion.** Every entrance, camera move and transition has a named technique from [`references/motion.md`](references/motion.md). "Animated" is not a direction; fade-and-rise on everything is a slide deck.
-- **The camera always moves.** Every beat declares its camera move in the storyboard (push-in, pull-back, pan, focus shift) and the build implements at least one move per beat; a video whose camera never moves fails review. Camera moves also fix dead space: frame tight on a compact start, pull back as elements separate, push in on the part that is acting. A static hold longer than 3 s inside a beat states its reason. Moves stay gentle and inside safe margins: every named element stays fully in frame and never overlaps a panel it does not belong to.
+- **The camera always moves.** Every beat declares its camera move in the storyboard (push-in, pull-back, pan, focus shift) and the build implements at least one move per beat; a video whose camera never moves fails review. Camera moves run during transitions and hold still during reading beats ([`references/motion.md`](references/motion.md)). Camera moves also fix dead space: frame tight on a compact start, pull back as elements separate, push in on the part that is acting. A static hold longer than 3 s inside a beat states its reason. Moves stay gentle and inside safe margins: every named element stays fully in frame and never overlaps a panel it does not belong to.
 - **One visual language.** Every element inherits the scene's style: in a dark precision scene a thought bubble is thin outlines and monospace symbols, not white cartoon fill. An element that needs a different style gets the reason written in the plan.
 - **Start at rest.** Beat 1 shows the system in its clean initial state; conflict (warnings, queues, errors) enters after, never from frame zero.
 - **Readable beats flashy.** One hero at large scale per scene, readable text at 28 px or larger at 1080p, and every line held long enough to read (the reading floor in [`references/storyboard.md`](references/storyboard.md)).
@@ -49,7 +49,7 @@ Flags may also arrive as plain language.
 | `--voice` | opt-in narration, see [`references/audio.md`](references/audio.md) |
 | `--no-music`, `--no-sfx` | omit that layer entirely |
 
-**Defaults:** 30 fps. Launch and social promos run about 20 s (15–25 s). Other videos get their duration from the content; ask once when it is unclear.
+**Defaults:** 60 fps for any video with moving text (30 fps only when no text label moves). Launch and social promos run about 20 s (15–25 s). Other videos get their duration from the content; ask once when it is unclear.
 
 **Existing composition** (an HTML root with `data-composition-id`, or a Cargo project depending on `fframes`): keep its engine and edit a copy under `composition/`. Migrate engines only on request.
 
@@ -108,9 +108,9 @@ Guides: use the installed official domain guides when present; otherwise fetch t
 
 ## Step 5: Review
 
-Run the three gates in [`references/review.md`](references/review.md): the **technical gate** (renderer check, probe, loudness and cue sync), the **semantic gate** (every brief text present once and spelled right, nothing invented) and the **aesthetic frame gate** (a contact sheet judged as a viewer, not the author). A render that looks good with wrong text fails. Fix and re-run until all three hold; render the final `video.mp4` once the drafts pass.
+Run the three gates in [`references/review.md`](references/review.md): the **technical gate** (renderer check, probe, playback/motion check, loudness and cue sync), the **semantic gate** (every brief text present once and spelled right, nothing invented) and the **aesthetic frame gate** (a contact sheet judged as a viewer, not the author). A render that looks good with wrong text fails. Fix and re-run until all three hold; render the final `video.mp4` once the drafts pass.
 
-**Recurring defect:** when the same defect shows up in two or more renders, stop guessing at fixes and diagnose first. Extract frames at the defective timestamps, list the animations active in each, find the common factor, and write the root cause with that evidence in `work/review.md` before changing code. A fix with no stated cause is rejected. Verification re-checks every previously defective timestamp frame by frame.
+**Recurring defect:** when the same defect shows up in two or more renders, stop guessing at fixes and diagnose first. Extract frames at the defective timestamps, list the animations active in each, find the common factor, and write the root cause with that evidence in `work/review.md` before changing code. If extracted frames are clean, suspect a temporal/playback artifact ([`references/review.md`](references/review.md)). A fix with no stated cause is rejected. Verification re-checks every previously defective timestamp frame by frame and in motion.
 
 **Gate:** all three gates pass with their evidence in `work/` and verdicts in `work/review.md`. In `review` mode, deliver `work/review.md` and stop.
 

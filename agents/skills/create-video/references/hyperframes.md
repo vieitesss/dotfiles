@@ -29,7 +29,7 @@ Working directories: scaffold from the output root, then `cd composition` for ev
 
 1. Scaffold into `composition/`: `npx hyperframes init composition --non-interactive` (`--help` lists templates, `--video`, `--audio`). A website source can be captured with `npx hyperframes capture <url>` when `--help` confirms it; `catalog --query` and `add` pull ready-made blocks.
 2. Build to the brief with the guides' rules. The ones that break renders:
-   - Root `data-duration`, `data-width`, `data-height` set from the plan; length comes from the root.
+   - Root `data-duration`, `data-width`, `data-height` and `data-fps` set from the plan (`data-fps="60"` by default whenever any text label moves; `30` only when no label moves — Hyperframes defaults to 30 if omitted); length comes from the root.
    - One paused timeline registered at `window.__timelines["<root data-composition-id>"]`, registered after the build finishes; build inside `document.fonts.ready` when measuring text.
    - Seek-safe motion only: every value derives from timeline time, seeded random and local files; `repeat: -1` only under a finite root duration; animate a child of a `.clip`, because the framework owns `.clip` visibility (`display`, `visibility` and `autoAlpha` tweens fail lint).
    - Named fonts get `@font-face` to local files; media, fonts and images live as files under `composition/` and load by relative path, so the render has no network dependency.

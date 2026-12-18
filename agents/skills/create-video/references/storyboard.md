@@ -18,7 +18,7 @@ The plan writes what a director tells an editor.
 
 Goal: <what the viewer knows or does after one viewing>
 Audience: <who>
-Format: <landscape|vertical|square> <WxH> @ 30 fps   Duration: <s>
+Format: <landscape|vertical|square> <WxH> @ 60 fps   Duration: <s>
 Tone: <preset> + <freeform direction> — <one sentence on how it shapes pacing and restraint>
 Creative angle: <one sentence: why this video and no other>
 Hook (0–2 s): <the opening image, word or motion that earns the rest>
