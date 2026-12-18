@@ -31,7 +31,7 @@ Verify content, not only looks. List every text string in the brief and plan (`O
 - [ ] Button, menu and UI text matches the source verbatim.
 - [ ] Numbers, units and formulas match the source.
 - [ ] Beat 1 shows the clean initial state: no warnings, errors or queues before the conflict beat.
-- [ ] Every element reads as what it is (a queue is a horizontal line of waiting tokens).
+- [ ] Every element reads as what it is (a queue is a stack or pyramid that grows and wobbles inside the scene, not decoration).
 - [ ] No element exits frame unless the plan says it leaves; waiting elements stay inside the scene (stacked, piled or queued within frame).
 
 **Gate:** every box is ticked; any miss is fixed and the affected stills re-captured.
