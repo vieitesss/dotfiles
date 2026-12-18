@@ -1220,7 +1220,12 @@ $brief"
             agent_cmd=(pi --append-system-prompt "$role" --model "$model" --thinking "$effort" --)
             ;;
         agy)
-            agent_cmd=(agy --model "$model" --mode auto -i)
+            # Trust the exact workspace this Subagent opens in, so agy does not
+            # stop at a folder-trust prompt. Session-only: never saved.
+            agy_settings=$(python3 -c 'import json, sys
+print(json.dumps({"trustedWorkspaces": [sys.argv[1]]}, separators=(",", ":")))' "$launch_cwd") ||
+                die "cannot build agy trusted-workspace settings"
+            agent_cmd=(agy --settings "$agy_settings" --model "$model" --mode auto -i)
             ;;
         claude)
             agent_cmd=(claude --append-system-prompt "$role" --model "$model" --effort "$effort" --permission-mode auto --)

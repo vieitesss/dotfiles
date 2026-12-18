@@ -17,7 +17,10 @@ or `send_message`).
 
 `recado` and `subagent` work across four harnesses once `recado skill setup`
 has installed each harness's hooks or shim (for `agy`,
-`~/.gemini/config/hooks.json` and `~/.gemini/config/skills/recado`):
+`~/.gemini/config/hooks.json` and `~/.gemini/config/skills/recado`).
+`subagent launch` trusts the Subagent's workspace for `agy` with
+`--settings '{"trustedWorkspaces":["<cwd>"]}'` (session-only, never saved),
+using the workspace path on the Host when `--host` is given:
 
 | Harness    | `--model` format                        | `--effort` flag passed                |
 | ---------- | --------------------------------------- | ------------------------------------- |

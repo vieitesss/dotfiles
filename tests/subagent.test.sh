@@ -275,7 +275,7 @@ fi
 prompt=
 while [ "$#" -gt 0 ]; do
     case $1 in
-        --model | --mode)
+        --model | --mode | --settings)
             printf '%s=%s\n' "$1" "$2" >> "$AGY_STUB_LOG"
             shift 2
             ;;
@@ -962,6 +962,7 @@ Write the changelog.
 BRIEF
 expect_status 0
 expect_agy_option --mode auto
+expect_agy_option --settings "{\"trustedWorkspaces\":[\"$fixture_repo\"]}"
 expect_agy_flag -i
 expect_agy_env RECADO_MANAGER 'recado://local/manager'
 expect_agy_env GIT_EDITOR true
