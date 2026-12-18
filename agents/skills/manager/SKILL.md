@@ -202,7 +202,8 @@ or Retro. Each round gets fresh Subagents, one per axis:
    surface drive"; never create one or block on it. When several exist, pick
    the one for the surface the diff changes, or ask the user.
 4. Rerun the command behind each `--axis break` finding before accepting it,
-   and drop any finding you cannot reproduce. Present the reports side by side.
+   and drop any finding you cannot reproduce. Present the reports side by side,
+   opening with the door labels from step 5 of the `review` skill.
 
 When two or more accepted findings trace to one function that re-implements
 what a dependency already does (an argv pre-parser beside oclif's parser, say),

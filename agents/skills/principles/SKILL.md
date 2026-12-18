@@ -51,6 +51,10 @@ Before trusting, reporting, or acting on a measured number such as a speedup, re
 
 Reduce both axes of reader load: the layers a reader traces between question and answer, and the hidden or mutable state they must hold in mind. Inline single-caller wrappers, unused adapters, and pass-throughs, shrink state scope (returns over mutations, locals over fields, fields over globals, derive over sync), and enforce invariants once at the boundary. In Build and Refine, verify that a reader can answer "where does X come from?" and "what can change X?" in under 30 seconds.
 
+## One owner per behaviour
+
+Before writing logic, look for code that already does it: a sibling page, command or handler. If it exists, move it into a shared module in its own commit, then use it from both places. Two copies count as the same behaviour if a bug fixed in one would also need fixing in the other. If your Work Item doesn't let you touch the existing code, ask the Manager before writing a copy.
+
 ## Encode lessons in structure
 
 When you repeat an instruction or hit a recurring correction, encode the rule as a lint, type, metadata flag, runtime check, or test instead of adding more prose. Prose drifts and costs attention on every run; when a structural fix exists, keep only the structural fix, and reserve prominent instructions with a concrete failure example for lessons that genuinely require judgment. In Build and Refine, turn recurring Review findings into automated checks within scope, and note repo-wide structural fixes in your report.

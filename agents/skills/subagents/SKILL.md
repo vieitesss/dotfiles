@@ -75,8 +75,8 @@ subagent launch [--stage STAGE [--axis AXIS]] --item ITEM [--cwd DIR] \
   switch is visible to a Manager reading only stdout. Claude's folder trust is not preflighted:
   `~/.claude.json` does not say which folders Claude will accept, and `wait`
   catches the prompt when it appears.
-- The brief goes on stdin. The launcher adds the tag, report path and recado
-  commands.
+- The brief goes on stdin; an empty one is refused. The launcher adds the tag,
+  report path and recado commands.
 
 To run multiple Subagents in parallel, call `subagent launch` once per Subagent
 with a distinct `--item` and keep each returned `name` and `window`.
@@ -102,8 +102,10 @@ scoped test and lint gate commands and outputs behind their outcome.
 Launch exits non-zero before anything runs when a Stage's skill is not
 installed for `--cwd`, when `--harness`, `--model`, or `--effort` is invalid, or
 when the resolved harness fails its preflight. It also exits non-zero when the
-agent dies in its first 3 seconds, and prints the window's tail. A failed launch
-leaves its window open: run `subagent close WINDOW` before you relaunch.
+agent dies in its first 3 seconds, and prints the window's tail, or when it
+cannot confirm that the brief was read. So a launch that exits 0 delivered the
+whole brief. A launch that fails after its window opened leaves the window open:
+run `subagent close WINDOW` before you relaunch.
 
 ## Messages
 
@@ -207,6 +209,7 @@ row tagged with its Host. An unreachable Host prints one line,
 `HOST unreachable`, and `ls` still exits 0. It answers "how many are open, and
 whose" across every Manager. Never count `recado agents` output: it lists
 agents from other projects too. A Subagent whose agent exited drops off.
+`brief unread` on a row means its launch has not confirmed the brief.
 
 Without `--host`, `subagent launch` asks `subagent-place` which Host takes the
 next Subagent, by measured load and memory; `docs/adr/0010-subagents-placed-across-hosts-by-load.md`

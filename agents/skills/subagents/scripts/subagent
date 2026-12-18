@@ -21,6 +21,7 @@ set -eu
 
 POLL_INTERVAL=0.25
 STARTUP_POLLS=12 # three seconds the Rex child must survive to count as launched
+BRIEF_POLLS=${SUBAGENT_BRIEF_POLLS:-40} # ten more seconds for a slow login shell to read the prompt file
 REAP_GRACE=3    # seconds a leftover process gets between SIGINT and SIGTERM
 REAP_POLL=0.2
 
@@ -409,9 +410,16 @@ window_state_file() { # window_state_file WINDOW
 }
 
 record_window_state() { # record_window_state WINDOW CWD BLOCK NAME STAGE ITEM CALLER REPORT HOST REMOTE_REPORT
+    # Line 11 says whether the child has read its brief; launch marks it later.
     rs_file=$(window_state_file "$1")
     mkdir -p "${rs_file%/*}" || return 0
-    printf '%s\n' "$2" "$3" "$4" "$5" "$6" "$7" "$8" "$1" "${9:-local}" "${10:-}" >"$rs_file.$$" && mv "$rs_file.$$" "$rs_file"
+    printf '%s\n' "$2" "$3" "$4" "$5" "$6" "$7" "$8" "$1" "${9:-local}" "${10:-}" brief-unread >"$rs_file.$$" && mv "$rs_file.$$" "$rs_file"
+}
+
+mark_brief_read() { # mark_brief_read WINDOW
+    mb_file=$(window_state_file "$1")
+    [ -f "$mb_file" ] || return 0
+    sed '11s/.*/brief-read/' "$mb_file" >"$mb_file.$$" && mv "$mb_file.$$" "$mb_file"
 }
 
 subagent_home() { # the folder above the window records: the launch lock
@@ -445,7 +453,8 @@ release_lock() {
 }
 
 # open_records: one tab-separated line per Subagent whose agent still runs:
-# name, Stage, item, caller, window, cwd. The record of an exited agent stays,
+# name, Stage, item, caller, window, cwd, Host, and a note when the agent has
+# not read its brief. The record of an exited agent stays,
 # since close still needs it to stop what the agent left running.
 open_records() {
     for or_file in "$(subagent_state_dir)"/*; do
@@ -455,9 +464,11 @@ open_records() {
         or_host=$(sed -n 9p "$or_file")
         [ -n "$or_host" ] || or_host=local
         record_alive "$(sed -n 2p "$or_file")" "$or_host" || continue
-        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$or_name" "$(sed -n 4p "$or_file")" \
+        or_note=
+        [ "$(sed -n 11p "$or_file")" != brief-unread ] || or_note='brief unread'
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$or_name" "$(sed -n 4p "$or_file")" \
             "$(sed -n 5p "$or_file")" "$(sed -n 6p "$or_file")" "${or_file##*/}" \
-            "$(sed -n 1p "$or_file")" "$or_host"
+            "$(sed -n 1p "$or_file")" "$or_host" "$or_note"
     done
 }
 
@@ -578,7 +589,8 @@ host_reachable() { # host_reachable HOST: true when HOST answers over ssh
     case $machine_target in
         '' | -*) return 1 ;;
     esac
-    ssh -o BatchMode=yes -o ConnectTimeout=10 "$machine_target" true >/dev/null 2>&1
+    # -n: without it ssh swallows the caller's stdin, a launch's brief included.
+    ssh -n -o BatchMode=yes -o ConnectTimeout=10 "$machine_target" true >/dev/null 2>&1
 }
 
 # --------------------------------------------------------------- preflight
@@ -953,12 +965,19 @@ cmd_launch() {
         fi
     fi
 
+    # Read before anything else runs: a command that inherits stdin eats it.
+    brief=$(cat)
+    case $brief in
+        *[![:space:]]*) ;;
+        *) die "the brief on stdin is empty; pass it with < brief.md" ;;
+    esac
+
     if [ "$host_given" -eq 0 ]; then
         placement_dir=$(CDPATH='' cd "$(dirname "$0")" && pwd -P)
         placement_cmd=$placement_dir/subagent-place
         [ -x "$placement_cmd" ] || die "cannot find $placement_cmd"
         placement_status=0
-        placement_out=$("$placement_cmd") || placement_status=$?
+        placement_out=$("$placement_cmd" </dev/null) || placement_status=$?
         placement_line=$(printf '%s\n' "$placement_out" | sed -n '$p')
         if [ "$placement_status" -ne 0 ]; then
             [ -n "$placement_line" ] || placement_line="subagent-place exited $placement_status"
@@ -979,7 +998,6 @@ cmd_launch() {
         esac
     fi
 
-    brief=$(cat)
     cwd=$(CDPATH='' cd "${cwd:-$PWD}" && pwd -P) || die "cwd is not a directory: ${cwd:-$PWD}"
     main=$(main_checkout "$cwd")
     [ -n "$main" ] || main=$cwd
@@ -1178,9 +1196,13 @@ $brief"
         # shellcheck disable=SC2016
         prompt_file=$(remote_ssh 'mktemp "${TMPDIR:-/tmp}"/subagent-prompt.XXXXXX') ||
             die "cannot create a prompt file on $host"
-        if ! printf '%s\n' "$prompt" | remote_ssh "cat > $(q "$prompt_file")"; then
+        if ! copied_sum=$(printf '%s\n' "$prompt" | remote_ssh "cat > $(q "$prompt_file") && cksum < $(q "$prompt_file")"); then
             remote_ssh "rm -f $(q "$prompt_file")" >/dev/null 2>&1 || true
             die "cannot copy the prompt to $host"
+        fi
+        if [ "$copied_sum" != "$(printf '%s\n' "$prompt" | cksum)" ]; then
+            remote_ssh "rm -f $(q "$prompt_file")" >/dev/null 2>&1 || true
+            die "the prompt reached $host damaged; launch again"
         fi
         launch_err_file=$(mktemp "${TMPDIR:-/tmp}/subagent-err.XXXXXX")
         trap 'rm -f "$launch_err_file"; release_lock' EXIT
@@ -1263,6 +1285,19 @@ print(json.load(sys.stdin)["block_ids"][0])') || die "cannot read rex window new
         printf '%s\n' "$tailview" | tail -n 15 >&2
         die "agent start failed for $name; window $window is left open"
     fi
+
+    # The child deletes the prompt file once it has read it, so a live child
+    # and no file mean the brief reached the agent's command line.
+    brief_wait="n=0; while [ -e $(q "$prompt_file") ]; do [ \$n -lt $BRIEF_POLLS ] || exit 1; n=\$((n + 1)); sleep $POLL_INTERVAL; done"
+    brief_read=1
+    if [ "$launch_remote" -eq 1 ]; then
+        remote_ssh "$brief_wait" </dev/null || brief_read=0
+    else
+        sh -c "$brief_wait" || brief_read=0
+    fi
+    [ "$brief_read" -eq 1 ] ||
+        die "cannot confirm that $name read its brief; window $window is left open"
+    mark_brief_read "$window"
 
     if [ "$launch_remote" -eq 1 ]; then
         if ! ack_out=$(recado send "recado://$host/$name" "ack" 2>&1); then

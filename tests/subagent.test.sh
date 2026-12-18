@@ -47,6 +47,8 @@ new_fixture() {
     fixture_place_status=
     fixture_remote_home=
     fixture_ssh_fail_target=
+    fixture_ssh_damage=
+    fixture_skip_child=
     fixture_ssh_log="$fixture_tmp/ssh.log"
     fixture_git_log="$fixture_tmp/git.log"
     fixture_mise_log="$fixture_tmp/mise.log"
@@ -128,7 +130,8 @@ case "$1 ${2:-}" in
         while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
         [ "$#" -gt 0 ] || exit 1
         shift
-        "$@" >"$REX_STUB_LOG.child" 2>&1 || {
+        # REX_STUB_SKIP_CHILD opens a window whose child never gets going.
+        [ "${REX_STUB_SKIP_CHILD:-}" = 1 ] || "$@" >"$REX_STUB_LOG.child" 2>&1 || {
             cat "$REX_STUB_LOG.child" >&2
             exit 1
         }
@@ -391,6 +394,19 @@ mkdir -p "$SSH_STUB_HOME"
 cd "$SSH_STUB_HOME"
 HOME="$SSH_STUB_HOME"
 export HOME
+# Real ssh reads its stdin unless told -n, even when the command does not.
+case " $* " in
+    *' -n '*) ;;
+    *' true ') cat >/dev/null ;;
+esac
+if [ "${SSH_STUB_DAMAGE:-}" = 1 ]; then
+    case $remote_cmd in
+        *'cat > '*subagent-prompt*)
+            head -c 20 | /bin/sh -c "$remote_cmd"
+            exit
+            ;;
+    esac
+fi
 exec /bin/sh -c "$remote_cmd"
 STUB
 
@@ -417,6 +433,8 @@ STUB
     cat > "$fixture_bin/subagent-place" <<'STUB'
 #!/usr/bin/env bash
 set -eu
+# Like a real Placement's ssh, take whatever stdin the launcher left open.
+cat >/dev/null
 [ -z "${SUBAGENT_PLACE_LOG:-}" ] || printf 'called\n' >> "$SUBAGENT_PLACE_LOG"
 printf '%s\n' "${SUBAGENT_PLACE_OUT:-local: fixture}"
 exit "${SUBAGENT_PLACE_STATUS:-0}"
@@ -465,6 +483,9 @@ run_subagent() { # run_subagent ARGS... < BRIEF
             SSH_STUB_LOG="$fixture_ssh_log" \
             SSH_STUB_HOME="$fixture_remote_home" \
             SSH_STUB_FAIL_TARGET="$fixture_ssh_fail_target" \
+            SSH_STUB_DAMAGE="$fixture_ssh_damage" \
+            REX_STUB_SKIP_CHILD="$fixture_skip_child" \
+            SUBAGENT_BRIEF_POLLS=2 \
             GIT_STUB_LOG="$fixture_git_log" \
             MISE_STUB_LOG="$fixture_mise_log" \
             RECADO_STUB_LOG="$fixture_recado_log" \
@@ -1864,6 +1885,72 @@ expect_status 0
 checks=$((checks + 1))
 [ ! -e "$fixture_place_log" ] ||
     fail "--host still ran subagent-place: $(cat "$fixture_place_log" 2>/dev/null)"
+
+rm -rf "$fixture_tmp"
+
+# --- the brief reaches the agent, or launch says it did not -----------------
+
+new_fixture
+run_subagent launch --stage build --item widget <<'BRIEF'
+Build the canary widget.
+BRIEF
+expect_status 0
+expect_file_contains "$fixture_place_log" "placement log" "called"
+expect_prompt_contains 'Build the canary widget.'
+checks=$((checks + 1))
+[ "$(sed -n 11p "$fixture_state/subagent/windows/win-1")" = brief-read ] ||
+    fail "the record does not say the brief was read"
+run_subagent ls </dev/null
+expect_not_contains 'brief unread'
+
+rm -rf "$fixture_tmp"
+
+for blank in '' ' 
+	'; do
+    new_fixture
+    run_subagent launch --stage build --item widget < <(printf '%s' "$blank")
+    expect_nonzero
+    expect_stderr_contains 'the brief on stdin is empty'
+    expect_no_rex_command
+    rm -rf "$fixture_tmp"
+done
+
+new_remote_fixture
+fixture_ssh_damage=1
+run_subagent launch --host rpi --stage build --item widget --cwd "$SG_CWD" <<'BRIEF'
+Build the remote widget.
+BRIEF
+expect_nonzero
+expect_stderr_contains 'the prompt reached rpi damaged'
+checks=$((checks + 1))
+! grep -Fx -- --keep-open "$fixture_log" >/dev/null || fail "a damaged prompt still opened a window"
+
+rm -rf "$fixture_tmp"
+
+new_fixture
+fixture_skip_child=1
+run_subagent launch --stage build --item widget <<'BRIEF'
+Build it.
+BRIEF
+expect_nonzero
+expect_stderr_contains 'cannot confirm that subagent-build-'
+run_subagent ls </dev/null
+expect_contains 'brief unread'
+
+rm -rf "$fixture_tmp"
+
+# --- ls reaches every Host, not only the first ------------------------------
+
+new_remote_fixture
+cat >>"$fixture_home/.config/recado/machines.toml" <<'TOML'
+[machines.second]
+kind = "ssh"
+target = "secondhost"
+TOML
+fixture_ssh_fail_target=secondhost
+run_subagent ls </dev/null
+expect_status 0
+expect_contains 'second unreachable'
 
 rm -rf "$fixture_tmp"
 
