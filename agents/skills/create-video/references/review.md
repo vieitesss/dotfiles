@@ -5,7 +5,7 @@ Three gates, all required: the **technical gate** proves the file is correct; th
 ## Technical gate
 
 1. **Renderer check:** the adapter's build gate (Hyperframes `check`: runtime, layout, WCAG contrast; fframes `inspect`: canvas cutoff, missing glyphs, but not text overflow or contrast, so the stills carry that).
-2. **Stills:** one at every scene's settled moment and one mid-transition for every transition, into `work/stills/` named so they sort in time order (`010.0-s1-settled.png`, `012.4-s1-s2-mid.png`); the adapter names the capture commands. Read each at full size.
+2. **Stills:** one at every scene's settled moment, plus frames inside every transition (camera moves, panel entrances, morphs, crossfades): every 0.25 s across the whole video or start, middle and end of each transition, whichever is denser. Settled frames are always clean; defects live mid-transition. Save them into `work/stills/` named so they sort in time order (`010.0-s1-settled.png`, `012.4-s1-s2-mid.png`); the adapter names the capture commands. Read each at full size. Any sampled frame with duplicated, offset or ghost text, a clipped or occluded element, or an element leaving frame without a story reason fails the render. `work/review.md` lists the timestamps actually checked.
 3. **Render** the final to `video.mp4` and probe it:
    ```bash
    ffprobe -v error -show_entries stream=codec_type,width,height,r_frame_rate,nb_frames,duration -of default=nw=1 video.mp4

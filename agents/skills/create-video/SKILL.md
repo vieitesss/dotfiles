@@ -110,6 +110,8 @@ Guides: use the installed official domain guides when present; otherwise fetch t
 
 Run the three gates in [`references/review.md`](references/review.md): the **technical gate** (renderer check, probe, loudness and cue sync), the **semantic gate** (every brief text present once and spelled right, nothing invented) and the **aesthetic frame gate** (a contact sheet judged as a viewer, not the author). A render that looks good with wrong text fails. Fix and re-run until all three hold; render the final `video.mp4` once the drafts pass.
 
+**Recurring defect:** when the same defect shows up in two or more renders, stop guessing at fixes and diagnose first. Extract frames at the defective timestamps, list the animations active in each, find the common factor, and write the root cause with that evidence in `work/review.md` before changing code. A fix with no stated cause is rejected. Verification re-checks every previously defective timestamp frame by frame.
+
 **Gate:** all three gates pass with their evidence in `work/` and verdicts in `work/review.md`. In `review` mode, deliver `work/review.md` and stop.
 
 ## Step 6: Deliver
