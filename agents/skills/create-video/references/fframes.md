@@ -40,8 +40,7 @@ The template is placeholder code; replace its layout, colors and fonts with the 
 
 After scaffolding, `cd composition` (the Cargo project root): every `R` command below runs there, and outputs go back to the output root with `../`. Zsh does not word-split a `R="cargo run --release --"` variable; define `R() { cargo run --release -- "$@"; }` and run every project command through it. Keep `--release`.
 
-- One scene per idea. Starting points for promos and motion graphics: scenes 2–6 s, entrances 300–600 ms, exits 200–300 ms, stagger 60–120 ms. The reading floor in `SKILL.md` decides how long copy holds, whatever the amount.
-- 1920x1080: titles 96–140 px, body 44–60 px, margins 8–10%, at most about 8 words per line. Portrait keeps content inside the middle 80%.
+- One scene per idea, scenes 2–6 s. Timing, sizes and the camera follow [`motion.md`](motion.md); the reading floor in [`storyboard.md`](storyboard.md) decides how long copy holds. Express the house eases as springs or `timeline!` curves of the same shape: fast attack and long tail for entrances, symmetric for camera moves; parallax is the same camera value scaled per layer.
 - Fonts live in `media/` and are referenced by family name with a numeric `font-weight`; embedded footage and screenshots are media files there too, and audio files from `../work/audio/` are copied into the project (see `api.md`).
 - `render_frame` runs on many threads for every frame: no file reads, heavy work or panics inside it.
 - Time every sound effect from the constants that drive the animation. Music, SFX and voice come from [`audio.md`](audio.md) and are placed with `AudioTrack` (`gain_db`, `fade_in`, `fade_out`, `duck_under_voice`, `.voice()`). Embedded audio is mono; use runtime `MediaDirectory` when stereo matters (see the upstream audio guide).
@@ -71,4 +70,4 @@ R render Intro --draft -o ../work/draft.mp4   # half-resolution scene draft
 R render -o ../video.mp4                      # final
 ```
 
-Return to the output root for the Step 5 probe and cue check. Resolved timeline for the duration gate: `R timeline` (from `composition/`). Placement check: `R audio at <cue time>` names the sound playing at each planned cue and `R timeline` shows the audio tracks; this shows placement only, and the Step 5 cue check covers sync. Beat claims follow the measured-beats rule in [`audio.md`](audio.md).
+Return to the output root for the probe and cue check in [`review.md`](review.md). Resolved timeline for the duration gate: `R timeline` (from `composition/`). Placement check: `R audio at <cue time>` names the sound playing at each planned cue and `R timeline` shows the audio tracks; this shows placement only; the cue check covers sync. Beat claims follow the measured-beats rule in [`audio.md`](audio.md).

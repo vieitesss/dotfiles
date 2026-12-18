@@ -1,0 +1,72 @@
+# Motion
+
+The vocabulary the storyboard names and the house mechanics the builder applies. Plan mode reads everything above **House mechanics**; build mode reads it all. Where a renderer guide's defaults differ, this file wins.
+
+## Vocabulary
+
+Every entrance names one technique. Mix them by role; fade-and-rise as the only motion language turns any video into slides.
+
+| Technique | What it is | Reach for it when |
+|---|---|---|
+| Mask reveal | content appears through a moving mask edge or text line mask | headlines, hero type |
+| Clip-path wipe | a shape (bar, circle, diagonal) uncovers the element | panels, images, scene breaks |
+| Stagger | siblings arrive in sequence, 40–80 ms apart | lists, cards, grid cells, letters |
+| Parallax layers | layers move at different rates as the camera moves | any scene with depth |
+| Shared-element morph | one element becomes another, across or within scenes | continuity: card to card, icon to panel |
+| Kinetic typography | words move, scale and rearrange as meaning | hooks, claims, punchlines |
+| Perspective tilt | rotateX/rotateY at most 6°, settling flat | a UI panel or diagram arriving with weight |
+| Rack focus | blur shifts between foreground and background | changing the subject without a cut |
+| Gooey / metaballs | SVG filter merges blobs | connection, splitting, playful flows |
+| Displacement | a noise map distorts an image in and out | atmosphere, texture, b-roll transitions |
+| Draw-on | strokes draw along their path | connectors, arrows, diagrams |
+| Simulated interaction | cursor, typing, toggles, state changes | the product in use |
+
+## Camera
+
+Every scene has a camera; the camera decides where the eye goes.
+
+- **Push-in:** slow scale 1.0 → about 1.06 over the scene, toward the hero.
+- **Pan:** travel across a diagram, table or terminal, landing on each part as it matters. Show a large diagram piece by piece; the whole view comes last, if at all.
+- **Rack focus:** blur the old subject, sharpen the new one.
+- **Static** longer than 3 s needs a reason written in the plan (a deadpan hold, a reading-heavy beat).
+
+## Depth
+
+Cheap depth reads as production value: background slowest, cards mid, captions front, each layer moving at its own rate under the same camera move. Add a soft shadow or blur gradient between layers to separate planes.
+
+## Hierarchy and legibility
+
+- **One hero per scene** at large scale; everything else supports it (smaller, dimmer or later).
+- **28 px minimum** for any readable text at 1080p (scale proportionally for other canvases); smaller text is texture and is styled as texture. Starting sizes at 1920x1080: titles 96–140 px, body 44–60 px, labels 28–36 px, margins 8–10%, about 8 words per line.
+- **Too much to show** (a terminal, a table, a long diagram): push the camera into the lines that matter and dim or blur the rest; the full block is texture.
+- Content stays inside the 90% action-safe box; key text inside the 80% title-safe box. Vertical keeps content in the middle 80%.
+
+## Transitions
+
+Choreographed, not crossfaded:
+
+- **Shared-element morph:** this scene's card becomes the next scene's card.
+- **Whip pan:** a fast camera move with motion blur hides the cut.
+- **Mask wipe** in the brand color.
+- **Zoom through:** the camera tracks into an element whose fill becomes the next frame.
+- **Crossfade only through the background:** old content leaves, the background holds, new content enters. A crossfade between two busy layouts is a muddy double exposure.
+- Hard cuts are a tone choice (`chaotic`, `yc-parody`) and land on a beat or a sound.
+
+## House mechanics (build mode only)
+
+Easing is the house style:
+
+| Role | Ease |
+|---|---|
+| Entrances | `expo.out` |
+| Camera moves | `power4.inOut` |
+| Exits | an ease-in on the same family as the entrance, faster than it arrived |
+| Deliberately playful pops | `back.out`; never the default |
+| Elastic | sparingly, one moment per video at most |
+
+- Entrances 300–600 ms, exits 200–300 ms; stagger 40–80 ms between siblings; a fast move carries a few pixels of motion blur along its axis.
+- Arrive slow, leave clean: long-tailed arrivals, one smooth exit motion.
+- Perspective tilt stays at or under 6° and resolves to 0° before the hold.
+- Push-in scale stays at or under 1.06 on readable scenes; zooms that change the subject are camera moves, eased `power4.inOut`.
+- Parallax rates: background about 0.3x, mid layer 0.6x, front 1x of the camera travel.
+- fframes uses springs and `timeline!` instead of named eases: match the curve shape (fast attack, long tail for entrances; symmetric for camera moves) ([`fframes.md`](fframes.md)).

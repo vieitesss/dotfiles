@@ -4,9 +4,15 @@ Sound for both renderers lives here: palette, sources and licenses, mix, beat sy
 
 ## Palette
 
-Design the audio in `video-plan.md` before sourcing anything: the music mood and tempo, plus the moments that earn an effect (hook hit, transitions, reveal, UI action, punchline). Sound supports motion; each effect answers something that moves on screen.
+Design the audio in `video-plan.md` before sourcing anything: the music mood and tempo, plus the moments that earn an effect (hook hit, transitions, reveal, UI action, punchline). Sound supports motion; each effect answers something that moves on screen. Write music and effects as one piece: effects in the same key and space as the music, blended under it, repeated small sounds kept in the background.
 
-- `--no-music` and `--no-sfx` remove that layer from the plan, the composition and the Step 5 expectations. With every layer skipped and no voice, the final file has no audio stream.
+- **Music** sits under everything and ducks under voice.
+- **Typing and click SFX** sync to terminal and UI interaction, one tick per visible keystroke or click.
+- **A whoosh** carries each choreographed transition (morph, whip pan, wipe); a hard cut lands on a beat or a hit.
+- **Silence is a decision** recorded in the plan with its reason, never a default: a silent cut feels twice as long.
+- **Audio-reactive visuals**, when music is present and the tone allows: a hero glow, background warmth or card presence breathes with the music's energy, subtly. Waveform bars, equalizers and strobing are out.
+
+- `--no-music` and `--no-sfx` remove that layer from the plan, the composition and the review expectations. With every layer skipped and no voice, the final file has no audio stream.
 
 ## Sources and licenses
 
@@ -40,7 +46,7 @@ A beat-sync claim (in the plan, summary or share copy) needs measured beats: in 
 1. **Script** into `video-plan.md`: words drawn from the source facts, sized to the planned duration. **Gate:** every sentence traces to a source fact or is marked as authored.
 2. **Audio before timing:** a user-supplied recording, or generated speech saved as `work/audio/narration.wav`. **Gate:** the file exists and `ffprobe` reports its duration.
 3. **Time the scenes** to that duration (cuts follow sentences). Hyperframes: root `data-duration` = narration length + about 0.5 s.
-4. **Mix** in the composition, separate from generation: Hyperframes tracks per the `hyperframes-audio` guide, fframes `AudioTrack::...voice()` with music `duck_under_voice()`.
+4. **Mix** in the composition, separate from generation: Hyperframes tracks per its sound guide, fframes `AudioTrack::...voice()` with music `duck_under_voice()`.
 
 Generated speech via Kokoro (local, no API key) can serve either renderer:
 
