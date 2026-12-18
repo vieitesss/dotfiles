@@ -43,7 +43,7 @@ Cue guidance: <measured beats to lock, or "timed to the storyboard">
 ### S1 · <name> · <start>–<end> s
 Hero: <the one element this scene is about>
 On screen: "<verbatim copy>" (source | authored)
-Camera: <push-in toward X | pull-back to reveal Y | pan from A to B | focus shift from A to B> (at least one move; a static hold over 3 s states its reason)
+Camera: <push-in toward X | pull-back to reveal Y | pan from A to B | focus shift from A to B> (at least one move, gentle unless the reason is written; every named element stays fully in frame and clear of other panels throughout; a static hold over 3 s states its reason)
 Entrances: <element> — <technique>; <element> — <technique>
 Interaction: <cursor, typing, state change, or none>
 Transition out: <technique> → S2
@@ -61,6 +61,7 @@ Default arc: **Hook (2–3 s) → Reveal (2–4 s) → 2–3 highlights → Payo
 - Funny earns its place: humor comes from the project's own absurdity.
 - Long technical content (a diagram, a terminal, a table) is split across beats with the camera walking the viewer through it; never the whole thing at once.
 - **Start at rest.** Beat 1 shows the system in its clean initial state (for example short teal load bars, no warnings, no queues). Conflict enters after, as its own named event; it is never present from frame zero.
+- **Nothing leaves without a story reason.** An element exits frame only when the story says it leaves. Elements that wait accumulate inside the scene: a stack, a pile, or a queue that is contained in frame. Waiting agents that slide off an edge read as gone, not waiting.
 - **Things read as what they are.** A queue is a horizontal line of waiting tokens, not a decorative pile; a status is a label or tick, not a vague glow.
 - **Every element inherits the visual language.** Annotations, bubbles, icons and callouts use the scene's line weight, fills and type; a different style needs its reason under `Visual language: exceptions`.
 

@@ -25,12 +25,14 @@ Verify content, not only looks. List every text string in the brief and plan (`O
 
 - [ ] Every brief text appears on screen.
 - [ ] Each appears exactly once where the plan puts it (no duplicated labels).
+- [ ] No duplicated, offset, trailing or ghost text anywhere, including mid-transition and mid-move stills: each label and its panel move as one layer. Correct text in the wrong place, or doubled, still fails.
 - [ ] Each is spelled and cased exactly as in the brief, letter by letter.
 - [ ] No on-screen text is missing from the brief or plan (no invented labels, placeholder copy or model-made words).
 - [ ] Button, menu and UI text matches the source verbatim.
 - [ ] Numbers, units and formulas match the source.
 - [ ] Beat 1 shows the clean initial state: no warnings, errors or queues before the conflict beat.
 - [ ] Every element reads as what it is (a queue is a horizontal line of waiting tokens).
+- [ ] No element exits frame unless the plan says it leaves; waiting elements stay inside the scene (stacked, piled or queued within frame).
 
 **Gate:** every box is ticked; any miss is fixed and the affected stills re-captured.
 
@@ -49,6 +51,7 @@ Judge it as a stranger scrolling a feed, not as the author. For every cell, answ
 - **Legible at phone size?** Every line meant to be read is readable in the cell; anything smaller is clearly texture.
 - **Motion with intent?** Comparing a scene's settled still with its neighbours, the camera moved and elements arrived by different named techniques; everything floating up the same way fails.
 - **Camera moved?** Framing changes within every beat (scale, position or focus). A video whose camera never moves fails, however clean each frame looks. Large dead space in a settled cell is a framing failure.
+- **Nothing clipped or occluded?** Every named element is fully inside the frame, and nothing covers or overlaps a panel it does not belong to (a bubble over the gate, a panel cut by the edge). Any clipped or occluded element fails the render.
 - **One visual language?** Every element matches the scene's line weight, fills and type, or the plan justifies the exception.
 - **Clean text entry?** Diagram text arrives row by row; no scrambled or glitching formulas or labels in any mid-transition cell.
 - **Postable?** Any settled cell could be posted alone. Mid-transition cells show a choreographed handoff (a morph, wipe or whip), never a muddy double exposure.

@@ -33,6 +33,8 @@ The camera always moves: every beat declares at least one move in the plan and t
 - **Rack focus (focus shift):** blur the old subject, sharpen the new one.
 - **Static** longer than 3 s inside a beat needs a reason written in the plan (a deadpan hold, a reading-heavy beat); the beat still carries a move.
 - **Dead space:** a large empty region in a settled frame is a framing bug; reframe with a push-in or pull-back rather than adding filler.
+- **Safe margins:** every named element stays fully inside the frame at every moment of a move, not just at the settled end. The camera never pushes an element so that it clips, or so that it covers or overlaps a panel it does not belong to (a thought bubble never sits over the gate).
+- **Gentle by default:** moves are gentle push-in, pull-back or pan; anything larger (a whip, a zoom through, a big reframe) needs its reason in the plan.
 
 ## Depth
 
@@ -78,4 +80,6 @@ Easing is the house style:
 - Perspective tilt stays at or under 6° and resolves to 0° before the hold.
 - Push-in scale stays at or under 1.06 on readable scenes; zooms that change the subject are camera moves, eased `power4.inOut`.
 - Parallax rates: background about 0.3x, mid layer 0.6x, front 1x of the camera travel.
+- Text is rigid with its panel: a label lives inside its panel's layer and moves with it as one unit, never as its own parallax layer or a separate copy. Doubled, offset or trailing text is a build bug.
+- Check safe margins across the whole move: at the move's extreme scale and offset every named element is still fully in frame and clear of panels it does not belong to.
 - fframes uses springs and `timeline!` instead of named eases: match the curve shape (fast attack, long tail for entrances; symmetric for camera moves) ([`fframes.md`](fframes.md)).
