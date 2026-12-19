@@ -50,7 +50,7 @@ func closeRemote(ctx context.Context, errOut io.Writer, rec state.Record, stateP
 				return fmt.Errorf("remote worktree %s on %s is already gone; remote branch %s has commits not in the local repo (%s); kept record %s\n[subagent] run `subagent fetch %s`, then `subagent close %s`",
 					rec.CWD, rec.Host, rec.Name, info.Tip, statePath, rec.Name, rec.Name)
 			}
-			if err := conn.RemoveWorktree(ctx, info.Repo, rec.CWD, rec.Name, info.Tip); err != nil {
+			if err := conn.RemoveWorktree(ctx, info.Repo, rec.CWD, rec.Name, info.Tip, ""); err != nil {
 				return fmt.Errorf("could not delete remote branch %s on %s: %v; branch left, kept record %s", rec.Name, rec.Host, err, statePath)
 			}
 		}
@@ -123,7 +123,7 @@ func closeRemote(ctx context.Context, errOut io.Writer, rec state.Record, stateP
 	if deleteBranch {
 		branchTip = info.Tip
 	}
-	if err := conn.RemoveWorktree(ctx, info.Repo, rec.CWD, rec.Name, branchTip); err != nil {
+	if err := conn.RemoveWorktree(ctx, info.Repo, rec.CWD, rec.Name, branchTip, info.Head); err != nil {
 		return fmt.Errorf("could not remove remote worktree %s or branch %s on %s: %v; kept record %s",
 			rec.CWD, rec.Name, rec.Host, err, statePath)
 	}
