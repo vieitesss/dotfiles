@@ -59,8 +59,8 @@ func runFetch(ctx context.Context, errOut io.Writer, args []string) error {
 	localTip, exists := gitRefCommit(ctx, rec.Main, branchRef)
 	switch {
 	case !exists:
-		if out, err := gitCombined(ctx, rec.Main, nil, "update-ref", branchRef, remoteTip); err != nil {
-			return fmt.Errorf("cannot create local branch %s at %s: %v", rec.Name, remoteTip, gitErr(err, out))
+		if _, raw, err := gitCommand(ctx, rec.Main, "update-ref", branchRef, remoteTip); err != nil {
+			return fmt.Errorf("cannot create local branch %s at %s: %v", rec.Name, remoteTip, gitErr(err, raw))
 		}
 		fmt.Fprintf(errOut, "[subagent] created local branch %s at %s\n", rec.Name, remoteTip)
 	case localTip == remoteTip:
@@ -70,8 +70,8 @@ func runFetch(ctx context.Context, errOut io.Writer, args []string) error {
 		if ok {
 			return fmt.Errorf("local branch %s is checked out in worktree %s; refusing to move it", rec.Name, worktree)
 		}
-		if out, err := gitCombined(ctx, rec.Main, nil, "update-ref", branchRef, remoteTip, localTip); err != nil {
-			return fmt.Errorf("cannot fast-forward local branch %s to %s: %v", rec.Name, remoteTip, gitErr(err, out))
+		if _, raw, err := gitCommand(ctx, rec.Main, "update-ref", branchRef, remoteTip, localTip); err != nil {
+			return fmt.Errorf("cannot fast-forward local branch %s to %s: %v", rec.Name, remoteTip, gitErr(err, raw))
 		}
 		fmt.Fprintf(errOut, "[subagent] fast-forwarded local branch %s to %s\n", rec.Name, remoteTip)
 	case gitIsAncestor(ctx, rec.Main, remoteTip, localTip):
@@ -108,28 +108,18 @@ func fetchRemoteBranch(ctx context.Context, sshTarget, remoteRepo, branch, local
 	if err != nil {
 		return "", fmt.Errorf("git fetch from %s failed for branch %s: %v", sshTarget, branch, gitErr(err, string(out)))
 	}
-	tip, _, err := gitValue(ctx, localMain, nil, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
+	tip, _, err := gitCommand(ctx, localMain, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
 	if err != nil {
 		return "", fmt.Errorf("cannot resolve fetched branch %s: %w", branch, err)
 	}
 	return tip, nil
 }
 
-func gitValue(ctx context.Context, repo string, env []string, args ...string) (string, string, error) {
+func gitCommand(ctx context.Context, repo string, args ...string) (value, raw string, err error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", repo}, args...)...)
-	if env != nil {
-		cmd.Env = append(os.Environ(), env...)
-	}
 	out, err := cmd.CombinedOutput()
-	return strings.TrimSpace(string(out)), string(out), err
-}
-
-func gitCombined(ctx context.Context, repo string, env []string, args ...string) (string, error) {
-	value, raw, err := gitValue(ctx, repo, env, args...)
-	if err != nil {
-		return raw, err
-	}
-	return value, nil
+	raw = string(out)
+	return strings.TrimSpace(raw), raw, err
 }
 
 func gitErr(err error, output string) error {
@@ -153,7 +143,7 @@ func gitIsAncestor(ctx context.Context, repo, ancestor, descendant string) bool 
 }
 
 func branchWorktree(ctx context.Context, repo, branch string) (string, bool) {
-	out, err := gitCombined(ctx, repo, nil, "worktree", "list", "--porcelain")
+	out, _, err := gitCommand(ctx, repo, "worktree", "list", "--porcelain")
 	if err != nil {
 		return "", false
 	}
