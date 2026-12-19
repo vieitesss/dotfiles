@@ -15,6 +15,24 @@ import (
 	"subagent/internal/ssh"
 )
 
+// Conn identifies one ssh Host and its resolved ssh target.
+type Conn struct {
+	host      string
+	sshTarget string
+}
+
+// Connect validates host against machines.toml and resolves its ssh target.
+func Connect(host string) (Conn, error) {
+	target, err := SSHTarget(host)
+	if err != nil {
+		return Conn{}, err
+	}
+	return Conn{host: host, sshTarget: target}, nil
+}
+
+// Target returns the resolved ssh target.
+func (c Conn) Target() string { return c.sshTarget }
+
 // SSHTarget validates host against machines.toml and returns its ssh target.
 func SSHTarget(host string) (string, error) {
 	if _, err := exec.LookPath("ssh"); err != nil {
@@ -48,17 +66,13 @@ func SSHTarget(host string) (string, error) {
 // CopyReport copies a non-empty remote report to localPath through a temporary
 // file and a rename. It reports false without error when the remote report is
 // missing or empty.
-func CopyReport(ctx context.Context, host, remotePath, localPath string) (bool, error) {
+func (c Conn) CopyReport(ctx context.Context, remotePath, localPath string) (bool, error) {
 	if remotePath == "" || localPath == "" {
 		return false, nil
 	}
-	sshTarget, err := SSHTarget(host)
-	if err != nil {
-		return false, err
-	}
 	script := buildRemoteScript([]string{remotePath},
 		`if [ ! -f "$1" ]; then exit 3; fi; cat "$1"`)
-	cmd, err := ssh.Command(ctx, sshTarget, script)
+	cmd, err := ssh.Command(ctx, c.sshTarget, script)
 	if err != nil {
 		return false, err
 	}
@@ -93,9 +107,9 @@ func CopyReport(ctx context.Context, host, remotePath, localPath string) (bool, 
 		}
 		msg := strings.TrimSpace(errBuf.String())
 		if msg != "" {
-			return false, fmt.Errorf("ssh %s failed while copying %s: %s", host, remotePath, msg)
+			return false, fmt.Errorf("ssh %s failed while copying %s: %s", c.host, remotePath, msg)
 		}
-		return false, fmt.Errorf("ssh %s failed while copying %s: %w", host, remotePath, runErr)
+		return false, fmt.Errorf("ssh %s failed while copying %s: %w", c.host, remotePath, runErr)
 	}
 	if closeErr != nil {
 		return false, fmt.Errorf("cannot close temporary report: %w", closeErr)
@@ -125,12 +139,8 @@ type WorktreeInfoResult struct {
 // WorktreeInfo reports whether wt is a git worktree, its main repo, the
 // commit at branch and the worktree HEAD commit. Status is ok, wt-missing,
 // not-git or no-branch. repoHint lets wt-missing still report the branch tip.
-func WorktreeInfo(ctx context.Context, host, repoHint, wt, branch string) (WorktreeInfoResult, error) {
-	sshTarget, err := SSHTarget(host)
-	if err != nil {
-		return WorktreeInfoResult{}, err
-	}
-	out, err := runRemoteScript(ctx, sshTarget, nil, []string{repoHint, wt, branch}, `if [ ! -d "$2" ]; then
+func (c Conn) WorktreeInfo(ctx context.Context, repoHint, wt, branch string) (WorktreeInfoResult, error) {
+	out, err := c.runScript(ctx, nil, []string{repoHint, wt, branch}, `if [ ! -d "$2" ]; then
   tip=
   if [ -n "$1" ]; then tip=$(git -C "$1" rev-parse --verify "refs/heads/$3^{commit}" 2>/dev/null) || tip=; fi
   printf 'wt-missing\n%s\n%s\n\n' "$1" "$tip"
@@ -158,12 +168,8 @@ printf 'ok\n%s\n%s\n%s\n' "$repo" "$tip" "$head"`)
 }
 
 // DirtyWorktree returns the porcelain status lines of a remote worktree.
-func DirtyWorktree(ctx context.Context, host, wt string) ([]string, error) {
-	sshTarget, err := SSHTarget(host)
-	if err != nil {
-		return nil, err
-	}
-	out, err := runRemoteScript(ctx, sshTarget, nil, []string{wt}, `git -C "$1" status --porcelain --untracked-files=normal`)
+func (c Conn) DirtyWorktree(ctx context.Context, wt string) ([]string, error) {
+	out, err := c.runScript(ctx, nil, []string{wt}, `git -C "$1" status --porcelain --untracked-files=normal`)
 	if err != nil {
 		return nil, err
 	}
@@ -178,11 +184,7 @@ func DirtyWorktree(ctx context.Context, host, wt string) ([]string, error) {
 
 // RemoveWorktree removes a remote worktree and deletes its branch only when
 // branchTip is non-empty and the branch still points at that commit.
-func RemoveWorktree(ctx context.Context, host, repo, wt, branch, branchTip string) error {
-	sshTarget, err := SSHTarget(host)
-	if err != nil {
-		return err
-	}
+func (c Conn) RemoveWorktree(ctx context.Context, repo, wt, branch, branchTip string) error {
 	args := []string{repo, wt}
 	body := `git -C "$1" worktree remove --force "$2"`
 	if branchTip != "" {
@@ -194,17 +196,13 @@ if [ -z "$cur" ] || [ "$cur" != "$4" ]; then
 fi
 ` + body + ` && git -C "$1" update-ref -d "refs/heads/$3" "$4"`
 	}
-	_, err = runRemoteScript(ctx, sshTarget, nil, args, body)
+	_, err := c.runScript(ctx, nil, args, body)
 	return err
 }
 
 // DiscardCommand returns the exact ssh command that discards uncommitted
-// changes in wt on host.
-func DiscardCommand(host, wt string) (string, error) {
-	sshTarget, err := SSHTarget(host)
-	if err != nil {
-		return "", err
-	}
+// changes in wt.
+func (c Conn) DiscardCommand(wt string) (string, error) {
 	script := buildRemoteScript([]string{wt}, `git -C "$1" reset --hard HEAD && git -C "$1" clean -ffd`)
-	return "ssh " + shell.Quote(sshTarget) + " " + shell.Quote(script), nil
+	return "ssh " + shell.Quote(c.sshTarget) + " " + shell.Quote(script), nil
 }

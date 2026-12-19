@@ -48,7 +48,7 @@ func Open(host, localCWD, localMain string) Target {
 		}
 	}
 	return &remoteTarget{
-		host:      host,
+		Conn:      Conn{host: host},
 		localCWD:  localCWD,
 		localMain: localMain,
 	}

@@ -155,6 +155,23 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 
 	isRemote := rec.Host != "local"
+	var remoteConn remote.Conn
+	var remoteConnErr error
+	remoteConnReady := false
+	copyReport := func() error {
+		if rec.RemoteReport == "" {
+			return nil
+		}
+		if !remoteConnReady {
+			remoteConn, remoteConnErr = remote.Connect(rec.Host)
+			remoteConnReady = true
+		}
+		if remoteConnErr != nil {
+			return remoteConnErr
+		}
+		_, err := remoteConn.CopyReport(ctx, rec.RemoteReport, rec.Report)
+		return err
+	}
 	var lastRemotePoll, copyFailingSince time.Time
 	var copyFailingErr error
 	finalCopied := !isRemote
@@ -166,7 +183,7 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 			now.Sub(lastRemotePoll) >= remoteReportPoll {
 			lastRemotePoll = now
 			copyTried = true
-			_, copyErr = remote.CopyReport(ctx, rec.Host, rec.RemoteReport, rec.Report)
+			copyErr = copyReport()
 		}
 		// Check Rex liveness before statting the report so a Subagent that writes
 		// its report just before exiting is never observed as exited without one.
@@ -197,7 +214,7 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 		case !finalCopied:
 			// The local copy may be partial: fetch the final report, then look again.
 			copyTried = true
-			_, copyErr = remote.CopyReport(ctx, rec.Host, rec.RemoteReport, rec.Report)
+			copyErr = copyReport()
 			if copyErr == nil {
 				finalCopied = true
 				copyFailingSince = time.Time{}

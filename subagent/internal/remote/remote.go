@@ -23,8 +23,7 @@ import (
 const remoteHookFailMarker = "__SUBAGENT_HOOK_FAIL__"
 
 type remoteTarget struct {
-	host        string
-	sshTarget   string
+	Conn
 	localCWD    string
 	localMain   string
 	repoRel     string
@@ -40,11 +39,11 @@ type remoteTarget struct {
 }
 
 func (r *remoteTarget) ValidateLocal(_ []string) error {
-	target, err := SSHTarget(r.host)
+	target, err := Connect(r.host)
 	if err != nil {
 		return err
 	}
-	r.sshTarget = target
+	r.Conn = target
 
 	if r.localMain == "" {
 		return fmt.Errorf("launch --host %s needs --cwd in a git repository: %s", r.host, r.localCWD)
@@ -418,8 +417,8 @@ func (r *remoteTarget) Cleanup() error {
 
 // runScript is the single boundary where values reach remote shells, always
 // quoted via shell.Quote into positional parameters (`set -- ...`).
-func (r *remoteTarget) runScript(ctx context.Context, stdin io.Reader, args []string, body string) (string, error) {
-	return runRemoteScript(ctx, r.sshTarget, stdin, args, body)
+func (c Conn) runScript(ctx context.Context, stdin io.Reader, args []string, body string) (string, error) {
+	return runRemoteScript(ctx, c.sshTarget, stdin, args, body)
 }
 
 func buildRemoteScript(args []string, body string) string {

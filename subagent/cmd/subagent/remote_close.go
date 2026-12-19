@@ -40,7 +40,12 @@ func closeRemote(ctx context.Context, errOut io.Writer, rec state.Record, stateP
 		return 1, nil
 	}
 
-	info, err := remote.WorktreeInfo(ctx, rec.Host, remoteRepoForRecord(rec), rec.CWD, rec.Name)
+	conn, err := remote.Connect(rec.Host)
+	if err != nil {
+		fmt.Fprintf(errOut, "[subagent] ssh %s failed while checking %s: %v; kept record %s\n", rec.Host, rec.CWD, err, statePath)
+		return 1, nil
+	}
+	info, err := conn.WorktreeInfo(ctx, remoteRepoForRecord(rec), rec.CWD, rec.Name)
 	if err != nil {
 		fmt.Fprintf(errOut, "[subagent] ssh %s failed while checking %s: %v; kept record %s\n", rec.Host, rec.CWD, err, statePath)
 		return 1, nil
@@ -79,7 +84,7 @@ func closeRemote(ctx context.Context, errOut io.Writer, rec state.Record, stateP
 		return 1, nil
 	}
 
-	dirty, err := remote.DirtyWorktree(ctx, rec.Host, rec.CWD)
+	dirty, err := conn.DirtyWorktree(ctx, rec.CWD)
 	if err != nil {
 		fmt.Fprintf(errOut, "[subagent] ssh %s failed while checking uncommitted changes in %s: %v; kept record %s\n", rec.Host, rec.CWD, err, statePath)
 		return 1, nil
@@ -120,7 +125,7 @@ func closeRemote(ctx context.Context, errOut io.Writer, rec state.Record, stateP
 		for _, line := range dirty {
 			fmt.Fprintf(errOut, "[subagent]   %s\n", line)
 		}
-		discard, err := remote.DiscardCommand(rec.Host, rec.CWD)
+		discard, err := conn.DiscardCommand(rec.CWD)
 		if err != nil {
 			fmt.Fprintf(errOut, "[subagent] cannot build discard command: %v\n", err)
 		} else {
@@ -137,7 +142,7 @@ func closeRemote(ctx context.Context, errOut io.Writer, rec state.Record, stateP
 	if deleteBranch {
 		branchTip = info.Tip
 	}
-	if err := remote.RemoveWorktree(ctx, rec.Host, info.Repo, rec.CWD, rec.Name, branchTip); err != nil {
+	if err := conn.RemoveWorktree(ctx, info.Repo, rec.CWD, rec.Name, branchTip); err != nil {
 		fmt.Fprintf(errOut, "[subagent] could not remove remote worktree %s or branch %s on %s: %v; kept record %s\n",
 			rec.CWD, rec.Name, rec.Host, err, statePath)
 		return 1, nil

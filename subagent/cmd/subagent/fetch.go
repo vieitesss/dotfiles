@@ -40,11 +40,11 @@ func runFetch(ctx context.Context, errOut io.Writer, args []string) error {
 		return fmt.Errorf("incomplete remote window state for %s", rec.Window)
 	}
 
-	sshTarget, err := remote.SSHTarget(rec.Host)
+	conn, err := remote.Connect(rec.Host)
 	if err != nil {
 		return err
 	}
-	info, err := remote.WorktreeInfo(ctx, rec.Host, remoteRepoForRecord(rec), rec.CWD, rec.Name)
+	info, err := conn.WorktreeInfo(ctx, remoteRepoForRecord(rec), rec.CWD, rec.Name)
 	if err != nil {
 		return fmt.Errorf("ssh %s failed while reading %s: %w", rec.Host, rec.CWD, err)
 	}
@@ -73,8 +73,8 @@ func runFetch(ctx context.Context, errOut io.Writer, args []string) error {
 	if info.Tip != "" && info.Head != "" && info.Head != info.Tip {
 		for _, commit := range []string{info.Tip, info.Head} {
 			if !localHasCommit(ctx, rec.Main, commit) {
-				if out, err := gitFetch(ctx, sshTarget, info.Repo, rec.Main, commit); err != nil {
-					return fmt.Errorf("git fetch from %s failed for branch %s: %v", sshTarget, rec.Name, gitErr(err, string(out)))
+				if out, err := gitFetch(ctx, conn.Target(), info.Repo, rec.Main, commit); err != nil {
+					return fmt.Errorf("git fetch from %s failed for branch %s: %v", conn.Target(), rec.Name, gitErr(err, string(out)))
 				}
 			}
 		}
@@ -99,7 +99,7 @@ func runFetch(ctx context.Context, errOut io.Writer, args []string) error {
 		if info.Tip != "" && target == info.Tip {
 			source = branchRef
 		}
-		out, fetchErr := gitFetch(ctx, sshTarget, info.Repo, rec.Main, source+":refs/heads/"+rec.Name)
+		out, fetchErr := gitFetch(ctx, conn.Target(), info.Repo, rec.Main, source+":refs/heads/"+rec.Name)
 		if fetchErr != nil {
 			text := string(out)
 			lower := strings.ToLower(text)
@@ -114,7 +114,7 @@ func runFetch(ctx context.Context, errOut io.Writer, args []string) error {
 				return fmt.Errorf("local branch %s has diverged from %s/%s (local %s, remote %s); refusing to force-update it",
 					rec.Name, rec.Host, rec.Name, localTip, target)
 			}
-			return fmt.Errorf("git fetch from %s failed for branch %s: %v", sshTarget, rec.Name, gitErr(fetchErr, text))
+			return fmt.Errorf("git fetch from %s failed for branch %s: %v", conn.Target(), rec.Name, gitErr(fetchErr, text))
 		}
 		if exists {
 			fmt.Fprintf(errOut, "[subagent] fast-forwarded local branch %s to %s\n", rec.Name, target)
@@ -123,7 +123,7 @@ func runFetch(ctx context.Context, errOut io.Writer, args []string) error {
 		}
 	}
 
-	copied, err := remote.CopyReport(ctx, rec.Host, rec.RemoteReport, rec.Report)
+	copied, err := conn.CopyReport(ctx, rec.RemoteReport, rec.Report)
 	if err != nil {
 		return fmt.Errorf("cannot copy report from %s: %w", rec.Host, err)
 	}
