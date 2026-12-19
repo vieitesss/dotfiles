@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"subagent/internal/catalog"
+	"subagent/internal/harness"
 	"subagent/internal/placement"
 	"subagent/internal/rex"
 	"subagent/internal/shell"
@@ -328,14 +329,14 @@ func resolveProfile(opts launchOptions) (launchProfile, error) {
 	}
 
 	if opts.harnessSet {
-		if catalog.KnownHarness(opts.overrideHarness) {
+		if harness.Known(opts.overrideHarness) {
 			lp.harness = opts.overrideHarness
 		} else {
 			bad := opts.overrideHarness
 			if bad == "" {
 				bad = "an empty value"
 			}
-			return launchProfile{}, fmt.Errorf("--harness takes pi, agy, claude, or opencode, not %s", bad)
+			return launchProfile{}, fmt.Errorf("--harness takes %s, not %s", harness.Names(), bad)
 		}
 	}
 
@@ -374,7 +375,7 @@ func resolveTargetHost(ctx context.Context, opts launchOptions) (string, error) 
 
 func preflightWithFallback(ctx context.Context, stderr io.Writer, lp *launchProfile, effortOverride bool) (*fallbackRecord, error) {
 	var fallback *fallbackRecord
-	reason := harnessPreflight(ctx, lp.harness, lp.model)
+	reason := harness.Preflight(ctx, lp.harness, lp.model)
 	if reason != "" && !lp.chosen && lp.profile.Fallback != nil {
 		from := fmt.Sprintf("%s/%s/%s", lp.harness, lp.model, lp.effort)
 		lp.harness = lp.profile.Fallback.Harness
@@ -389,7 +390,7 @@ func preflightWithFallback(ctx context.Context, stderr io.Writer, lp *launchProf
 			Reason: reason,
 		}
 		fmt.Fprintf(stderr, "[subagent] %s; falling back to %s\n", reason, to)
-		reason = harnessPreflight(ctx, lp.harness, lp.model)
+		reason = harness.Preflight(ctx, lp.harness, lp.model)
 	}
 	if reason != "" {
 		if lp.chosen && lp.profile.Fallback != nil {
@@ -462,7 +463,7 @@ func openAndRecord(ctx context.Context, rexClient *rex.Client, store *state.Stor
 		return "", "", "", "", fmt.Errorf("close prompt file: %w", err)
 	}
 
-	agentCmd, err := buildAgentCmd(p.profile.harness, p.profile.role, p.profile.model, p.profile.effort, p.cwd)
+	agentCmd, err := harness.Command(p.profile.harness, p.profile.role, p.profile.model, p.profile.effort, p.cwd)
 	if err != nil {
 		return "", "", "", "", err
 	}
@@ -625,51 +626,6 @@ func resolveSkills(names []string, cwd, mainDir string) (string, error) {
 	return buf.String(), nil
 }
 
-func harnessPreflight(ctx context.Context, harness, model string) string {
-	if harness != "agy" {
-		return ""
-	}
-	cmd := exec.CommandContext(ctx, "agy", "usage")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		line := firstNonEmptyLine(string(out))
-		if line == "" {
-			line = err.Error()
-		}
-		return "agy usage failed: " + line
-	}
-	family := strings.ToLower(strings.SplitN(model, "-", 2)[0])
-	for _, row := range strings.Split(strings.TrimSuffix(string(out), "\n"), "\n") {
-		cols := strings.SplitN(row, "\t", 4)
-		var group, metric, remaining string
-		if len(cols) > 0 {
-			group = cols[0]
-		}
-		if len(cols) > 1 {
-			metric = cols[1]
-		}
-		if len(cols) > 2 {
-			remaining = cols[2]
-		}
-		if strings.Contains(strings.ToLower(group), family) &&
-			strings.Contains(strings.ToLower(metric), "limit remaining") &&
-			strings.TrimSpace(remaining) == "0%" {
-			return fmt.Sprintf("agy quota exhausted: %s %s", group, metric)
-		}
-	}
-	return ""
-}
-
-func firstNonEmptyLine(s string) string {
-	for _, line := range strings.Split(s, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed != "" {
-			return trimmed
-		}
-	}
-	return ""
-}
-
 func runWorktreeSetup(ctx context.Context, cwd, mainDir string) error {
 	hook := filepath.Join(cwd, ".agents", "worktree-setup")
 	if !isExecutableFile(hook) {
@@ -803,29 +759,6 @@ func buildPrompt(role, tag, skills, report, manager, item, stage, axis, rules, b
 	p.WriteString("\n\n")
 	p.WriteString(brief)
 	return p.String()
-}
-
-func buildAgentCmd(harness, role, model, effort, cwd string) ([]string, error) {
-	switch harness {
-	case "pi":
-		return []string{"pi", "--append-system-prompt", role, "--model", model, "--thinking", effort, "--"}, nil
-	case "agy":
-		settings, err := marshalCompactJSON(struct {
-			TrustedWorkspaces []string `json:"trustedWorkspaces"`
-		}{
-			TrustedWorkspaces: []string{cwd},
-		})
-		if err != nil {
-			return nil, fmt.Errorf("cannot build agy trusted-workspace settings: %w", err)
-		}
-		return []string{"agy", "--settings", settings, "--model", model, "--mode", "auto", "-i"}, nil
-	case "claude":
-		return []string{"claude", "--append-system-prompt", role, "--model", model, "--effort", effort, "--permission-mode", "auto", "--"}, nil
-	case "opencode":
-		return []string{"opencode", "mini", "--model", model, "--prompt"}, nil
-	default:
-		return nil, fmt.Errorf("--harness takes pi, agy, claude, or opencode, not %s", harness)
-	}
 }
 
 func marshalCompactJSON(v any) (string, error) {

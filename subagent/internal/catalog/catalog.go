@@ -179,16 +179,6 @@ func LookupStage(stage, axis string, axisSet bool) (StageEntry, error) {
 	return StageEntry{}, fmt.Errorf("unknown stage: %s; see `subagent stages`", stage)
 }
 
-// KnownHarness reports whether h is a supported Harness name.
-func KnownHarness(h string) bool {
-	switch h {
-	case "pi", "agy", "claude", "opencode":
-		return true
-	default:
-		return false
-	}
-}
-
 // KnownEffort reports whether e is a supported thinking effort level.
 func KnownEffort(e string) bool {
 	switch e {
