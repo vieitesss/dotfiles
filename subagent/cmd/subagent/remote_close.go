@@ -107,11 +107,13 @@ func closeRemote(ctx context.Context, errOut io.Writer, rec state.Record, stateP
 		for _, line := range dirty {
 			problems = append(problems, "  "+line)
 		}
+		problems = append(problems, fmt.Sprintf("to keep them, commit them in worktree %s on %s, then run `subagent fetch %s`, then `subagent close %s`",
+			rec.CWD, rec.Host, rec.Name, rec.Name))
 		discard, err := conn.DiscardCommand(rec.CWD)
 		if err != nil {
 			problems = append(problems, fmt.Sprintf("cannot build discard command: %v", err))
 		} else {
-			problems = append(problems, "discard them with: "+discard)
+			problems = append(problems, "to discard them and delete the uncommitted changes: "+discard)
 		}
 	}
 	if len(problems) > 0 {
