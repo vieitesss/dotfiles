@@ -123,12 +123,8 @@ func main() {
 			die("%v", err)
 		}
 	case "close":
-		code, err := runClose(context.Background(), os.Stderr, args)
-		if err != nil {
+		if err := runClose(context.Background(), os.Stderr, args); err != nil {
 			die("%v", err)
-		}
-		if code != 0 {
-			os.Exit(code)
 		}
 	case "ls":
 		if len(args) != 0 {

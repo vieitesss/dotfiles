@@ -18,18 +18,18 @@ import (
 
 var windowTargetNotFoundRe = regexp.MustCompile(`(?i)window target .*not found`)
 
-func runClose(ctx context.Context, errOut io.Writer, args []string) (int, error) {
+func runClose(ctx context.Context, errOut io.Writer, args []string) error {
 	if len(args) != 1 {
-		return 1, errors.New("close needs exactly one WINDOW")
+		return errors.New("close needs exactly one WINDOW")
 	}
 	target := args[0]
 
 	rec, statePath, ok, err := state.Open().Resolve(target)
 	if err != nil {
-		return 1, err
+		return err
 	}
 	if !ok {
-		return 1, fmt.Errorf("no Subagent or window named %s", target)
+		return fmt.Errorf("no Subagent or window named %s", target)
 	}
 
 	if rec.Host != "local" {
@@ -38,49 +38,54 @@ func runClose(ctx context.Context, errOut io.Writer, args []string) (int, error)
 
 	rexClient, err := rex.Find()
 	if err != nil {
-		return 1, err
+		return err
 	}
 
 	worktree, boundary, isMain, candidates, treeKnown := snapshotWindowWorktree(ctx, rexClient, rec)
+	if err := closeWindow(ctx, rexClient, errOut, rec, statePath, "stopped nothing"); err != nil {
+		return err
+	}
 
+	if err := state.RemoveFile(statePath); err != nil {
+		return err
+	}
+
+	if worktree == "" {
+		fmt.Fprintf(errOut, "[subagent] no worktree recorded for %s; nothing to reap\n", rec.Window)
+		return nil
+	}
+	if isMain {
+		fmt.Fprintf(errOut, "[subagent] %s ran in the main checkout %s; not reaping its processes\n", rec.Window, boundary)
+		return nil
+	}
+	if !treeKnown {
+		fmt.Fprintf(errOut, "[subagent] cannot read the process tree of %s (is rex reachable?); not reaping\n", rec.Window)
+		return nil
+	}
+
+	grace, poll := proc.ReapTimingsFromEnv()
+	return proc.Reap(ctx, boundary, candidates, grace, poll, errOut)
+}
+
+func closeWindow(ctx context.Context, rexClient *rex.Client, errOut io.Writer, rec state.Record, statePath, kept string) error {
 	closeOut, closeCode, closeErr := rexClient.CloseWindow(ctx, rec.Host, rec.Window)
+	on := ""
+	if rec.Host != "local" {
+		on = " on " + rec.Host
+	}
 	switch {
 	case closeCode == 0:
-		fmt.Fprintf(errOut, "[subagent] closed window %s\n", rec.Window)
+		fmt.Fprintf(errOut, "[subagent] closed window %s%s\n", rec.Window, on)
 	case closeCode == 3 && windowTargetNotFoundRe.MatchString(closeOut):
-		fmt.Fprintf(errOut, "[subagent] window %s is already gone\n", rec.Window)
+		fmt.Fprintf(errOut, "[subagent] window %s%s is already gone\n", rec.Window, on)
 	default:
 		msg := closeOut
 		if msg == "" && closeErr != nil {
 			msg = closeErr.Error()
 		}
-		fmt.Fprintf(errOut, "[subagent] rex could not close window %s: %s\n", rec.Window, msg)
-		fmt.Fprintf(errOut, "[subagent] kept record %s; stopped nothing\n", statePath)
-		return 1, nil
+		return fmt.Errorf("rex could not close window %s%s: %s\n[subagent] kept record %s; %s", rec.Window, on, msg, statePath, kept)
 	}
-
-	if err := state.RemoveFile(statePath); err != nil {
-		return 1, err
-	}
-
-	if worktree == "" {
-		fmt.Fprintf(errOut, "[subagent] no worktree recorded for %s; nothing to reap\n", rec.Window)
-		return 0, nil
-	}
-	if isMain {
-		fmt.Fprintf(errOut, "[subagent] %s ran in the main checkout %s; not reaping its processes\n", rec.Window, boundary)
-		return 0, nil
-	}
-	if !treeKnown {
-		fmt.Fprintf(errOut, "[subagent] cannot read the process tree of %s (is rex reachable?); not reaping\n", rec.Window)
-		return 0, nil
-	}
-
-	grace, poll := proc.ReapTimingsFromEnv()
-	if err := proc.Reap(ctx, boundary, candidates, grace, poll, errOut); err != nil {
-		return 1, err
-	}
-	return 0, nil
+	return nil
 }
 
 func snapshotWindowWorktree(ctx context.Context, rexClient *rex.Client, rec state.Record) (worktree, boundary string, isMain bool, candidates []proc.Candidate, treeKnown bool) {
