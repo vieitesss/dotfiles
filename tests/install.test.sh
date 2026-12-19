@@ -131,6 +131,119 @@ fi
 expect "regular entry is linked" \
     test "$(readlink "$home/.config/fresh" 2>/dev/null)" = "$root/dirs/fresh"
 
+# A fixture tree without subagent/ builds nothing.
+case "$output" in
+    *"BUILD: subagent/bin/subagent"*) fail "fixture without subagent/ must not build" ;;
+    *"go not found"*) fail "fixture without subagent/ must not look for go" ;;
+    *) pass "fixture without subagent/ builds nothing" ;;
+esac
+
+# Subagent build: install.sh builds subagent/bin/subagent before linking it, so
+# every run covering the subagent application refreshes the binary.
+build_root="$work/build-repo"
+build_home="$work/build-home"
+mkdir -p "$build_root/subagent/cmd/subagent" "$build_root/plain" "$build_home"
+printf 'module fixture\n\ngo 1.25\n' > "$build_root/subagent/go.mod"
+cat > "$build_root/subagent/cmd/subagent/main.go" <<'EOF'
+package main
+
+import "fmt"
+
+func main() { fmt.Println("fixture-subagent") }
+EOF
+printf 'plain\n' > "$build_root/plain/file"
+cat > "$build_root/MAC.manifest" <<'EOF'
+subagent/bin/subagent|~/.local/bin/subagent
+plain/file|~/.config/plain
+EOF
+cp "$build_root/MAC.manifest" "$build_root/LINUX.manifest"
+
+build_output=$(env DOTFILES_ROOT="$build_root" HOME="$build_home" "$install_bash" "$repo_root/install.sh" 2>&1)
+rc=$?
+expect "subagent build fixture exits 0" test "$rc" -eq 0
+case "$build_output" in
+    *"BUILD: subagent/bin/subagent"*) pass "subagent build is reported" ;;
+    *) fail "subagent build is not reported" ;;
+esac
+expect "subagent binary is built" test -x "$build_root/subagent/bin/subagent"
+expect "subagent destination links to built binary" \
+    test "$(readlink "$build_home/.local/bin/subagent" 2>/dev/null)" = "$build_root/subagent/bin/subagent"
+expect "built subagent runs" \
+    test "$("$build_home/.local/bin/subagent" 2>/dev/null)" = "fixture-subagent"
+expect "other entries install after subagent build" \
+    test "$(readlink "$build_home/.config/plain" 2>/dev/null)" = "$build_root/plain/file"
+
+# A second run after a source change rebuilds the binary the existing link points at.
+cat > "$build_root/subagent/cmd/subagent/main.go" <<'EOF'
+package main
+
+import "fmt"
+
+func main() { fmt.Println("fixture-subagent-v2") }
+EOF
+second_build_output=$(env DOTFILES_ROOT="$build_root" HOME="$build_home" "$install_bash" "$repo_root/install.sh" 2>&1)
+rc=$?
+expect "second subagent build fixture exits 0" test "$rc" -eq 0
+expect "second run rebuilds the linked subagent binary" \
+    test "$("$build_home/.local/bin/subagent" 2>/dev/null)" = "fixture-subagent-v2"
+case "$second_build_output" in
+    *"SKIP: $build_home/.local/bin/subagent already exists"*) pass "second run skips existing subagent link" ;;
+    *) fail "second run does not report existing subagent link as skipped" ;;
+esac
+
+# Missing go: warn and install the rest.
+no_go_root="$work/no-go-repo"
+no_go_home="$work/no-go-home"
+no_go_bin="$work/no-go-bin"
+mkdir -p "$no_go_root/subagent/cmd/subagent" "$no_go_root/plain" "$no_go_home" "$no_go_bin"
+printf 'module fixture\n\ngo 1.25\n' > "$no_go_root/subagent/go.mod"
+printf 'package main\n\nfunc main() {}\n' > "$no_go_root/subagent/cmd/subagent/main.go"
+printf 'plain\n' > "$no_go_root/plain/file"
+cat > "$no_go_root/MAC.manifest" <<'EOF'
+subagent/bin/subagent|~/.local/bin/subagent
+plain/file|~/.config/plain
+EOF
+cp "$no_go_root/MAC.manifest" "$no_go_root/LINUX.manifest"
+for tool in awk basename cat dirname git ln mkdir mktemp mv rm sed uname; do
+    tool_path=$(command -v "$tool") || continue
+    ln -s "$tool_path" "$no_go_bin/$tool"
+done
+no_go_output=$(env PATH="$no_go_bin" DOTFILES_ROOT="$no_go_root" HOME="$no_go_home" \
+    "$install_bash" "$repo_root/install.sh" 2>&1)
+rc=$?
+expect "missing go fixture exits 0" test "$rc" -eq 0
+case "$no_go_output" in
+    *"WARN: go not found"*) pass "missing go is warned about" ;;
+    *) fail "missing go is not warned about" ;;
+esac
+expect "missing go still installs other entries" \
+    test "$(readlink "$no_go_home/.config/plain" 2>/dev/null)" = "$no_go_root/plain/file"
+expect "missing go builds no binary" test ! -e "$no_go_root/subagent/bin/subagent"
+
+# Failed build: warn and install the rest, leaving no partial binary behind.
+bad_root="$work/bad-build-repo"
+bad_home="$work/bad-build-home"
+mkdir -p "$bad_root/subagent/cmd/subagent" "$bad_root/plain" "$bad_home"
+printf 'module fixture\n\ngo 1.25\n' > "$bad_root/subagent/go.mod"
+printf 'package main\n\nfunc main() { broken }\n' > "$bad_root/subagent/cmd/subagent/main.go"
+printf 'plain\n' > "$bad_root/plain/file"
+cat > "$bad_root/MAC.manifest" <<'EOF'
+subagent/bin/subagent|~/.local/bin/subagent
+plain/file|~/.config/plain
+EOF
+cp "$bad_root/MAC.manifest" "$bad_root/LINUX.manifest"
+bad_output=$(env DOTFILES_ROOT="$bad_root" HOME="$bad_home" "$install_bash" "$repo_root/install.sh" 2>&1)
+rc=$?
+expect "failed build fixture exits 0" test "$rc" -eq 0
+case "$bad_output" in
+    *"WARN: failed to build subagent"*) pass "failed build is warned about" ;;
+    *) fail "failed build is not warned about" ;;
+esac
+expect "failed build still installs other entries" \
+    test "$(readlink "$bad_home/.config/plain" 2>/dev/null)" = "$bad_root/plain/file"
+expect "failed build leaves no partial binary" \
+    test -z "$(ls -A "$bad_root/subagent/bin" 2>/dev/null)"
+
 # Hook wiring: a root nested inside a git work tree must not touch the outer
 # repo's config.
 outer="$work/outer"
