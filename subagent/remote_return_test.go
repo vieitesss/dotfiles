@@ -1738,6 +1738,13 @@ func TestCloseRemoteSubagent(t *testing.T) {
 		assertContains(t, stderr, "uncommitted changes")
 		assertContains(t, stderr, "?? nested/")
 		assertContains(t, stderr, "clean -ffd")
+		wantKeep := fmt.Sprintf("to keep them, commit them in worktree %s on %s, then run `subagent fetch %s`, then `subagent close %s`",
+			rec.CWD, rec.Host, rec.Name, rec.Name)
+		assertContains(t, stderr, wantKeep)
+		assertContains(t, stderr, "to discard them and delete the uncommitted changes: ssh vieitesrpi ")
+		if keepIdx, discardIdx := strings.Index(stderr, wantKeep), strings.Index(stderr, "to discard them and delete the uncommitted changes:"); keepIdx < 0 || discardIdx < 0 || keepIdx > discardIdx {
+			t.Fatalf("expected keep instructions before discard command in stderr:\n%s", stderr)
+		}
 		var discardCmd string
 		for _, line := range strings.Split(stderr, "\n") {
 			if idx := strings.Index(line, "ssh vieitesrpi "); idx >= 0 {
@@ -1779,6 +1786,13 @@ func TestCloseRemoteSubagent(t *testing.T) {
 		assertContains(t, stderr, "ssh vieitesrpi")
 		assertContains(t, stderr, "reset --hard")
 		assertContains(t, stderr, "clean -ffd")
+		wantKeep := fmt.Sprintf("to keep them, commit them in worktree %s on %s, then run `subagent fetch %s`, then `subagent close %s`",
+			rec.CWD, rec.Host, rec.Name, rec.Name)
+		assertContains(t, stderr, wantKeep)
+		assertContains(t, stderr, "to discard them and delete the uncommitted changes: ssh vieitesrpi ")
+		if keepIdx, discardIdx := strings.Index(stderr, wantKeep), strings.Index(stderr, "to discard them and delete the uncommitted changes:"); keepIdx < 0 || discardIdx < 0 || keepIdx > discardIdx {
+			t.Fatalf("expected keep instructions before discard command in stderr:\n%s", stderr)
+		}
 		if len(rf.stateFiles()) != 1 {
 			t.Fatalf("dirty close dropped record: %v", rf.stateFiles())
 		}
