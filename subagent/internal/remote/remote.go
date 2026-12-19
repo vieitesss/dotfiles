@@ -184,11 +184,7 @@ func (r *remoteTarget) prepareRepoAndWorktree(ctx context.Context, branch string
 
 func (r *remoteTarget) gitPush(ctx context.Context, branch string) error {
 	cmd := exec.CommandContext(ctx, "git", "-C", r.localMain, "push", r.sshTarget+":"+r.repoRel, r.headCommit+":refs/heads/"+branch)
-	env := append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
-	if os.Getenv("GIT_SSH_COMMAND") == "" {
-		env = append(env, "GIT_SSH_COMMAND=ssh -o BatchMode=yes -o ConnectTimeout=10")
-	}
-	cmd.Env = env
+	cmd.Env = ssh.GitEnv()
 	configureGroupCancel(cmd)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		msg := strings.TrimSpace(string(out))

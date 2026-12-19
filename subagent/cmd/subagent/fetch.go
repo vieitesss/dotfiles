@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"subagent/internal/remote"
+	"subagent/internal/ssh"
 	"subagent/internal/state"
 )
 
@@ -134,18 +135,10 @@ func runFetch(ctx context.Context, errOut io.Writer, args []string) error {
 	return nil
 }
 
-func fetchEnv() []string {
-	env := append(os.Environ(), "LC_ALL=C", "GIT_TERMINAL_PROMPT=0")
-	if os.Getenv("GIT_SSH_COMMAND") == "" {
-		env = append(env, "GIT_SSH_COMMAND=ssh -o BatchMode=yes -o ConnectTimeout=10")
-	}
-	return env
-}
-
 func gitFetch(ctx context.Context, sshTarget, remoteRepo, localMain string, args ...string) ([]byte, error) {
 	cmdArgs := append([]string{"-C", localMain, "fetch", sshTarget + ":" + remoteRepo}, args...)
 	cmd := exec.CommandContext(ctx, "git", cmdArgs...)
-	cmd.Env = fetchEnv()
+	cmd.Env = ssh.GitEnv()
 	return cmd.CombinedOutput()
 }
 
