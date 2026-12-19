@@ -17,6 +17,8 @@ import (
 )
 
 const probeScript = `set -eu
+LC_ALL=C
+export LC_ALL
 probe_os=$(uname -s 2>/dev/null || true)
 probe_root=${SUBAGENT_PLACE_ROOT:-}
 probe_proc="$probe_root/proc"
