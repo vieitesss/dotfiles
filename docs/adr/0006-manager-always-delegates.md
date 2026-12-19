@@ -11,11 +11,6 @@ the trivial path. The Manager's Stages are Research, Build, Write, Refine, and
 Review. Grilling, design, diagnosis, and planning happen before the Manager is
 invoked; shipping happens after it reports.
 
-This supersedes [ADR 0002](0002-manager-on-request.md), which let the Manager
-do trivial work itself and launch a Subagent only when a trigger held. That
-saved spawn latency, but it blurred who edits the code, and a Manager that also
-builds carries the implementation context that the Subagent split keeps out.
-
 ## Considered options
 
 - **Keep the trivial path.** The Manager builds one-line fixes itself. Rejected:
@@ -24,9 +19,7 @@ builds carries the implementation context that the Subagent split keeps out.
 
 ## Consequences
 
-- Each Build or Refine round is followed by Review. Spec always runs. Standards
-  and Debt run when the change spans several modules or reshapes one. Write is
-  not reviewed, and Review has no proof budget.
+- Each Build or Refine round is followed by Review.
 - A small code change costs one Subagent launch plus a Review round. That is the
   price of keeping the Manager out of the code.
 - The Manager closes a Subagent's window once its report is accepted.
