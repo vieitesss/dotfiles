@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -180,7 +181,7 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 			if dec.Err != nil {
 				return dec.Err
 			}
-			return writeJSONLine(stdout, waitResult{
+			return json.NewEncoder(stdout).Encode(waitResult{
 				Window:      rec.Window,
 				Name:        rec.Name,
 				Report:      rec.Report,

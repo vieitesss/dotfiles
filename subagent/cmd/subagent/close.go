@@ -107,21 +107,15 @@ func snapshotWindowWorktree(ctx context.Context, rexClient *rex.Client, rec stat
 
 func worktreeBoundary(ctx context.Context, dir string) (boundary string, isMain bool) {
 	out, err := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--show-toplevel", "--path-format=absolute", "--git-common-dir").Output()
-	if err == nil {
-		lines := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
-		if len(lines) == 2 && lines[0] != "" && lines[1] != "" {
-			boundary = evalPhysicalDir(lines[0])
-			main := evalPhysicalDir(filepath.Dir(lines[1]))
-			return boundary, main != "" && boundary == main
-		}
+	if err != nil {
+		return dir, false
 	}
-	boundary = dir
-	if out, err := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--show-toplevel").Output(); err == nil {
-		if top := strings.TrimSuffix(string(out), "\n"); top != "" {
-			boundary = evalPhysicalDir(top)
-		}
+	lines := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+	if len(lines) != 2 || lines[0] == "" || lines[1] == "" {
+		return dir, false
 	}
-	main := mainCheckout(boundary)
+	boundary = evalPhysicalDir(lines[0])
+	main := evalPhysicalDir(filepath.Dir(lines[1]))
 	return boundary, main != "" && boundary == main
 }
 

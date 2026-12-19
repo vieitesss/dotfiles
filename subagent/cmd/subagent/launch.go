@@ -25,7 +25,24 @@ import (
 	"subagent/internal/state"
 )
 
-const childScript = `if ! prompt=$(cat "$1"); then printf "%s\n" "[subagent] cannot read prompt file: $1" >&2; rm -f "$1"; exit 1; fi; rm -f "$1"; for d in "$HOME/.local/bin" "$HOME/.local/share/mise/shims"; do if [ -d "$d" ]; then PATH="$d:$PATH"; fi; done; export PATH; unset ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_LS_ADDRESS ANTIGRAVITY_CSRF_TOKEN CLAUDECODE; export RECADO_ADDR="$0" RECADO_MANAGER="$2" GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true GIT_TERMINAL_PROMPT=0 GIT_PAGER=cat PAGER=cat GH_PROMPT_DISABLED=1; shift 2; exec "$@" "$prompt"`
+const childScript = `
+if ! prompt=$(cat "$1"); then
+	printf "%s\n" "[subagent] cannot read prompt file: $1" >&2
+	rm -f "$1"
+	exit 1
+fi
+rm -f "$1"
+for d in "$HOME/.local/bin" "$HOME/.local/share/mise/shims"; do
+	if [ -d "$d" ]; then
+		PATH="$d:$PATH"
+	fi
+done
+export PATH
+unset ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_LS_ADDRESS ANTIGRAVITY_CSRF_TOKEN CLAUDECODE
+export RECADO_ADDR="$0" RECADO_MANAGER="$2" GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true GIT_TERMINAL_PROMPT=0 GIT_PAGER=cat PAGER=cat GH_PROMPT_DISABLED=1
+shift 2
+exec "$@" "$prompt"
+`
 
 type stringFlag struct {
 	val string
@@ -228,7 +245,7 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		return err
 	}
 
-	return writeJSONLine(stdout, newLaunchResult(rec, fallback))
+	return json.NewEncoder(stdout).Encode(newLaunchResult(rec, fallback))
 }
 
 func resolveProfile(opts launchOptions) (catalog.StageEntry, catalog.Profile, bool, error) {
@@ -487,20 +504,13 @@ func resolvePhysicalDir(dir string) (string, error) {
 func mainCheckout(dir string) string {
 	out, err := exec.Command("git", "-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
 	if err != nil {
-		out, err = exec.Command("git", "-C", dir, "rev-parse", "--git-common-dir").Output()
-		if err != nil {
-			return ""
-		}
+		return ""
 	}
 	common := strings.TrimRight(string(out), "\r\n")
 	if common == "" {
 		return ""
 	}
-	if !filepath.IsAbs(common) {
-		common = filepath.Join(dir, common)
-	}
-	common = filepath.Clean(common)
-	parent := filepath.Dir(common)
+	parent := filepath.Dir(filepath.Clean(common))
 	if phys, err := filepath.EvalSymlinks(parent); err == nil {
 		return phys
 	}
@@ -628,21 +638,38 @@ func pickReportPath(store *state.Store, reportDir, reportName string) (string, e
 	}
 }
 
+const promptTemplate = `%s
+
+You are %s. Start every message to the caller with [%s], exactly as written here; it is the [TAG] in the commands below.%s
+Write your full report to %s; the completion report is one line pointing at it.
+Report through recado to %s (` + "`$RECADO_MANAGER`" + ` in your environment). Its send and ask commands below are the complete route. Ask if the reporting command fails.
+Run these exact commands to report and to ask (the address and tag are already filled in; never retype them):
+%s "[%s] TASK COMPLETE: <one line>"
+recado ask "$RECADO_MANAGER" "[%s] QUESTION: <question>"
+
+%s
+
+%s`
+
 func buildPrompt(rec state.Record, role, skills, brief string) string {
-	var sendCmd strings.Builder
-	sendCmd.WriteString(`recado send "$RECADO_MANAGER" --kind complete`)
-	sendCmd.WriteString(" --meta ")
-	sendCmd.WriteString(shell.Quote("item=" + rec.Item))
+	meta := []string{"item=" + rec.Item}
 	if rec.Stage != "" {
-		sendCmd.WriteString(" --meta ")
-		sendCmd.WriteString(shell.Quote("stage=" + rec.Stage))
+		meta = append(meta, "stage="+rec.Stage)
 	}
 	if rec.Axis != "" {
-		sendCmd.WriteString(" --meta ")
-		sendCmd.WriteString(shell.Quote("axis=" + rec.Axis))
+		meta = append(meta, "axis="+rec.Axis)
 	}
-	sendCmd.WriteString(" --meta ")
-	sendCmd.WriteString(shell.Quote("report=" + rec.Report))
+	meta = append(meta, "report="+rec.Report)
+
+	sendCmd := `recado send "$RECADO_MANAGER" --kind complete`
+	for _, m := range meta {
+		sendCmd += " --meta " + shell.Quote(m)
+	}
+
+	skillsBlock := ""
+	if skills != "" {
+		skillsBlock = "\nRead and follow these skills:\n" + skills
+	}
 
 	tag := launchTag(rec)
 	escapedTag := doubleQuoteEscape(tag)
@@ -651,54 +678,20 @@ func buildPrompt(rec state.Record, role, skills, brief string) string {
 		rules = catalog.AdhocRules
 	}
 
-	var p strings.Builder
-	p.WriteString(role)
-	p.WriteString("\n\nYou are ")
-	p.WriteString(tag)
-	p.WriteString(". Start every message to the caller with [")
-	p.WriteString(tag)
-	p.WriteString("], exactly as written here; it is the [TAG] in the commands below.")
-	if skills != "" {
-		p.WriteString("\nRead and follow these skills:\n")
-		p.WriteString(skills)
-	}
-	p.WriteString("\nWrite your full report to ")
-	p.WriteString(rec.Report)
-	p.WriteString("; the completion report is one line pointing at it.\nReport through recado to ")
-	p.WriteString(rec.Caller)
-	p.WriteString(" (`$RECADO_MANAGER` in your environment). Its send and ask commands below are the complete route. Ask if the reporting command fails.\nRun these exact commands to report and to ask (the address and tag are already filled in; never retype them):\n")
-	p.WriteString(sendCmd.String())
-	p.WriteString(` "[`)
-	p.WriteString(escapedTag)
-	p.WriteString(`] TASK COMPLETE: <one line>"`)
-	p.WriteString("\n")
-	p.WriteString(`recado ask "$RECADO_MANAGER" "[`)
-	p.WriteString(escapedTag)
-	p.WriteString(`] QUESTION: <question>"`)
-	p.WriteString("\n\n")
-	p.WriteString(rules)
-	p.WriteString("\n\n")
-	p.WriteString(brief)
-	return p.String()
-}
-
-func marshalCompactJSON(v any) (string, error) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
-		return "", err
-	}
-	return strings.TrimSuffix(buf.String(), "\n"), nil
-}
-
-func writeJSONLine(w io.Writer, v any) error {
-	s, err := marshalCompactJSON(v)
-	if err != nil {
-		return err
-	}
-	_, err = fmt.Fprintln(w, s)
-	return err
+	return fmt.Sprintf(
+		promptTemplate,
+		role,
+		tag,
+		tag,
+		skillsBlock,
+		rec.Report,
+		rec.Caller,
+		sendCmd,
+		escapedTag,
+		escapedTag,
+		rules,
+		brief,
+	)
 }
 
 var dqReplacer = strings.NewReplacer(
