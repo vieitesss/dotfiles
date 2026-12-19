@@ -1504,6 +1504,71 @@ func TestCloseRemoteSubagent(t *testing.T) {
 		}
 	})
 
+	t.Run("never deletes branch checked out in another remote worktree", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		tip := commitRemoteFile(t, rf.remoteWorktree(rec.Name), "remote.txt", "remote work\n")
+		if _, stderr, code := rf.runInDir(rf.workRepo, "", "fetch", rec.Name); code != 0 {
+			t.Fatalf("fetch exit = %d, stderr:\n%s", code, stderr)
+		}
+		gitOutput(t, rec.CWD, "checkout", "-q", "--detach")
+		other := filepath.Join(rf.remoteHome, "other-worktree")
+		gitOutput(t, remoteRepoPath(rf), "worktree", "add", "-q", other, rec.Name)
+
+		_, stderr, code := rf.run("close", rec.Name)
+		if code != 1 {
+			t.Fatalf("close with branch checked out in another worktree exit = %d, want 1, stderr:\n%s", code, stderr)
+		}
+		assertContains(t, stderr, "could not remove remote worktree")
+		assertContains(t, stderr, "cannot delete branch")
+		assertContains(t, stderr, "used by worktree")
+		assertContains(t, stderr, "kept record")
+		if len(rf.stateFiles()) != 1 {
+			t.Fatalf("close with other worktree dropped record: %v", rf.stateFiles())
+		}
+		if got := gitOutput(t, remoteRepoPath(rf), "rev-parse", "refs/heads/"+rec.Name); got != tip {
+			t.Fatalf("remote branch tip = %s, want %s", got, tip)
+		}
+		if got := gitOutput(t, other, "rev-parse", "HEAD"); got != tip {
+			t.Fatalf("other worktree HEAD = %s, want %s", got, tip)
+		}
+		if branch := gitOutput(t, other, "symbolic-ref", "--short", "HEAD"); branch != rec.Name {
+			t.Fatalf("other worktree branch = %s, want %s", branch, rec.Name)
+		}
+	})
+
+	t.Run("never deletes branch from a moved worktree", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		tip := commitRemoteFile(t, rf.remoteWorktree(rec.Name), "remote.txt", "remote work\n")
+		if _, stderr, code := rf.runInDir(rf.workRepo, "", "fetch", rec.Name); code != 0 {
+			t.Fatalf("fetch exit = %d, stderr:\n%s", code, stderr)
+		}
+		moved := filepath.Join(rf.remoteHome, "moved-worktree")
+		gitOutput(t, remoteRepoPath(rf), "worktree", "move", rec.CWD, moved)
+
+		_, stderr, code := rf.run("close", rec.Name)
+		if code != 1 {
+			t.Fatalf("close with moved worktree exit = %d, want 1, stderr:\n%s", code, stderr)
+		}
+		assertContains(t, stderr, "could not delete remote branch "+rec.Name)
+		assertContains(t, stderr, "cannot delete branch")
+		assertContains(t, stderr, "used by worktree")
+		assertContains(t, stderr, "branch left")
+		assertContains(t, stderr, "kept record")
+		if len(rf.stateFiles()) != 1 {
+			t.Fatalf("close with moved worktree dropped record: %v", rf.stateFiles())
+		}
+		if got := gitOutput(t, remoteRepoPath(rf), "rev-parse", "refs/heads/"+rec.Name); got != tip {
+			t.Fatalf("remote branch tip = %s, want %s", got, tip)
+		}
+		if branch := gitOutput(t, moved, "symbolic-ref", "--short", "HEAD"); branch != rec.Name {
+			t.Fatalf("moved worktree branch = %s, want %s", branch, rec.Name)
+		}
+	})
+
 	t.Run("missing worktree keeps record when branch has unfetched commits", func(t *testing.T) {
 		rf := newRemoteFixture(t)
 		launchRemoteForReturn(t, rf, "widget")
@@ -1548,7 +1613,7 @@ func TestCloseRemoteSubagent(t *testing.T) {
 		if err := os.RemoveAll(rec.CWD); err != nil {
 			t.Fatal(err)
 		}
-		failSSHContaining(t, rf, "update-ref -d")
+		failSSHContaining(t, rf, "branch -D")
 
 		_, stderr, code := rf.run("close", rec.Name)
 		if code == 0 {
