@@ -2,7 +2,6 @@
 package state
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -201,8 +200,7 @@ func RemoveFile(path string) error {
 	return err
 }
 
-// List returns every valid JSON state record in the windows directory, ignoring
-// non-record files such as legacy flat files or malformed JSON.
+// List returns every valid JSON state record in the windows directory.
 func (s *Store) List() ([]Record, error) {
 	items, err := s.listEntries()
 	if err != nil {
@@ -226,7 +224,7 @@ func (s *Store) listEntries() ([]storedRecord, error) {
 
 	var items []storedRecord
 	for _, entry := range entries {
-		if entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+		if entry.IsDir() || filepath.Ext(entry.Name()) != ".json" {
 			continue
 		}
 		path := filepath.Join(s.windowsDir, entry.Name())
@@ -255,12 +253,8 @@ func readValidRecord(path string) (Record, bool) {
 	if err != nil {
 		return Record{}, false
 	}
-	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return Record{}, false
-	}
 	var rec Record
-	if err := json.Unmarshal(trimmed, &rec); err != nil {
+	if err := json.Unmarshal(data, &rec); err != nil {
 		return Record{}, false
 	}
 	if rec.Version != SchemaVersion || rec.Window == "" || rec.Name == "" {

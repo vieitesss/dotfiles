@@ -125,7 +125,8 @@ func TestLSIgnoresNonRecordFiles(t *testing.T) {
 		Host:      "local",
 		BriefRead: true,
 	})
-	f.seedRawStateFile("win-old", "/tmp/cwd\nblock-old\nsubagent-old\nbuild\nold\nrecado://local/m\n/tmp/r.md\nwin-old\nlocal\n\nbrief-read\n")
+	f.seedRawStateFile("ignored.txt", `{"version":1,"window":"win-txt","block":"btxt","name":"subagent-txt","host":"local"}`)
+	f.seedRawStateFile(".tmp-1234", `{"version":1,"window":"win-tmp","block":"btmp","name":"subagent-tmp","host":"local"}`)
 	f.seedRawStateFile("bad.json", "{not valid json")
 	f.seedRawStateFile("wrong-version.json", `{"version":99,"window":"win-v99","block":"b99","name":"subagent-v99"}`)
 	if err := os.MkdirAll(filepath.Join(f.windowsDir(), "subdir"), 0o755); err != nil {
@@ -137,7 +138,8 @@ func TestLSIgnoresNonRecordFiles(t *testing.T) {
 		t.Fatalf("ls exit code = %d, want 0; stderr:\n%s", code, stderr)
 	}
 	assertContains(t, stdout, "subagent-build-valid")
-	assertNotContains(t, stdout, "subagent-old")
+	assertNotContains(t, stdout, "subagent-txt")
+	assertNotContains(t, stdout, "subagent-tmp")
 	assertNotContains(t, stdout, "subagent-v99")
 }
 
