@@ -205,6 +205,6 @@ func DiscardCommand(host, wt string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	script := buildRemoteScript([]string{wt}, `git -C "$1" reset --hard HEAD && git -C "$1" clean -fd`)
+	script := buildRemoteScript([]string{wt}, `git -C "$1" reset --hard HEAD && git -C "$1" clean -ffd`)
 	return "ssh " + shell.Quote(sshTarget) + " " + shell.Quote(script), nil
 }
