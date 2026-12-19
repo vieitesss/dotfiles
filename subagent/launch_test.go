@@ -125,7 +125,7 @@ func TestLaunchHelpAndValidationBeforeWindow(t *testing.T) {
 			name:       "missing flag value",
 			stdin:      "Do work.\n",
 			args:       []string{"launch", "--host", "local", "--item", "w", "--stage"},
-			wantStderr: "launch: --stage needs a value",
+			wantStderr: "flag needs an argument: -stage",
 		},
 		{
 			name:       "unexpected argument",
@@ -137,7 +137,25 @@ func TestLaunchHelpAndValidationBeforeWindow(t *testing.T) {
 			name:       "empty host",
 			stdin:      "Do work.\n",
 			args:       []string{"launch", "--host=", "--item", "w"},
-			wantStderr: "launch: --host needs a host",
+			wantStderr: `invalid value "" for flag -host: an empty value is not allowed`,
+		},
+		{
+			name:       "empty stage",
+			stdin:      "Do work.\n",
+			args:       []string{"launch", "--host", "local", "--stage=", "--item", "w"},
+			wantStderr: `invalid value "" for flag -stage: an empty value is not allowed`,
+		},
+		{
+			name:       "empty cwd",
+			stdin:      "Do work.\n",
+			args:       []string{"launch", "--host", "local", "--item", "w", "--cwd", ""},
+			wantStderr: `invalid value "" for flag -cwd: an empty value is not allowed`,
+		},
+		{
+			name:       "empty item",
+			stdin:      "Do work.\n",
+			args:       []string{"launch", "--host", "local", "--item="},
+			wantStderr: `invalid value "" for flag -item: an empty value is not allowed`,
 		},
 		{
 			name:       "unknown stage",
@@ -167,7 +185,7 @@ func TestLaunchHelpAndValidationBeforeWindow(t *testing.T) {
 			name:       "empty axis without stage",
 			stdin:      "Do work.\n",
 			args:       []string{"launch", "--host", "local", "--item", "w", "--axis", ""},
-			wantStderr: "--axis requires --stage review",
+			wantStderr: `invalid value "" for flag -axis: an empty value is not allowed`,
 		},
 		{
 			name:       "axis with non-review stage",
@@ -185,7 +203,7 @@ func TestLaunchHelpAndValidationBeforeWindow(t *testing.T) {
 			name:       "bad harness empty",
 			stdin:      "Do work.\n",
 			args:       []string{"launch", "--host", "local", "--stage", "build", "--item", "w", "--harness", ""},
-			wantStderr: "--harness takes pi, agy, claude, or opencode, not an empty value",
+			wantStderr: `invalid value "" for flag -harness: an empty value is not allowed`,
 		},
 		{
 			name:       "bad harness space",
@@ -203,7 +221,7 @@ func TestLaunchHelpAndValidationBeforeWindow(t *testing.T) {
 			name:       "bad model empty",
 			stdin:      "Do work.\n",
 			args:       []string{"launch", "--host", "local", "--stage", "build", "--item", "w", "--model", ""},
-			wantStderr: "--model takes a role (builder, writer, critic) or a non-empty model id without whitespace, not an empty value",
+			wantStderr: `invalid value "" for flag -model: an empty value is not allowed`,
 		},
 		{
 			name:       "bad effort turbo",
@@ -215,7 +233,7 @@ func TestLaunchHelpAndValidationBeforeWindow(t *testing.T) {
 			name:       "bad effort empty",
 			stdin:      "Do work.\n",
 			args:       []string{"launch", "--host", "local", "--stage", "build", "--item", "w", "--effort", ""},
-			wantStderr: "--effort takes off, minimal, low, medium, high, xhigh, or max, not an empty value",
+			wantStderr: `invalid value "" for flag -effort: an empty value is not allowed`,
 		},
 		{
 			name:       "bad effort space",

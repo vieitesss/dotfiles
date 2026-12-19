@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -26,20 +27,31 @@ import (
 
 const childScript = `if ! prompt=$(cat "$1"); then printf "%s\n" "[subagent] cannot read prompt file: $1" >&2; rm -f "$1"; exit 1; fi; rm -f "$1"; for d in "$HOME/.local/bin" "$HOME/.local/share/mise/shims"; do if [ -d "$d" ]; then PATH="$d:$PATH"; fi; done; export PATH; unset ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_LS_ADDRESS ANTIGRAVITY_CSRF_TOKEN CLAUDECODE; export RECADO_ADDR="$0" RECADO_MANAGER="$2" GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true GIT_TERMINAL_PROMPT=0 GIT_PAGER=cat PAGER=cat GH_PROMPT_DISABLED=1; shift 2; exec "$@" "$prompt"`
 
+type stringFlag struct {
+	val string
+	set bool
+}
+
+func (f *stringFlag) String() string { return f.val }
+
+func (f *stringFlag) Set(v string) error {
+	if v == "" {
+		return errors.New("an empty value is not allowed")
+	}
+	f.val = v
+	f.set = true
+	return nil
+}
+
 type launchOptions struct {
-	stage           string
-	axis            string
-	axisSet         bool
-	item            string
-	cwd             string
-	overrideHarness string
-	harnessSet      bool
-	overrideModel   string
-	modelSet        bool
-	overrideEffort  string
-	effortSet       bool
-	host            string
-	hostSet         bool
+	stage   stringFlag
+	axis    stringFlag
+	item    stringFlag
+	cwd     stringFlag
+	harness stringFlag
+	model   stringFlag
+	effort  stringFlag
+	host    stringFlag
 }
 
 type launchResult struct {
@@ -94,62 +106,28 @@ func envNonNegInt(name string, def int) int {
 
 func parseLaunchArgs(args []string) (launchOptions, bool, error) {
 	var opts launchOptions
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if arg == "-h" || arg == "--help" {
+	fs := flag.NewFlagSet("launch", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.Usage = func() {}
+	fs.Var(&opts.stage, "stage", "")
+	fs.Var(&opts.axis, "axis", "")
+	fs.Var(&opts.item, "item", "")
+	fs.Var(&opts.cwd, "cwd", "")
+	fs.Var(&opts.harness, "harness", "")
+	fs.Var(&opts.model, "model", "")
+	fs.Var(&opts.effort, "effort", "")
+	fs.Var(&opts.host, "host", "")
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
 			return opts, true, nil
 		}
-		var flag, val string
-		if name, v, hasEq := strings.Cut(arg, "="); hasEq {
-			flag, val = name, v
-			if !isLaunchValueFlag(flag) {
-				return opts, false, fmt.Errorf("launch: unexpected argument: %s", arg)
-			}
-		} else if isLaunchValueFlag(arg) {
-			if i+1 >= len(args) {
-				return opts, false, fmt.Errorf("launch: %s needs a value", arg)
-			}
-			flag = arg
-			val = args[i+1]
-			i++
-		} else {
-			return opts, false, fmt.Errorf("launch: unexpected argument: %s", arg)
-		}
-
-		switch flag {
-		case "--stage":
-			opts.stage = val
-		case "--axis":
-			opts.axis = val
-			opts.axisSet = true
-		case "--item":
-			opts.item = val
-		case "--cwd":
-			opts.cwd = val
-		case "--harness":
-			opts.overrideHarness = val
-			opts.harnessSet = true
-		case "--model":
-			opts.overrideModel = val
-			opts.modelSet = true
-		case "--effort":
-			opts.overrideEffort = val
-			opts.effortSet = true
-		case "--host":
-			opts.host = val
-			opts.hostSet = true
-		}
+		return opts, false, err
+	}
+	if fs.NArg() > 0 {
+		return opts, false, fmt.Errorf("launch: unexpected argument: %s", fs.Arg(0))
 	}
 	return opts, false, nil
-}
-
-func isLaunchValueFlag(flag string) bool {
-	switch flag {
-	case "--stage", "--axis", "--item", "--cwd", "--harness", "--model", "--effort", "--host":
-		return true
-	default:
-		return false
-	}
 }
 
 func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
@@ -161,11 +139,8 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		_, err := io.WriteString(stdout, usageText)
 		return err
 	}
-	if opts.item == "" {
+	if opts.item.val == "" {
 		return errors.New("launch needs --item")
-	}
-	if opts.hostSet && opts.host == "" {
-		return errors.New("launch: --host needs a host")
 	}
 
 	stageEntry, profile, chosen, err := resolveProfile(opts)
@@ -186,9 +161,9 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	}
 
 	rec := state.Record{
-		Stage: opts.stage,
-		Axis:  opts.axis,
-		Item:  opts.item,
+		Stage: opts.stage.val,
+		Axis:  opts.axis.val,
+		Item:  opts.item.val,
 	}
 
 	rec.Host, err = resolveTargetHost(ctx, opts)
@@ -199,7 +174,7 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		return fmt.Errorf("remote host launch (--host %s) is not built yet", rec.Host)
 	}
 
-	rec.CWD, err = resolvePhysicalDir(opts.cwd)
+	rec.CWD, err = resolvePhysicalDir(opts.cwd.val)
 	if err != nil {
 		return err
 	}
@@ -213,7 +188,7 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		return err
 	}
 
-	fallback, err := preflightWithFallback(ctx, stderr, &profile, chosen, opts.effortSet)
+	fallback, err := preflightWithFallback(ctx, stderr, &profile, chosen, opts.effort.set)
 	if err != nil {
 		return err
 	}
@@ -257,13 +232,13 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 }
 
 func resolveProfile(opts launchOptions) (catalog.StageEntry, catalog.Profile, bool, error) {
-	stageEntry, err := catalog.LookupStage(opts.stage, opts.axis, opts.axisSet)
+	stageEntry, err := catalog.LookupStage(opts.stage.val, opts.axis.val, opts.axis.set)
 	if err != nil {
 		return catalog.StageEntry{}, catalog.Profile{}, false, err
 	}
 
 	var profile catalog.Profile
-	if opts.stage != "" {
+	if opts.stage.val != "" {
 		profile, _ = catalog.LookupProfile(stageEntry.ModelRole)
 	} else {
 		stageEntry.Role = catalog.AdhocRole
@@ -272,52 +247,40 @@ func resolveProfile(opts launchOptions) (catalog.StageEntry, catalog.Profile, bo
 
 	overrideModelRole := false
 
-	if opts.modelSet {
-		if p, ok := catalog.LookupProfile(opts.overrideModel); ok {
+	if opts.model.set {
+		if p, ok := catalog.LookupProfile(opts.model.val); ok {
 			profile = p
 			overrideModelRole = true
-		} else if catalog.ValidModelValue(opts.overrideModel) {
-			profile.Model = opts.overrideModel
+		} else if catalog.ValidModelValue(opts.model.val) {
+			profile.Model = opts.model.val
 		} else {
-			bad := opts.overrideModel
-			if bad == "" {
-				bad = "an empty value"
-			}
-			return catalog.StageEntry{}, catalog.Profile{}, false, fmt.Errorf("--model takes a role (builder, writer, critic) or a non-empty model id without whitespace, not %s", bad)
+			return catalog.StageEntry{}, catalog.Profile{}, false, fmt.Errorf("--model takes a role (builder, writer, critic) or a non-empty model id without whitespace, not %s", opts.model.val)
 		}
 	}
 
-	if opts.harnessSet {
-		if harness.Known(opts.overrideHarness) {
-			profile.Harness = opts.overrideHarness
+	if opts.harness.set {
+		if harness.Known(opts.harness.val) {
+			profile.Harness = opts.harness.val
 		} else {
-			bad := opts.overrideHarness
-			if bad == "" {
-				bad = "an empty value"
-			}
-			return catalog.StageEntry{}, catalog.Profile{}, false, fmt.Errorf("--harness takes %s, not %s", harness.Names(), bad)
+			return catalog.StageEntry{}, catalog.Profile{}, false, fmt.Errorf("--harness takes %s, not %s", harness.Names(), opts.harness.val)
 		}
 	}
 
-	if opts.effortSet {
-		if catalog.KnownEffort(opts.overrideEffort) {
-			profile.Effort = opts.overrideEffort
+	if opts.effort.set {
+		if catalog.KnownEffort(opts.effort.val) {
+			profile.Effort = opts.effort.val
 		} else {
-			bad := opts.overrideEffort
-			if bad == "" {
-				bad = "an empty value"
-			}
-			return catalog.StageEntry{}, catalog.Profile{}, false, fmt.Errorf("--effort takes off, minimal, low, medium, high, xhigh, or max, not %s", bad)
+			return catalog.StageEntry{}, catalog.Profile{}, false, fmt.Errorf("--effort takes off, minimal, low, medium, high, xhigh, or max, not %s", opts.effort.val)
 		}
 	}
 
-	chosen := opts.harnessSet || (opts.modelSet && !overrideModelRole)
+	chosen := opts.harness.set || (opts.model.set && !overrideModelRole)
 	return stageEntry, profile, chosen, nil
 }
 
 func resolveTargetHost(ctx context.Context, opts launchOptions) (string, error) {
-	if opts.hostSet {
-		return opts.host, nil
+	if opts.host.set {
+		return opts.host.val, nil
 	}
 	res, err := placement.Place(ctx)
 	if err != nil {
