@@ -668,6 +668,25 @@ func TestFetchRemoteSubagent(t *testing.T) {
 		}
 	})
 
+	t.Run("fetches commits on detached worktree HEAD", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		gitOutput(t, rec.CWD, "checkout", "-q", "--detach")
+		tip := commitRemoteFile(t, rec.CWD, "detached.txt", "detached work\n")
+
+		_, stderr, code := rf.runInDir(rf.workRepo, "", "fetch", rec.Name)
+		if code != 0 {
+			t.Fatalf("fetch detached HEAD exit = %d, stderr:\n%s", code, stderr)
+		}
+		if out, err := exec.Command("git", "-C", rf.workRepo, "cat-file", "-e", tip+"^{commit}").CombinedOutput(); err != nil {
+			t.Fatalf("detached HEAD commit %s missing locally: %v\n%s", tip, err, out)
+		}
+		if got := gitOutput(t, rf.workRepo, "rev-parse", "refs/heads/"+rec.Name); got != tip {
+			t.Fatalf("local branch tip = %s, want detached HEAD %s", got, tip)
+		}
+	})
+
 	t.Run("missing remote report still fetches branch", func(t *testing.T) {
 		rf := newRemoteFixture(t)
 		launchRemoteForReturn(t, rf, "widget")
@@ -959,6 +978,46 @@ func TestCloseRemoteSubagent(t *testing.T) {
 		}
 		if out, err := exec.Command("git", "-C", remoteRepoPath(rf), "rev-parse", "--verify", "refs/heads/"+rec.Name).CombinedOutput(); err != nil {
 			t.Fatalf("close removed branch: %v\n%s", err, out)
+		}
+	})
+
+	t.Run("refuses commits on detached worktree HEAD then keeps them", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		gitOutput(t, rec.CWD, "checkout", "-q", "--detach")
+		tip := commitRemoteFile(t, rec.CWD, "detached.txt", "detached work\n")
+
+		_, stderr, code := rf.run("close", rec.Name)
+		if code == 0 {
+			t.Fatalf("expected close to refuse detached HEAD commits")
+		}
+		assertContains(t, stderr, "HEAD")
+		assertContains(t, stderr, tip)
+		assertContains(t, stderr, "not in the local repo")
+		assertContains(t, stderr, "subagent fetch "+rec.Name)
+		assertContains(t, stderr, "then `subagent close "+rec.Name)
+		if len(rf.stateFiles()) != 1 {
+			t.Fatalf("detached HEAD close dropped record: %v", rf.stateFiles())
+		}
+		if _, err := os.Stat(rec.CWD); err != nil {
+			t.Fatalf("detached HEAD close removed worktree: %v", err)
+		}
+		if err := exec.Command("git", "-C", rf.workRepo, "cat-file", "-e", tip+"^{commit}").Run(); err == nil {
+			t.Fatalf("refused close unexpectedly fetched %s", tip)
+		}
+
+		if _, stderr, code := rf.runInDir(rf.workRepo, "", "fetch", rec.Name); code != 0 {
+			t.Fatalf("fetch detached HEAD exit = %d, stderr:\n%s", code, stderr)
+		}
+		if _, stderr, code := rf.run("close", rec.Name); code != 0 {
+			t.Fatalf("close after fetch exit = %d, stderr:\n%s", code, stderr)
+		}
+		if files := rf.stateFiles(); len(files) != 0 {
+			t.Fatalf("close after fetch kept records: %v", files)
+		}
+		if _, err := os.Stat(rec.CWD); !os.IsNotExist(err) {
+			t.Fatalf("close after fetch left worktree: stat err=%v", err)
 		}
 	})
 
