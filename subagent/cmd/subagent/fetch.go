@@ -119,14 +119,14 @@ func runFetch(ctx context.Context, errOut io.Writer, args []string) error {
 		}
 	}
 	if diverge {
-		if err := updateLocalBranch(ctx, errOut, rec.Main, rec.Name, branchFetchRef, info.Tip, branchCommit, rec.Host+"/"+rec.Name); err != nil {
+		if err := updateLocalBranch(ctx, errOut, rec.Main, rec.Name, branchFetchRef, info.Tip, branchCommit, rec.Host+"/"+rec.Name, rec.Name); err != nil {
 			return err
 		}
 		headBranch := rec.Name + "-head"
-		if err := updateLocalBranch(ctx, errOut, rec.Main, headBranch, headFetchRef, info.Head, headCommit, rec.Host+"/"+headBranch); err != nil {
+		if err := updateLocalBranch(ctx, errOut, rec.Main, headBranch, headFetchRef, info.Head, headCommit, rec.Host+"/"+headBranch, rec.Name); err != nil {
 			return err
 		}
-	} else if err := updateLocalBranch(ctx, errOut, rec.Main, rec.Name, privateRef, target, result, rec.Host+"/"+rec.Name); err != nil {
+	} else if err := updateLocalBranch(ctx, errOut, rec.Main, rec.Name, privateRef, target, result, rec.Host+"/"+rec.Name, rec.Name); err != nil {
 		return err
 	}
 
@@ -142,7 +142,7 @@ func runFetch(ctx context.Context, errOut io.Writer, args []string) error {
 	return nil
 }
 
-func updateLocalBranch(ctx context.Context, errOut io.Writer, repo, branch, privateRef, checked, commit, remoteLabel string) error {
+func updateLocalBranch(ctx context.Context, errOut io.Writer, repo, branch, privateRef, checked, commit, remoteLabel, fetchName string) error {
 	branchRef := "refs/heads/" + branch
 	localTip, exists := gitRefCommit(ctx, repo, branchRef)
 	switch {
@@ -154,13 +154,13 @@ func updateLocalBranch(ctx context.Context, errOut io.Writer, repo, branch, priv
 		return nil
 	}
 	if exists && !gitIsAncestor(ctx, repo, localTip, commit) {
-		return fmt.Errorf("local branch %s has diverged from %s (local %s, remote %s); refusing to force-update it",
-			branch, remoteLabel, localTip, commit)
+		return fmt.Errorf("local branch %s has diverged from %s (local %s, remote %s); refusing to force-update it; rename it with `git branch -m %s %s-old`, then run `subagent fetch %s` again",
+			branch, remoteLabel, localTip, commit, branch, branch, fetchName)
 	}
 	out, err := gitFetch(ctx, repo, ".", privateRef+":"+branchRef)
 	if err != nil {
 		if path, ok := checkedOutWorktree(out); ok {
-			return fmt.Errorf("local branch %s is checked out in worktree %s; refusing to move it", branch, path)
+			return fmt.Errorf("local branch %s is checked out in worktree %s; refusing to move it; switch that worktree to another branch first", branch, path)
 		}
 		return fmt.Errorf("cannot update local branch %s to %s: %v", branch, commit, gitErr(err, string(out)))
 	}
