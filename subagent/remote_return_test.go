@@ -1562,6 +1562,7 @@ func TestCloseRemoteSubagent(t *testing.T) {
 		}
 		assertContains(t, stderr, "could not remove remote worktree")
 		assertContains(t, stderr, "kept record")
+		assertContains(t, stderr, "run `subagent close "+rec.Name+"` again")
 		if len(rf.stateFiles()) != 1 {
 			t.Fatalf("moved branch close dropped record: %v", rf.stateFiles())
 		}
@@ -1606,6 +1607,7 @@ func TestCloseRemoteSubagent(t *testing.T) {
 		assertContains(t, stderr, "could not remove remote worktree")
 		assertContains(t, stderr, "HEAD moved from "+tip+" to "+late)
 		assertContains(t, stderr, "kept record")
+		assertContains(t, stderr, "run `subagent close "+rec.Name+"` again")
 		if len(rf.stateFiles()) != 1 {
 			t.Fatalf("close with moved worktree HEAD dropped record: %v", rf.stateFiles())
 		}
