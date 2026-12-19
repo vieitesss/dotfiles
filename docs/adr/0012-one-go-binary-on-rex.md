@@ -4,7 +4,7 @@
 launches, lists, waits for, fetches and closes Subagents. Go gives it typed
 state, JSON, signals and locks without any dependency. Rex is the only session
 host, on every Host, and recado carries every message. `install.sh` builds the
-binary on each machine, every time it runs.
+binary on each machine, every time it installs `subagent`.
 
 ## Considered options
 
