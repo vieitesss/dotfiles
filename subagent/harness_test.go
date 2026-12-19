@@ -202,6 +202,16 @@ fi
 if [ -f "$FIXTURE_DIR/ssh-fail-$target" ]; then
     exit 1
 fi
+if [ "${1:-}" != "true" ] && [ -n "${SSH_STUB_REMOTE_BIN:-}" ]; then
+    if [ -n "${SSH_STUB_HOME:-}" ]; then
+        mkdir -p "$SSH_STUB_HOME"
+        HOME="$SSH_STUB_HOME"
+        export HOME
+    fi
+    PATH="$SSH_STUB_REMOTE_BIN:$PATH"
+    export PATH
+    exec /bin/sh -c "$*"
+fi
 exit 0
 `
 	writeExe(t, filepath.Join(binDir, "rex"), rexStub)
