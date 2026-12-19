@@ -236,8 +236,9 @@ func (r *remoteTarget) runMiseAndSetup(ctx context.Context) error {
 		`cd "$wt" || exit 1; ` +
 		`out_file=$(mktemp "${TMPDIR:-/tmp}/subagent-worktree-setup.XXXXXX") || exit 1; ` +
 		`trap 'rm -f "$out_file"' EXIT; ` +
-		`if "$hook" >"$out_file" 2>&1; then exit 0; fi; ` +
-		`rc=$?; printf '%s\n%s\n%d\n' '` + remoteHookFailMarker + `' "$hook" "$rc"; cat "$out_file"`
+		`rc=0; "$hook" >"$out_file" 2>&1 || rc=$?; ` +
+		`if [ "$rc" -eq 0 ]; then exit 0; fi; ` +
+		`printf '%s\n%s\n%d\n' '` + remoteHookFailMarker + `' "$hook" "$rc"; cat "$out_file"`
 
 	out, err := r.runScript(ctx, nil, []string{r.remoteWT, r.remoteRepo}, setupScript)
 	if err != nil {
