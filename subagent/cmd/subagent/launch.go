@@ -20,6 +20,7 @@ import (
 	"subagent/internal/catalog"
 	"subagent/internal/harness"
 	"subagent/internal/placement"
+	"subagent/internal/remote"
 	"subagent/internal/rex"
 	"subagent/internal/shell"
 	"subagent/internal/state"
@@ -187,22 +188,15 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	if err != nil {
 		return err
 	}
-	if rec.Host != "local" {
-		return fmt.Errorf("remote host launch (--host %s) is not built yet", rec.Host)
-	}
 
-	rec.CWD, err = resolvePhysicalDir(opts.cwd.val)
+	localCWD, err := resolvePhysicalDir(opts.cwd.val)
 	if err != nil {
 		return err
 	}
-	mainDir := mainCheckout(rec.CWD)
-	if mainDir == "" {
-		mainDir = rec.CWD
-	}
-	rec.Main = mainDir
+	localMain := mainCheckout(localCWD)
 
-	skillsText, err := resolveSkills(stageEntry.Skills, rec.CWD, mainDir)
-	if err != nil {
+	target := remote.Open(rec.Host, localCWD, localMain)
+	if err := target.ValidateLocal(stageEntry.Skills); err != nil {
 		return err
 	}
 
@@ -218,31 +212,37 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	if _, err := exec.LookPath("recado"); err != nil {
 		return errors.New("recado is not on PATH; install it and run recado skill setup")
 	}
-	if os.Getenv("REX_BLOCK") == "" {
-		return errors.New("REX_BLOCK is not set; run from a Rex terminal")
-	}
-	rexSession, err := rexClient.WhoamiSession(ctx)
+	rec.Caller, err = target.CheckCaller(ctx, rexClient, recadoWhoami)
 	if err != nil {
-		return err
-	}
-	rec.Caller, err = recadoWhoami(ctx)
-	if err != nil {
-		return err
-	}
-
-	if err := runWorktreeSetup(ctx, rec.CWD, mainDir); err != nil {
 		return err
 	}
 
 	rec.Name = launchName(rec.Stage)
 
+	windowOpened := false
+	defer func() {
+		if !windowOpened {
+			target.Cleanup()
+		}
+	}()
+
+	prepCtx, stopPrep := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	prep, err := target.Prepare(prepCtx, rexClient, rec.Name, stageEntry.Skills)
+	stopPrep()
+	if err != nil {
+		return err
+	}
+	rec.CWD = prep.CWD
+	rec.Main = prep.Main
+
 	store := state.Open()
-	promptPath, err := openAndRecord(ctx, rexClient, store, stderr, &rec, profile, stageEntry.Role, skillsText, brief, mainDir, rexSession)
+	promptPath, removePrompt, opened, err := openAndRecord(ctx, rexClient, store, stderr, target, &rec, profile, stageEntry.Role, prep.Skills, brief, prep.Session)
+	windowOpened = opened
 	if err != nil {
 		return err
 	}
 
-	if err := confirmStart(ctx, rexClient, store, stderr, rec, promptPath, readLaunchTimings()); err != nil {
+	if err := confirmStart(ctx, rexClient, store, stderr, target, rec, promptPath, removePrompt, readLaunchTimings()); err != nil {
 		return err
 	}
 
@@ -366,71 +366,63 @@ func reportBaseName(rec state.Record) string {
 	return name
 }
 
-func openAndRecord(ctx context.Context, rexClient *rex.Client, store *state.Store, stderr io.Writer, rec *state.Record, profile catalog.Profile, role, skillsText, brief, mainDir, rexSession string) (string, error) {
+func openAndRecord(ctx context.Context, rexClient *rex.Client, store *state.Store, stderr io.Writer, target remote.Target, rec *state.Record, profile catalog.Profile, role, skillsText, brief, rexSession string) (string, func(), bool, error) {
 	release, err := state.LockLaunches()
 	if err != nil {
-		return "", err
+		return "", nil, false, err
 	}
 	defer release()
 
-	rec.Report, err = pickReportPath(store, filepath.Join(mainDir, ".agents", "reports"), reportBaseName(*rec))
+	baseName := reportBaseName(*rec)
+	rec.Report, err = pickReportPath(store, filepath.Join(rec.Main, ".agents", "reports"), baseName)
 	if err != nil {
-		return "", err
+		return "", nil, false, err
 	}
 
-	prompt := buildPrompt(*rec, role, skillsText, brief)
-
-	// Catch termination signals only while this function owns an unrecorded
-	// prompt file so stdin reads and lock waits keep OS default signal exit.
+	// Catch termination signals only while this function owns unrecorded remote
+	// or prompt resources so stdin reads and lock waits keep OS default signal exit.
 	sigCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	if err := sigCtx.Err(); err != nil {
-		return "", err
+		return "", nil, false, err
 	}
 
-	promptFile, err := os.CreateTemp("", rec.Name+".*")
+	var promptReport string
+	rec.RemoteReport, promptReport, err = target.PickReport(sigCtx, store, rec.Report, baseName)
 	if err != nil {
-		return "", fmt.Errorf("create prompt file: %w", err)
+		return "", nil, false, err
 	}
-	promptPath := promptFile.Name()
+
+	prompt := buildPrompt(*rec, role, skillsText, promptReport, brief)
+
+	promptPath, removePrompt, err := target.WritePrompt(sigCtx, rec.Name, prompt)
+	if err != nil {
+		return "", nil, false, err
+	}
 	keepPrompt := false
 	defer func() {
-		if !keepPrompt {
-			_ = os.Remove(promptPath)
+		if !keepPrompt && removePrompt != nil {
+			removePrompt()
 		}
 	}()
 
-	if _, err := io.WriteString(promptFile, prompt+"\n"); err != nil {
-		_ = promptFile.Close()
-		return "", fmt.Errorf("write prompt file: %w", err)
-	}
-	if err := promptFile.Close(); err != nil {
-		return "", fmt.Errorf("close prompt file: %w", err)
-	}
-
 	agentCmd, err := harness.Command(profile.Harness, role, profile.Model, profile.Effort, rec.CWD)
 	if err != nil {
-		return "", err
+		return "", nil, false, err
 	}
-	shellBin := os.Getenv("SHELL")
-	if shellBin == "" {
-		shellBin = "/bin/sh"
-	}
-	launchCmd := make([]string, 0, 6+len(agentCmd))
-	launchCmd = append(launchCmd, shellBin, "-lc", childScript, rec.Name, promptPath, rec.Caller)
-	launchCmd = append(launchCmd, agentCmd...)
+	launchCmd := target.ChildCommand(rec.Name, promptPath, rec.Caller, childScript, agentCmd)
 
 	if err := sigCtx.Err(); err != nil {
-		return "", err
+		return "", nil, false, err
 	}
 	fmt.Fprintf(stderr, "[subagent] %s harness %s model %s effort %s\n", rec.Name, profile.Harness, profile.Model, profile.Effort)
 	rec.Window, rec.Block, err = rexClient.WindowNew(sigCtx, rec.Host, rexSession, rec.Name, rec.CWD, launchCmd)
 	if err != nil {
 		if errors.Is(err, rex.ErrWindowNewOutput) {
 			keepPrompt = true
-			return "", fmt.Errorf("%w (prompt file kept at %s)", err, promptPath)
+			return "", nil, true, fmt.Errorf("%w (prompt file kept at %s)", err, promptPath)
 		}
-		return "", err
+		return "", nil, false, err
 	}
 	keepPrompt = true
 	fmt.Fprintf(stderr, "[subagent] %s window %s block %s\n", rec.Name, rec.Window, rec.Block)
@@ -439,10 +431,10 @@ func openAndRecord(ctx context.Context, rexClient *rex.Client, store *state.Stor
 		fmt.Fprintf(stderr, "[subagent] cannot record %s; close cannot reap it\n", rec.Window)
 	}
 
-	return promptPath, nil
+	return promptPath, removePrompt, true, nil
 }
 
-func confirmStart(ctx context.Context, rexClient *rex.Client, store *state.Store, stderr io.Writer, rec state.Record, promptPath string, timings launchTimings) error {
+func confirmStart(ctx context.Context, rexClient *rex.Client, store *state.Store, stderr io.Writer, target remote.Target, rec state.Record, promptPath string, removePrompt func(), timings launchTimings) error {
 	alive := true
 	for poll := 0; poll < timings.startupPolls; poll++ {
 		if st, _ := rexClient.Alive(ctx, rec.Host, rec.Block); st != rex.StatusRunning {
@@ -457,25 +449,21 @@ func confirmStart(ctx context.Context, rexClient *rex.Client, store *state.Store
 		}
 	}
 	if !alive {
-		_ = os.Remove(promptPath)
+		if removePrompt != nil {
+			removePrompt()
+		}
 		if tail := rexClient.CaptureTail(ctx, rec.Host, rec.Block, 15); tail != "" {
 			fmt.Fprintln(stderr, tail)
 		}
 		return fmt.Errorf("agent start failed for %s; window %s is left open", rec.Name, rec.Window)
 	}
 
-	for poll := 0; ; poll++ {
-		if _, statErr := os.Stat(promptPath); errors.Is(statErr, os.ErrNotExist) {
-			break
-		}
-		if poll >= timings.briefPolls {
-			return fmt.Errorf("cannot confirm that %s read its brief; window %s is left open", rec.Name, rec.Window)
-		}
-		time.Sleep(timings.pollInterval)
+	if !target.WaitPromptRead(ctx, promptPath, timings.pollInterval, timings.briefPolls) {
+		return fmt.Errorf("cannot confirm that %s read its brief; window %s is left open", rec.Name, rec.Window)
 	}
 
 	_ = store.MarkBriefRead(rec.Window)
-	return nil
+	return target.AfterBriefRead(ctx, rec)
 }
 
 func resolvePhysicalDir(dir string) (string, error) {
@@ -516,83 +504,6 @@ func mainCheckout(dir string) string {
 		return phys
 	}
 	return parent
-}
-
-func resolveSkills(names []string, cwd, mainDir string) (string, error) {
-	if len(names) == 0 {
-		return "", nil
-	}
-	home := state.ResolveHome()
-	roots := []string{
-		filepath.Join(cwd, ".agents", "skills"),
-		filepath.Join(mainDir, ".agents", "skills"),
-		filepath.Join(home, ".agents", "skills"),
-		filepath.Join(home, ".pi", "agent", "skills"),
-		filepath.Join(home, ".gemini", "config", "skills"),
-	}
-	var missing []string
-	var buf strings.Builder
-	for _, name := range names {
-		found := ""
-		for _, root := range roots {
-			candidate := filepath.Join(root, name, "SKILL.md")
-			if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-				found = candidate
-				break
-			}
-		}
-		if found == "" {
-			missing = append(missing, name)
-			continue
-		}
-		fmt.Fprintf(&buf, "- %s: %s\n", name, found)
-	}
-	if len(missing) > 0 {
-		return "", fmt.Errorf("skills not installed for %s: %s", cwd, strings.Join(missing, " "))
-	}
-	return buf.String(), nil
-}
-
-func runWorktreeSetup(ctx context.Context, cwd, mainDir string) error {
-	hook := filepath.Join(cwd, ".agents", "worktree-setup")
-	if !isExecutableFile(hook) {
-		hook = filepath.Join(mainDir, ".agents", "worktree-setup")
-		if !isExecutableFile(hook) {
-			return nil
-		}
-	}
-	outFile, err := os.CreateTemp("", "subagent-worktree-setup-*")
-	if err != nil {
-		return fmt.Errorf("create worktree setup log: %w", err)
-	}
-	outPath := outFile.Name()
-	defer func() {
-		_ = outFile.Close()
-		_ = os.Remove(outPath)
-	}()
-
-	cmd := exec.CommandContext(ctx, hook)
-	cmd.Dir = cwd
-	cmd.Stdout = outFile
-	cmd.Stderr = outFile
-	if err := cmd.Run(); err != nil {
-		out, _ := os.ReadFile(outPath)
-		trimmed := strings.TrimRight(string(out), "\n")
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) && exitErr.ExitCode() >= 0 {
-			return fmt.Errorf("worktree setup failed (%s) in %s (exit %d):\n%s", hook, cwd, exitErr.ExitCode(), trimmed)
-		}
-		if trimmed == "" {
-			return fmt.Errorf("worktree setup failed (%s) in %s: %w", hook, cwd, err)
-		}
-		return fmt.Errorf("worktree setup failed (%s) in %s (%v):\n%s", hook, cwd, err, trimmed)
-	}
-	return nil
-}
-
-func isExecutableFile(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0
 }
 
 func recadoWhoami(ctx context.Context) (string, error) {
@@ -652,7 +563,7 @@ recado ask "$RECADO_MANAGER" "[%s] QUESTION: <question>"
 
 %s`
 
-func buildPrompt(rec state.Record, role, skills, brief string) string {
+func buildPrompt(rec state.Record, role, skills, reportPath, brief string) string {
 	meta := []string{"item=" + rec.Item}
 	if rec.Stage != "" {
 		meta = append(meta, "stage="+rec.Stage)
@@ -660,7 +571,7 @@ func buildPrompt(rec state.Record, role, skills, brief string) string {
 	if rec.Axis != "" {
 		meta = append(meta, "axis="+rec.Axis)
 	}
-	meta = append(meta, "report="+rec.Report)
+	meta = append(meta, "report="+reportPath)
 
 	sendCmd := `recado send "$RECADO_MANAGER" --kind complete`
 	for _, m := range meta {
@@ -685,7 +596,7 @@ func buildPrompt(rec state.Record, role, skills, brief string) string {
 		tag,
 		tag,
 		skillsBlock,
-		rec.Report,
+		reportPath,
 		rec.Caller,
 		sendCmd,
 		escapedTag,

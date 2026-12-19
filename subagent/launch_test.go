@@ -260,10 +260,10 @@ func TestLaunchHelpAndValidationBeforeWindow(t *testing.T) {
 			wantStderr: "cwd is not a directory",
 		},
 		{
-			name:       "remote host not built",
+			name:       "unknown remote host",
 			stdin:      "Do work.\n",
 			args:       []string{"launch", "--host", "rpi", "--stage", "build", "--item", "w"},
-			wantStderr: "not built yet",
+			wantStderr: "unknown host: rpi",
 		},
 	}
 
@@ -275,7 +275,7 @@ func TestLaunchHelpAndValidationBeforeWindow(t *testing.T) {
 				t.Fatalf("expected non-zero exit code, got 0")
 			}
 			assertContains(t, stderr, tc.wantStderr)
-			if tc.name == "remote host not built" {
+			if tc.name == "unknown remote host" {
 				lines := strings.Split(strings.TrimSuffix(stderr, "\n"), "\n")
 				if len(lines) != 1 {
 					t.Fatalf("expected 1-line stderr for %s, got %d lines:\n%s", tc.name, len(lines), stderr)
@@ -1606,17 +1606,32 @@ func TestLaunchPlacement(t *testing.T) {
 		assertContains(t, pf.readLog("ssh.log"), "vieitesrpi")
 	})
 
-	t.Run("placement chooses remote host and exits with not built yet", func(t *testing.T) {
+	t.Run("placement chooses remote host and launches on it", func(t *testing.T) {
 		pf := newPlaceFixture(t)
 		pf.setEnv("SYSCTL_LOAD1", "12.00")
+		workRepo := filepath.Join(pf.home, "work")
+		initGitRepo(t, workRepo)
+		installStageSkills(t, pf.remoteHomeDir)
+		writeExe(t, filepath.Join(pf.remoteBinDir, "mise"), "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$FIXTURE_DIR/mise.log\"\n")
 
-		_, stderr, code := pf.runWithStdin("Build on rpi.\n",
-			"launch", "--stage", "build", "--item", "placed-rpi")
-		if code == 0 {
-			t.Fatalf("expected non-zero exit")
+		stdout, stderr, code := pf.runWithStdin("Build on rpi.\n",
+			"launch", "--stage", "build", "--item", "placed-rpi", "--cwd", workRepo)
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
 		}
-		assertContains(t, stderr, "remote host launch (--host rpi) is not built yet")
-		assertNotContains(t, pf.readLog("rex.log"), "window")
+		resp := parseLaunchJSON(t, stdout)
+		wantWT := filepath.Join(pf.remoteHomeDir, "personal", "work-"+resp.Name)
+		assertContains(t, pf.readLog("ssh.log"), "vieitesrpi")
+		assertContains(t, pf.readLog("ssh.log"), "worktree add")
+		rexLog := pf.readLog("rex.log")
+		assertContains(t, rexLog, "rpi window new -s session:remote-subagents "+resp.Name+" -c "+wantWT)
+		rec := pf.onlyRecord()
+		if rec.Host != "rpi" {
+			t.Errorf("record Host = %q, want rpi", rec.Host)
+		}
+		if rec.Main != workRepo {
+			t.Errorf("record Main = %q, want %q", rec.Main, workRepo)
+		}
 	})
 
 	t.Run("explicit --host local skips placement", func(t *testing.T) {
