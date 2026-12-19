@@ -743,6 +743,83 @@ func TestFetchRemoteSubagent(t *testing.T) {
 		}
 	})
 
+	t.Run("refuses diverged remote worktree HEAD and branch", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		repo := remoteRepoPath(rf)
+		base := gitOutput(t, repo, "rev-parse", "refs/heads/"+rec.Name)
+		gitOutput(t, rec.CWD, "checkout", "-q", "--detach")
+		head := commitRemoteFile(t, rec.CWD, "detached.txt", "detached work\n")
+		branchWT := filepath.Join(rf.home, "branch_moved")
+		gitOutput(t, repo, "worktree", "add", "-q", "--detach", branchWT, base)
+		branchTip := commitRemoteFile(t, branchWT, "branch.txt", "branch work\n")
+		gitOutput(t, repo, "worktree", "remove", branchWT)
+		gitOutput(t, repo, "update-ref", "refs/heads/"+rec.Name, branchTip)
+
+		_, stderr, code := rf.runInDir(rf.workRepo, "", "fetch", rec.Name)
+		if code == 0 {
+			t.Fatalf("expected diverged remote worktree HEAD and branch fetch to fail, HEAD %s branch %s", head, branchTip)
+		}
+		assertContains(t, stderr, "have diverged")
+		assertContains(t, stderr, "refusing to update local branch "+rec.Name)
+		if out, err := exec.Command("git", "-C", rf.workRepo, "show-ref", "--verify", "--quiet", "refs/heads/"+rec.Name).CombinedOutput(); err == nil {
+			t.Fatalf("diverged fetch unexpectedly created local branch: %s", out)
+		}
+	})
+
+	t.Run("accepts newer commit when remote branch moves during fetch", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		checked := commitRemoteFile(t, rec.CWD, "checked.txt", "checked work\n")
+		sshPath := filepath.Join(rf.binDir, "ssh")
+		orig, err := os.ReadFile(sshPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		marker := filepath.Join(rf.root, "branch-moved")
+		hook := fmt.Sprintf("case \"$*\" in *'git-upload-pack'*) if [ ! -f %q ]; then touch %q; git -C %q -c user.email=a@b -c user.name=a commit -q --allow-empty -m moved; fi ;; esac\n",
+			marker, marker, rec.CWD)
+		writeExe(t, sshPath, "#!/bin/sh\n"+hook+strings.TrimPrefix(string(orig), "#!/bin/sh\n"))
+
+		_, stderr, code := rf.runInDir(rf.workRepo, "", "fetch", rec.Name)
+		if code != 0 {
+			t.Fatalf("fetch exit = %d, stderr:\n%s", code, stderr)
+		}
+		got := gitOutput(t, rf.workRepo, "rev-parse", "refs/heads/"+rec.Name)
+		if got != checked && exec.Command("git", "-C", rf.workRepo, "merge-base", "--is-ancestor", checked, got).Run() != nil {
+			t.Fatalf("local branch tip = %s, want checked commit %s or a newer commit containing it", got, checked)
+		}
+	})
+
+	t.Run("refuses unrelated commit when remote branch is rewritten during fetch", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		base := gitOutput(t, rec.CWD, "rev-parse", "HEAD")
+		checked := commitRemoteFile(t, rec.CWD, "checked.txt", "checked work\n")
+		sshPath := filepath.Join(rf.binDir, "ssh")
+		orig, err := os.ReadFile(sshPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		marker := filepath.Join(rf.root, "branch-rewritten")
+		hook := fmt.Sprintf("case \"$*\" in *'git-upload-pack'*) if [ ! -f %q ]; then touch %q; git -C %q reset -q --hard %s; git -C %q -c user.email=a@b -c user.name=a commit -q --allow-empty -m unrelated; fi ;; esac\n",
+			marker, marker, rec.CWD, base, rec.CWD)
+		writeExe(t, sshPath, "#!/bin/sh\n"+hook+strings.TrimPrefix(string(orig), "#!/bin/sh\n"))
+
+		_, stderr, code := rf.runInDir(rf.workRepo, "", "fetch", rec.Name)
+		if code == 0 {
+			t.Fatalf("expected rewritten remote branch fetch to fail, checked %s", checked)
+		}
+		assertContains(t, stderr, "does not contain "+checked)
+		assertContains(t, stderr, "refusing to update local branch "+rec.Name)
+		if out, err := exec.Command("git", "-C", rf.workRepo, "show-ref", "--verify", "--quiet", "refs/heads/"+rec.Name).CombinedOutput(); err == nil {
+			t.Fatalf("rewritten branch fetch unexpectedly created local branch: %s", out)
+		}
+	})
+
 	t.Run("missing remote report still fetches branch", func(t *testing.T) {
 		rf := newRemoteFixture(t)
 		launchRemoteForReturn(t, rf, "widget")

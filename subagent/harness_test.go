@@ -790,6 +790,7 @@ printf '%s\n' "$prompt" > "$FIXTURE_DIR/prompt.md"
 `
 	sshStub := `#!/bin/sh
 set -eu
+unset GIT_PROTOCOL
 has_n=0
 target=""
 while [ "$#" -gt 0 ]; do
