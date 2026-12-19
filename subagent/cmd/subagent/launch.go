@@ -463,6 +463,9 @@ func openAndRecord(ctx context.Context, rexClient *rex.Client, store *state.Stor
 	launchCmd = append(launchCmd, shellBin, "-lc", childScript, p.name, promptPath, p.manager)
 	launchCmd = append(launchCmd, agentCmd...)
 
+	if err := ctx.Err(); err != nil {
+		return "", "", "", "", err
+	}
 	fmt.Fprintf(stderr, "[subagent] %s harness %s model %s effort %s\n", p.name, p.profile.harness, p.profile.model, p.profile.effort)
 	windowID, blockID, err := rexClient.WindowNew(ctx, "", p.rexSession, p.name, p.cwd, launchCmd)
 	if err != nil {
@@ -497,12 +500,20 @@ func confirmStart(ctx context.Context, rexClient *rex.Client, store *state.Store
 	alive := true
 	for poll := 0; poll < timings.startupPolls; poll++ {
 		if rexClient.Alive(ctx, "", blockID) != rex.StatusRunning {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			alive = false
 			break
 		}
-		time.Sleep(timings.pollInterval)
+		if err := sleepContext(ctx, timings.pollInterval); err != nil {
+			return err
+		}
 	}
 	if alive && rexClient.Alive(ctx, "", blockID) != rex.StatusRunning {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		alive = false
 	}
 	if !alive {
@@ -520,11 +531,24 @@ func confirmStart(ctx context.Context, rexClient *rex.Client, store *state.Store
 		if poll >= timings.briefPolls {
 			return fmt.Errorf("cannot confirm that %s read its brief; window %s is left open", name, windowID)
 		}
-		time.Sleep(timings.pollInterval)
+		if err := sleepContext(ctx, timings.pollInterval); err != nil {
+			return err
+		}
 	}
 
 	_ = store.MarkBriefRead(windowID)
 	return nil
+}
+
+func sleepContext(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
 }
 
 func resolvePhysicalDir(dir string) (string, error) {

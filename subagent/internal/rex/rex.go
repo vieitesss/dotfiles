@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 )
 
 var blockNotFoundPattern = regexp.MustCompile(`(?i)block target .*not found`)
@@ -177,10 +178,14 @@ func (c *Client) WindowNew(ctx context.Context, server, session, name, cwd strin
 	args = append(args, command...)
 
 	cmd := exec.CommandContext(ctx, c.BinPath, args...)
+	cmd.WaitDelay = 200 * time.Millisecond
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
 	if runErr := cmd.Run(); runErr != nil {
+		if ctx.Err() != nil {
+			return "", "", fmt.Errorf("rex window new canceled: %w", ctx.Err())
+		}
 		hint := fmt.Sprintf("%s window ls -s %s", c.BinPath, session)
 		if server != "" && server != "local" {
 			hint = fmt.Sprintf("%s -S %s window ls -s %s", c.BinPath, server, session)
