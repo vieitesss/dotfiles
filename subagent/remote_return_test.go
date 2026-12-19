@@ -65,6 +65,51 @@ func TestWaitRemoteCopiesReportAndAsksHost(t *testing.T) {
 		assertContains(t, rexLog, "rpi block call -b "+resp.Block+" process")
 	})
 
+	t.Run("remote completion in inbox returns inbox", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		rf.setEnv("SUBAGENT_WAIT_POLL_MS", "100")
+		resp := launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		if !strings.HasPrefix(rec.Caller, "recado+upstream://") {
+			t.Fatalf("caller = %q, want a recado+upstream address", rec.Caller)
+		}
+		writeRemoteReport(t, rec.RemoteReport, "Verdict: done.\n")
+		rf.setRexProcessBlock(resp.Block, `{"last_exit":null}`)
+		rf.writeFixtureFile("recado-inbox.json", makeInboxJSON(t, "recado://rpi/"+resp.Name, "complete", rec.RemoteReport))
+
+		stdout, stderr, code := rf.run("wait", resp.Window)
+		if code != 0 {
+			t.Fatalf("wait exit = %d, stderr:\n%s", code, stderr)
+		}
+		if got := parseWaitJSON(t, stdout); got.Reason != "inbox" {
+			t.Fatalf("reason = %q, want inbox", got.Reason)
+		}
+		assertContains(t, rf.readLog("recado.log"), "inbox --peek --as recado://local/manager --json")
+	})
+
+	t.Run("remote idle agent returns idle", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		rf.setEnv("SUBAGENT_WAIT_POLL_MS", "100")
+		resp := launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		writeRemoteReport(t, rec.RemoteReport, "Verdict: done.\n")
+		rf.setRexProcessBlock(resp.Block, `{"last_exit":null}`)
+		rf.writeFixtureFile("recado-agents.json", `{"agents":[]}`)
+		rf.writeFixtureFile("recado-agents-rpi.json", fmt.Sprintf(
+			`{"agents":[{"id":%q,"address":"recado://rpi/%s","name":"widget","state":"idle"}]}`,
+			resp.Name, resp.Name,
+		))
+
+		stdout, stderr, code := rf.run("wait", resp.Window, "--idle-seconds=0")
+		if code != 0 {
+			t.Fatalf("wait exit = %d, stderr:\n%s", code, stderr)
+		}
+		if got := parseWaitJSON(t, stdout); got.Reason != "idle" {
+			t.Fatalf("reason = %q, want idle", got.Reason)
+		}
+		assertContains(t, rf.readLog("recado.log"), "agents --json --machine rpi")
+	})
+
 	t.Run("reads screen from remote host for harness errors", func(t *testing.T) {
 		rf := newRemoteFixture(t)
 		resp := launchRemoteForReturn(t, rf, "widget")

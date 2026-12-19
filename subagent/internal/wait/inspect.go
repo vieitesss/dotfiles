@@ -102,10 +102,23 @@ func countEnvProblems(content string) int {
 	return count
 }
 
+// inboxCaller converts a recorded remote caller address to the local inbox
+// address recado accepts for --as.
+func inboxCaller(caller string) string {
+	rest, ok := strings.CutPrefix(caller, "recado+upstream://")
+	if !ok {
+		return caller
+	}
+	if _, id, ok := strings.Cut(rest, "/"); ok && id != "" {
+		return "recado://local/" + id
+	}
+	return caller
+}
+
 // QueryInboxComplete checks `recado inbox --peek --as <caller> --json` for a
 // completion message from name or referencing report without claiming messages.
 func QueryInboxComplete(ctx context.Context, caller, name, report string) bool {
-	out, err := exec.CommandContext(ctx, "recado", "inbox", "--peek", "--as", caller, "--json").Output()
+	out, err := exec.CommandContext(ctx, "recado", "inbox", "--peek", "--as", inboxCaller(caller), "--json").Output()
 	if err != nil || len(bytes.TrimSpace(out)) == 0 {
 		return false
 	}
@@ -130,8 +143,12 @@ func inboxComplete(raw []byte, name, report string) bool {
 }
 
 // QueryAgentIdle checks `recado agents --json` for whether name's state is "idle".
-func QueryAgentIdle(ctx context.Context, name string) bool {
-	out, err := exec.CommandContext(ctx, "recado", "agents", "--json").Output()
+func QueryAgentIdle(ctx context.Context, name, host string) bool {
+	args := []string{"agents", "--json"}
+	if host != "" && host != "local" {
+		args = append(args, "--machine", host)
+	}
+	out, err := exec.CommandContext(ctx, "recado", args...).Output()
 	if err != nil || len(bytes.TrimSpace(out)) == 0 {
 		return false
 	}

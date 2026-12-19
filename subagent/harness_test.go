@@ -585,16 +585,27 @@ case "${1:-}" in
         ;;
     inbox)
         has_peek=0
+        as_addr=""
+        prev=""
         for arg in "$@"; do
-            if [ "$arg" = "--peek" ]; then
-                has_peek=1
-                break
-            fi
+            if [ "$prev" = "--as" ]; then as_addr="$arg"; fi
+            case "$arg" in
+                --peek) has_peek=1 ;;
+                --as=*) as_addr="${arg#--as=}" ;;
+            esac
+            prev="$arg"
         done
         if [ "$has_peek" -eq 0 ]; then
             printf 'error: recado inbox called without --peek\n' >&2
             exit 1
         fi
+        case "$as_addr" in
+            ""|recado://local/*) ;;
+            *)
+                printf 'machines not supported yet\n' >&2
+                exit 2
+                ;;
+        esac
         if [ -f "$FIXTURE_DIR/recado-inbox-fail" ]; then
             exit 1
         fi
@@ -605,10 +616,21 @@ case "${1:-}" in
         fi
         ;;
     agents)
+        machine="local"
+        prev=""
+        for arg in "$@"; do
+            if [ "$prev" = "--machine" ]; then machine="$arg"; fi
+            case "$arg" in
+                --machine=*) machine="${arg#--machine=}" ;;
+            esac
+            prev="$arg"
+        done
         if [ -f "$FIXTURE_DIR/recado-agents-fail" ]; then
             exit 1
         fi
-        if [ -f "$FIXTURE_DIR/recado-agents.json" ]; then
+        if [ -f "$FIXTURE_DIR/recado-agents-$machine.json" ]; then
+            cat "$FIXTURE_DIR/recado-agents-$machine.json"
+        elif [ "$machine" = "local" ] && [ -f "$FIXTURE_DIR/recado-agents.json" ]; then
             cat "$FIXTURE_DIR/recado-agents.json"
         else
             printf '{"agents":[]}\n'

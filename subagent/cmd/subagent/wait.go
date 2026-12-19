@@ -177,7 +177,7 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 		} else {
 			obs.InboxComplete = wait.QueryInboxComplete(ctx, rec.Caller, rec.Name, rec.Report)
 			if !obs.InboxComplete && obs.Process != rex.StatusExited {
-				obs.AgentIdle = wait.QueryAgentIdle(ctx, rec.Name)
+				obs.AgentIdle = wait.QueryAgentIdle(ctx, rec.Name, rec.Host)
 			}
 		}
 
