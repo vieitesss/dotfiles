@@ -7,13 +7,13 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strings"
 
 	"subagent/internal/proc"
 	"subagent/internal/rex"
 	"subagent/internal/state"
+	"subagent/internal/util"
 )
 
 var windowTargetNotFoundRe = regexp.MustCompile(`(?i)window target .*not found`)
@@ -96,7 +96,7 @@ func snapshotWindowWorktree(ctx context.Context, rexClient *rex.Client, rec stat
 	if err != nil || !info.IsDir() {
 		return "", "", false, nil, true
 	}
-	worktree = evalPhysicalDir(rec.CWD)
+	worktree = util.PhysicalDir(rec.CWD)
 	boundary, isMain = worktreeBoundary(ctx, worktree)
 	if isMain {
 		return worktree, boundary, true, nil, true
@@ -111,22 +111,14 @@ func snapshotWindowWorktree(ctx context.Context, rexClient *rex.Client, rec stat
 }
 
 func worktreeBoundary(ctx context.Context, dir string) (boundary string, isMain bool) {
-	out, err := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--show-toplevel", "--path-format=absolute", "--git-common-dir").Output()
+	out, err := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--show-toplevel", "--path-format=absolute").Output()
 	if err != nil {
 		return dir, false
 	}
-	lines := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
-	if len(lines) != 2 || lines[0] == "" || lines[1] == "" {
+	boundary = util.PhysicalDir(strings.TrimRight(string(out), "\n"))
+	if boundary == "" {
 		return dir, false
 	}
-	boundary = evalPhysicalDir(lines[0])
-	main := evalPhysicalDir(filepath.Dir(lines[1]))
+	main := mainCheckout(ctx, dir)
 	return boundary, main != "" && boundary == main
-}
-
-func evalPhysicalDir(dir string) string {
-	if phys, err := filepath.EvalSymlinks(dir); err == nil {
-		return phys
-	}
-	return filepath.Clean(dir)
 }

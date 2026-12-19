@@ -178,21 +178,17 @@ func (c *Client) EnsureSession(ctx context.Context, server, label, cwd string) (
 }
 
 func findSessionID(raw []byte, label string) string {
-	type sessionItem struct {
-		Label     string `json:"label"`
-		SessionID string `json:"session_id"`
+	var payload struct {
+		Sessions []struct {
+			Label     string `json:"label"`
+			SessionID string `json:"session_id"`
+		} `json:"sessions"`
 	}
-	var list []sessionItem
-	var wrapper struct {
-		Sessions []sessionItem `json:"sessions"`
-	}
-	if err := json.Unmarshal(raw, &wrapper); err == nil && wrapper.Sessions != nil {
-		list = wrapper.Sessions
-	} else if err := json.Unmarshal(raw, &list); err != nil {
+	if err := json.Unmarshal(raw, &payload); err != nil {
 		return ""
 	}
-	for _, s := range list {
-		if s.SessionID != "" && (s.Label == label || s.SessionID == label) {
+	for _, s := range payload.Sessions {
+		if s.Label == label {
 			return s.SessionID
 		}
 	}
@@ -201,29 +197,14 @@ func findSessionID(raw []byte, label string) string {
 
 // WindowNew opens a detached Rex window and returns its window_id and first block_id.
 func (c *Client) WindowNew(ctx context.Context, server, session, name, cwd string, command []string) (windowID, blockID string, err error) {
-	args := make([]string, 0, len(command)+14)
-	if server != "" && server != "local" {
-		args = append(args, "-S", server)
-	}
-	args = append(args,
-		"--autostart=false",
+	args := append([]string{
 		"window", "new",
 		"-s", session, name,
 		"-c", cwd,
 		"--focus=false", "--keep-open", "--shell=none", "--json",
 		"--",
-	)
-	args = append(args, command...)
-
-	cmd := exec.CommandContext(ctx, c.BinPath, args...)
-	cmd.WaitDelay = 200 * time.Millisecond
-	var outBuf, errBuf bytes.Buffer
-	cmd.Stdout = &outBuf
-	cmd.Stderr = &errBuf
-	runErr := cmd.Run()
-	if errors.Is(runErr, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
-		runErr = nil
-	}
+	}, command...)
+	out, stderr, runErr := c.runWithStderr(ctx, server, args...)
 	if runErr != nil {
 		if ctx.Err() != nil {
 			return "", "", fmt.Errorf("rex window new canceled: %w", ctx.Err())
@@ -232,14 +213,14 @@ func (c *Client) WindowNew(ctx context.Context, server, session, name, cwd strin
 		if server != "" && server != "local" {
 			hint = fmt.Sprintf("%s -S %s window ls -s %s", c.BinPath, server, session)
 		}
-		errMsg := strings.TrimRight(errBuf.String(), "\n")
+		errMsg := strings.TrimRight(stderr, "\n")
 		if errMsg == "" {
 			errMsg = runErr.Error()
 		}
 		return "", "", fmt.Errorf("rex window new failed: %s\ncheck `%s` for a window named %s and close it before relaunching", errMsg, hint, name)
 	}
 
-	raw := strings.TrimSpace(outBuf.String())
+	raw := strings.TrimSpace(string(out))
 	var payload struct {
 		WindowID string   `json:"window_id"`
 		BlockIDs []string `json:"block_ids"`
@@ -310,9 +291,13 @@ func (c *Client) run(ctx context.Context, server string, args ...string) ([]byte
 
 func (c *Client) runWithStderr(ctx context.Context, server string, args ...string) ([]byte, string, error) {
 	cmd := exec.CommandContext(ctx, c.BinPath, c.buildArgs(server, args...)...)
+	cmd.WaitDelay = 200 * time.Millisecond
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
 	err := cmd.Run()
+	if errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
+		err = nil
+	}
 	return outBuf.Bytes(), errBuf.String(), err
 }

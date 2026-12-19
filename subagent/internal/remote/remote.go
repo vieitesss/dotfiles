@@ -14,10 +14,12 @@ import (
 	"syscall"
 	"time"
 
+	"subagent/internal/recado"
 	"subagent/internal/rex"
 	"subagent/internal/shell"
 	"subagent/internal/ssh"
 	"subagent/internal/state"
+	"subagent/internal/util"
 )
 
 const remoteHookFailMarker = "__SUBAGENT_HOOK_FAIL__"
@@ -61,7 +63,7 @@ func (r *remoteTarget) ValidateLocal(_ []string) error {
 		return fmt.Errorf("cannot determine base commit of %s", r.localMain)
 	}
 
-	homePhys := evalPhysicalDir(state.ResolveHome())
+	homePhys := util.PhysicalDir(state.ResolveHome())
 	if r.localMain == homePhys {
 		return fmt.Errorf("launch --host %s: repo is HOME (%s), cannot place it relative to ~", r.host, r.localMain)
 	}
@@ -101,7 +103,7 @@ func (r *remoteTarget) Prepare(ctx context.Context, rexClient *rex.Client, name 
 	if err != nil {
 		return Prepared{}, fmt.Errorf("ssh %s failed while looking up HOME on %s", r.host, r.host)
 	}
-	remoteHome := strings.TrimRight(homeOut, "\r\n")
+	remoteHome := strings.TrimSuffix(homeOut, "\n")
 	if !strings.HasPrefix(remoteHome, "/") {
 		return Prepared{}, fmt.Errorf("ssh %s returned an unusable HOME: %s", r.host, remoteHome)
 	}
@@ -317,7 +319,7 @@ func (r *remoteTarget) RemoteReport(ctx context.Context, store *state.Store, rep
 	if err != nil {
 		return "", fmt.Errorf("cannot prepare remote report on %s: %w", r.host, err)
 	}
-	remoteReport := strings.TrimSuffix(strings.TrimSuffix(out, "\n"), "\r")
+	remoteReport := strings.TrimSuffix(out, "\n")
 	if remoteReport == "" {
 		return "", fmt.Errorf("cannot prepare remote report on %s: empty path", r.host)
 	}
@@ -341,7 +343,7 @@ func (r *remoteTarget) WritePrompt(ctx context.Context, _ string, promptText str
 	if err != nil {
 		return "", nil, fmt.Errorf("cannot create a prompt file on %s", r.host)
 	}
-	promptPath := strings.TrimSuffix(strings.TrimSuffix(out, "\n"), "\r")
+	promptPath := strings.TrimSuffix(out, "\n")
 	if promptPath == "" {
 		return "", nil, fmt.Errorf("cannot create a prompt file on %s", r.host)
 	}
@@ -372,14 +374,8 @@ func (r *remoteTarget) PromptRead(ctx context.Context, promptPath string) bool {
 }
 
 func (r *remoteTarget) AfterBriefRead(ctx context.Context, rec state.Record) error {
-	cmd := exec.CommandContext(ctx, "recado", "send", "recado://"+rec.Host+"/"+rec.Name, "ack")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		line := firstNonEmptyLine(string(out))
-		if line == "" {
-			line = err.Error()
-		}
-		return fmt.Errorf("relay ack failed: %s; remote window %s (%s) on %s is open", line, rec.Window, rec.Block, rec.Host)
+	if err := recado.Ack(ctx, "recado://"+rec.Host+"/"+rec.Name); err != nil {
+		return fmt.Errorf("relay ack failed: %s; remote window %s (%s) on %s is open", err, rec.Window, rec.Block, rec.Host)
 	}
 	return nil
 }
@@ -421,9 +417,14 @@ func (c Conn) runScript(ctx context.Context, stdin io.Reader, args []string, bod
 	return runRemoteScript(ctx, c.sshTarget, stdin, args, body)
 }
 
+// RunScript runs body on the Host with stdin and quoted args.
+func (c Conn) RunScript(ctx context.Context, stdin io.Reader, args []string, body string) (string, error) {
+	return c.runScript(ctx, stdin, args, body)
+}
+
 func buildRemoteScript(args []string, body string) string {
 	var script strings.Builder
-	script.WriteString(`PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"; export PATH; `)
+	script.WriteString(shell.PathPrefix)
 	if len(args) > 0 {
 		script.WriteString("set --")
 		for _, arg := range args {
@@ -477,14 +478,4 @@ func gitOutput(dir string, args ...string) (string, error) {
 		return "", err
 	}
 	return strings.TrimRight(string(out), "\r\n"), nil
-}
-
-func firstNonEmptyLine(s string) string {
-	for _, line := range strings.Split(s, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed != "" {
-			return trimmed
-		}
-	}
-	return ""
 }

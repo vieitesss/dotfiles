@@ -14,7 +14,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -23,10 +22,12 @@ import (
 	"subagent/internal/harness"
 	"subagent/internal/placement"
 	"subagent/internal/poll"
+	"subagent/internal/recado"
 	"subagent/internal/remote"
 	"subagent/internal/rex"
 	"subagent/internal/shell"
 	"subagent/internal/state"
+	"subagent/internal/util"
 )
 
 const childScript = `
@@ -36,12 +37,7 @@ if ! prompt=$(cat "$1"); then
 	exit 1
 fi
 rm -f "$1"
-for d in "$HOME/.local/bin" "$HOME/.local/share/mise/shims"; do
-	if [ -d "$d" ]; then
-		PATH="$d:$PATH"
-	fi
-done
-export PATH
+` + shell.PathPrefix + `
 unset ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_LS_ADDRESS ANTIGRAVITY_CSRF_TOKEN CLAUDECODE
 export RECADO_ADDR="$0" RECADO_MANAGER="$2" GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true GIT_TERMINAL_PROMPT=0 GIT_PAGER=cat PAGER=cat GH_PROMPT_DISABLED=1
 shift 2
@@ -107,22 +103,10 @@ type launchTimings struct {
 
 func readLaunchTimings() launchTimings {
 	return launchTimings{
-		pollInterval: time.Duration(envNonNegInt("SUBAGENT_POLL_MS", 250)) * time.Millisecond,
-		startupPolls: envNonNegInt("SUBAGENT_STARTUP_POLLS", 12),
-		briefPolls:   envNonNegInt("SUBAGENT_BRIEF_POLLS", 40),
+		pollInterval: time.Duration(util.EnvInt("SUBAGENT_POLL_MS", 250, 0)) * time.Millisecond,
+		startupPolls: util.EnvInt("SUBAGENT_STARTUP_POLLS", 12, 0),
+		briefPolls:   util.EnvInt("SUBAGENT_BRIEF_POLLS", 40, 0),
 	}
-}
-
-func envNonNegInt(name string, def int) int {
-	raw := os.Getenv(name)
-	if raw == "" {
-		return def
-	}
-	v, err := strconv.Atoi(raw)
-	if err != nil || v < 0 {
-		return def
-	}
-	return v
 }
 
 func parseLaunchArgs(args []string) (launchOptions, bool, error) {
@@ -196,7 +180,7 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	if err != nil {
 		return err
 	}
-	localMain := mainCheckout(localCWD)
+	localMain := mainCheckout(ctx, localCWD)
 
 	target := remote.Open(rec.Host, localCWD, localMain)
 	if err := target.ValidateLocal(stageEntry.Skills); err != nil {
@@ -212,10 +196,7 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	if err != nil {
 		return err
 	}
-	if _, err := exec.LookPath("recado"); err != nil {
-		return errors.New("recado is not on PATH; install it and run recado skill setup")
-	}
-	caller, err := recadoWhoami(ctx)
+	caller, err := recado.Whoami(ctx)
 	if err != nil {
 		return err
 	}
@@ -519,15 +500,11 @@ func resolvePhysicalDir(dir string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("cwd is not a directory: %s", target)
 	}
-	phys, err := filepath.EvalSymlinks(abs)
-	if err != nil {
-		return abs, nil
-	}
-	return phys, nil
+	return util.PhysicalDir(abs), nil
 }
 
-func mainCheckout(dir string) string {
-	out, err := exec.Command("git", "-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
+func mainCheckout(ctx context.Context, dir string) string {
+	out, err := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
 	if err != nil {
 		return ""
 	}
@@ -535,23 +512,7 @@ func mainCheckout(dir string) string {
 	if common == "" {
 		return ""
 	}
-	parent := filepath.Dir(filepath.Clean(common))
-	if phys, err := filepath.EvalSymlinks(parent); err == nil {
-		return phys
-	}
-	return parent
-}
-
-func recadoWhoami(ctx context.Context) (string, error) {
-	out, err := exec.CommandContext(ctx, "recado", "whoami").Output()
-	if err != nil {
-		return "", errors.New("recado whoami cannot identify the caller; run recado skill setup and restart the session")
-	}
-	manager := strings.TrimSpace(string(out))
-	if manager == "" {
-		return "", errors.New("recado whoami cannot identify the caller; run recado skill setup and restart the session")
-	}
-	return manager, nil
+	return util.PhysicalDir(filepath.Dir(filepath.Clean(common)))
 }
 
 func pickReportPath(store *state.Store, reportDir, reportName string) (string, error) {

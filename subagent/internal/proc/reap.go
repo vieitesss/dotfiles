@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"subagent/internal/poll"
+	"subagent/internal/util"
 )
 
 const (
@@ -36,21 +37,9 @@ type pidInfo struct {
 // ReapTimingsFromEnv returns the reap grace and poll durations from
 // SUBAGENT_REAP_GRACE_MS (default 3000) and SUBAGENT_REAP_POLL_MS (default 200).
 func ReapTimingsFromEnv() (grace, poll time.Duration) {
-	grace = time.Duration(parseEnvInt("SUBAGENT_REAP_GRACE_MS", defaultReapGraceMS, 0)) * time.Millisecond
-	poll = time.Duration(parseEnvInt("SUBAGENT_REAP_POLL_MS", defaultReapPollMS, 1)) * time.Millisecond
+	grace = time.Duration(util.EnvInt("SUBAGENT_REAP_GRACE_MS", defaultReapGraceMS, 0)) * time.Millisecond
+	poll = time.Duration(util.EnvInt("SUBAGENT_REAP_POLL_MS", defaultReapPollMS, 1)) * time.Millisecond
 	return grace, poll
-}
-
-func parseEnvInt(name string, defVal, minVal int) int {
-	raw := strings.TrimSpace(os.Getenv(name))
-	if raw == "" {
-		return defVal
-	}
-	v, err := strconv.Atoi(raw)
-	if err != nil || v < minVal {
-		return defVal
-	}
-	return v
 }
 
 // SnapshotTree snapshots all processes belonging to rootPID's process tree or
@@ -60,66 +49,23 @@ func SnapshotTree(ctx context.Context, rootPID int) ([]Candidate, bool) {
 		return nil, false
 	}
 	useSession := runtime.GOOS == "linux"
-	cols := "pid=,ppid=,pgid=,lstart="
+	cols := "pid=,ppid=,pgid=,rss=,lstart="
 	if useSession {
-		cols = "pid=,ppid=,pgid=,sess=,lstart="
+		cols = "pid=,ppid=,pgid=,sess=,rss=,lstart="
 	}
 	cmd := exec.CommandContext(ctx, "ps", "-axo", cols)
-	cmd.Env = envWithLCAllC()
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, false
 	}
-
-	procs, startTimes := parseSnapshotPS(string(out), useSession)
-	selected := SelectTree(procs, rootPID, os.Getpid())
-	candidates := make([]Candidate, 0, len(selected))
-	for _, p := range selected {
-		st := startTimes[p.PID]
-		if st == "" {
-			continue
+	var candidates []Candidate
+	for _, p := range SelectTree(ParsePS(string(out), useSession), rootPID, os.Getpid()) {
+		if p.StartTime != "" {
+			candidates = append(candidates, Candidate{PID: p.PID, StartTime: p.StartTime})
 		}
-		candidates = append(candidates, Candidate{PID: p.PID, StartTime: st})
 	}
 	return candidates, true
-}
-
-func parseSnapshotPS(raw string, withSession bool) ([]Process, map[int]string) {
-	minFields := 4
-	if withSession {
-		minFields = 5
-	}
-	var procs []Process
-	starts := make(map[int]string)
-	for _, line := range strings.Split(raw, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < minFields {
-			continue
-		}
-		pid, err := strconv.Atoi(fields[0])
-		if err != nil || pid <= 0 {
-			continue
-		}
-		ppid := parseNonNegInt(fields[1])
-		pgid := parseNonNegInt(fields[2])
-		var sess int
-		startIdx := 3
-		if withSession {
-			sess = parseNonNegInt(fields[3])
-			startIdx = 4
-		}
-		lstart := strings.Join(fields[startIdx:], " ")
-		procs = append(procs, Process{
-			PID:  pid,
-			PPID: ppid,
-			PGID: pgid,
-			Sess: sess,
-		})
-		if lstart != "" {
-			starts[pid] = lstart
-		}
-	}
-	return procs, starts
 }
 
 // Reap stops leftover candidate processes whose current working directory is
@@ -257,84 +203,26 @@ func inspectPIDs(pids []int) map[int]pidInfo {
 		return infos
 	}
 	cmd := exec.Command("ps", "-o", "pid=,state=,lstart=,command=", "-p", joinPIDs(pids))
-	cmd.Env = envWithLCAllC()
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	out, _ := cmd.Output()
 	for _, line := range strings.Split(strings.TrimRight(string(out), "\r\n"), "\n") {
-		pid, state, lstart, cmdStr, ok := parseInspectLine(line)
-		if !ok {
+		// PID, STATE, five lstart tokens (Day Mon DD HH:MM:SS YYYY), then COMMAND.
+		fields := strings.Fields(line)
+		if len(fields) < 7 {
 			continue
 		}
+		pid, err := strconv.Atoi(fields[0])
+		if err != nil || pid <= 0 {
+			continue
+		}
+		command := []rune(strings.Join(fields[7:], " "))
 		infos[pid] = pidInfo{
-			Zombie:    strings.HasPrefix(state, "Z"),
-			StartTime: lstart,
-			Command:   cmdStr,
+			Zombie:    strings.HasPrefix(fields[1], "Z"),
+			StartTime: strings.Join(fields[2:7], " "),
+			Command:   string(command[:min(len(command), 70)]),
 		}
 	}
 	return infos
-}
-
-func parseInspectLine(line string) (pid int, state, lstart, cmdStr string, ok bool) {
-	// Fields are: PID, STATE, 5 lstart tokens (Day Mon DD HH:MM:SS YYYY), then COMMAND.
-	pos := skipSpaces(line, 0)
-	pidStr, next := nextToken(line, pos)
-	if pidStr == "" {
-		return 0, "", "", "", false
-	}
-	p, err := strconv.Atoi(pidStr)
-	if err != nil || p <= 0 {
-		return 0, "", "", "", false
-	}
-	pos = skipSpaces(line, next)
-	state, next = nextToken(line, pos)
-	if state == "" {
-		return 0, "", "", "", false
-	}
-	var startParts [5]string
-	for i := 0; i < 5; i++ {
-		pos = skipSpaces(line, next)
-		tok, n := nextToken(line, pos)
-		if tok == "" {
-			return 0, "", "", "", false
-		}
-		startParts[i] = tok
-		next = n
-	}
-	lstart = strings.Join(startParts[:], " ")
-	pos = skipSpaces(line, next)
-	if pos < len(line) {
-		cmdStr = line[pos:]
-		runes := []rune(cmdStr)
-		if len(runes) > 70 {
-			cmdStr = string(runes[:70])
-		}
-	}
-	return p, state, lstart, cmdStr, true
-}
-
-func skipSpaces(s string, i int) int {
-	for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
-		i++
-	}
-	return i
-}
-
-func nextToken(s string, i int) (string, int) {
-	j := i
-	for j < len(s) && s[j] != ' ' && s[j] != '\t' {
-		j++
-	}
-	return s[i:j], j
-}
-
-func envWithLCAllC() []string {
-	base := os.Environ()
-	env := make([]string, 0, len(base)+1)
-	for _, e := range base {
-		if !strings.HasPrefix(e, "LC_ALL=") {
-			env = append(env, e)
-		}
-	}
-	return append(env, "LC_ALL=C")
 }
 
 func pathInsideDir(path, dir string) bool {

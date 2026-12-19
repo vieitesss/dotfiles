@@ -1,7 +1,6 @@
 package remote
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -12,7 +11,7 @@ import (
 
 	"subagent/internal/machines"
 	"subagent/internal/shell"
-	"subagent/internal/ssh"
+	"subagent/internal/state"
 )
 
 // Conn identifies one ssh Host and its resolved ssh target.
@@ -23,7 +22,7 @@ type Conn struct {
 
 // Connect validates host against machines.toml and resolves its ssh target.
 func Connect(host string) (Conn, error) {
-	target, err := SSHTarget(host)
+	target, err := sshTargetFor(host)
 	if err != nil {
 		return Conn{}, err
 	}
@@ -33,8 +32,7 @@ func Connect(host string) (Conn, error) {
 // Target returns the resolved ssh target.
 func (c Conn) Target() string { return c.sshTarget }
 
-// SSHTarget validates host against machines.toml and returns its ssh target.
-func SSHTarget(host string) (string, error) {
+func sshTargetFor(host string) (string, error) {
 	if _, err := exec.LookPath("ssh"); err != nil {
 		return "", fmt.Errorf("ssh is not on PATH; %s needs ssh", host)
 	}
@@ -70,66 +68,29 @@ func (c Conn) CopyReport(ctx context.Context, remotePath, localPath string) (boo
 	if remotePath == "" || localPath == "" {
 		return false, nil
 	}
-	script := buildRemoteScript([]string{remotePath},
-		`if [ ! -f "$1" ]; then exit 3; fi; cat "$1"`)
-	cmd, err := ssh.Command(ctx, c.sshTarget, script)
+	report, err := c.runScript(ctx, nil, []string{remotePath}, `if [ ! -f "$1" ]; then exit 3; fi; cat "$1"`)
 	if err != nil {
-		return false, err
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 3 {
+			return false, nil
+		}
+		return false, fmt.Errorf("ssh %s failed while copying %s: %w", c.host, remotePath, err)
+	}
+	if report == "" {
+		return false, nil
 	}
 	reportDir := filepath.Dir(localPath)
 	if err := os.MkdirAll(reportDir, 0o755); err != nil {
 		return false, fmt.Errorf("cannot create report directory %s: %w", reportDir, err)
 	}
-	// Keep the temporary file beside the destination for a same-filesystem
-	// rename, and avoid a .md suffix so report watchers ignore it.
-	tmp, err := os.CreateTemp(reportDir, ".subagent-report-*")
-	if err != nil {
-		return false, fmt.Errorf("cannot create a temporary report file in %s: %w", reportDir, err)
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	var errBuf bytes.Buffer
-	cmd.Stdout = tmp
-	cmd.Stderr = &errBuf
-	configureGroupCancel(cmd)
-	runErr := cmd.Run()
-	closeErr := tmp.Close()
-	if runErr != nil {
-		var exitErr *exec.ExitError
-		if errors.As(runErr, &exitErr) && exitErr.ExitCode() == 3 {
-			return false, nil
-		}
-		msg := strings.TrimSpace(errBuf.String())
-		if msg != "" {
-			return false, fmt.Errorf("ssh %s failed while copying %s: %s", c.host, remotePath, msg)
-		}
-		return false, fmt.Errorf("ssh %s failed while copying %s: %w", c.host, remotePath, runErr)
-	}
-	if closeErr != nil {
-		return false, fmt.Errorf("cannot close temporary report: %w", closeErr)
-	}
-	info, err := os.Stat(tmpPath)
-	if err != nil {
-		return false, fmt.Errorf("cannot inspect temporary report: %w", err)
-	}
-	if info.Size() == 0 {
-		return false, nil
-	}
-	if err := os.Rename(tmpPath, localPath); err != nil {
+	if err := state.WriteFileAtomic(localPath, []byte(report), 0o600); err != nil {
 		return false, fmt.Errorf("cannot write report to %s: %w", localPath, err)
 	}
-	cleanup = false
 	return true, nil
 }
 
-// WorktreeInfoResult is the remote worktree state read on a Host.
-type WorktreeInfoResult struct {
+// Worktree is the remote worktree state read on a Host.
+type Worktree struct {
 	Status string
 	Repo   string
 	Tip    string
@@ -139,7 +100,7 @@ type WorktreeInfoResult struct {
 // WorktreeInfo reports whether wt is a git worktree, its main repo, the
 // commit at branch and the worktree HEAD commit. Status is ok, wt-missing,
 // not-git or no-branch. repoHint lets wt-missing still report the branch tip.
-func (c Conn) WorktreeInfo(ctx context.Context, repoHint, wt, branch string) (WorktreeInfoResult, error) {
+func (c Conn) WorktreeInfo(ctx context.Context, repoHint, wt, branch string) (Worktree, error) {
 	out, err := c.runScript(ctx, nil, []string{repoHint, wt, branch}, `if [ ! -d "$2" ]; then
   tip=
   if [ -n "$1" ]; then tip=$(git -C "$1" rev-parse --verify "refs/heads/$3^{commit}" 2>/dev/null) || tip=; fi
@@ -154,17 +115,14 @@ tip=$(git -C "$2" rev-parse --verify "refs/heads/$3^{commit}" 2>/dev/null) || ti
 if [ -z "$tip" ]; then printf 'no-branch\n%s\n\n%s\n' "$repo" "$head"; exit 0; fi
 printf 'ok\n%s\n%s\n%s\n' "$repo" "$tip" "$head"`)
 	if err != nil {
-		return WorktreeInfoResult{}, err
+		return Worktree{}, err
 	}
 	trimmed := strings.TrimSuffix(out, "\n")
 	lines := strings.Split(trimmed, "\n")
-	for i := range lines {
-		lines[i] = strings.TrimSuffix(lines[i], "\r")
-	}
 	for len(lines) < 4 {
 		lines = append(lines, "")
 	}
-	return WorktreeInfoResult{Status: lines[0], Repo: lines[1], Tip: lines[2], Head: lines[3]}, nil
+	return Worktree{Status: lines[0], Repo: lines[1], Tip: lines[2], Head: lines[3]}, nil
 }
 
 // DirtyWorktree returns the porcelain status lines of a remote worktree.
@@ -176,7 +134,7 @@ func (c Conn) DirtyWorktree(ctx context.Context, wt string) ([]string, error) {
 	var lines []string
 	for _, line := range strings.Split(strings.TrimSuffix(out, "\n"), "\n") {
 		if line != "" {
-			lines = append(lines, strings.TrimSuffix(line, "\r"))
+			lines = append(lines, line)
 		}
 	}
 	return lines, nil

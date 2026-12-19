@@ -224,10 +224,3 @@ func isExecutableFile(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0
 }
-
-func evalPhysicalDir(dir string) string {
-	if phys, err := filepath.EvalSymlinks(dir); err == nil {
-		return phys
-	}
-	return filepath.Clean(dir)
-}

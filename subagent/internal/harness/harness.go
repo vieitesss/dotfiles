@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+
+	"subagent/internal/util"
 )
 
 type spec struct {
@@ -69,12 +71,6 @@ func Known(name string) bool {
 
 // Names formats the registered Harness names as a human-readable list.
 func Names() string {
-	if len(registry) == 0 {
-		return ""
-	}
-	if len(registry) == 1 {
-		return registry[0].name
-	}
 	names := make([]string, len(registry))
 	for i, s := range registry {
 		names[i] = s.name
@@ -105,7 +101,7 @@ func agyPreflight(ctx context.Context, model string) string {
 	cmd := exec.CommandContext(ctx, "agy", "usage")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		line := firstNonEmptyLine(string(out))
+		line := util.FirstNonEmptyLine(string(out))
 		if line == "" {
 			line = err.Error()
 		}
@@ -128,16 +124,6 @@ func agyPreflight(ctx context.Context, model string) string {
 			strings.Contains(strings.ToLower(metric), "limit remaining") &&
 			strings.TrimSpace(remaining) == "0%" {
 			return fmt.Sprintf("agy quota exhausted: %s %s", group, metric)
-		}
-	}
-	return ""
-}
-
-func firstNonEmptyLine(s string) string {
-	for _, line := range strings.Split(s, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed != "" {
-			return trimmed
 		}
 	}
 	return ""

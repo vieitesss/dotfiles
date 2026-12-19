@@ -13,9 +13,11 @@ import (
 	"time"
 
 	"subagent/internal/poll"
+	"subagent/internal/recado"
 	"subagent/internal/remote"
 	"subagent/internal/rex"
 	"subagent/internal/state"
+	"subagent/internal/util"
 	"subagent/internal/wait"
 )
 
@@ -132,10 +134,10 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 		return fmt.Errorf("incomplete window state for %s", rec.Window)
 	}
 
-	pollInterval := time.Duration(envNonNegInt("SUBAGENT_WAIT_POLL_MS", 2000)) * time.Millisecond
-	stallCheckInterval := time.Duration(envNonNegInt("SUBAGENT_STALL_CHECK_MS", 30000)) * time.Millisecond
-	rexUnreachableTimeout := time.Duration(envNonNegInt("SUBAGENT_REX_TIMEOUT_MS", 60000)) * time.Millisecond
-	remoteReportPoll := time.Duration(envNonNegInt("SUBAGENT_REMOTE_REPORT_POLL_MS", 5000)) * time.Millisecond
+	pollInterval := time.Duration(util.EnvInt("SUBAGENT_WAIT_POLL_MS", 2000, 0)) * time.Millisecond
+	stallCheckInterval := time.Duration(util.EnvInt("SUBAGENT_STALL_CHECK_MS", 30000, 0)) * time.Millisecond
+	rexUnreachableTimeout := time.Duration(util.EnvInt("SUBAGENT_REX_TIMEOUT_MS", 60000, 0)) * time.Millisecond
+	remoteReportPoll := time.Duration(util.EnvInt("SUBAGENT_REMOTE_REPORT_POLL_MS", 5000, 0)) * time.Millisecond
 
 	start := time.Now()
 	st := wait.State{StallSince: start}
@@ -199,9 +201,9 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 				obs.LastWorktreeFingerprint = wait.WorktreeFingerprint(ctx, rec.CWD)
 			}
 		} else {
-			obs.InboxComplete = wait.QueryInboxComplete(ctx, rec.Caller, rec.Name, rec.Report)
+			obs.InboxComplete = recado.Completed(ctx, rec.Caller, rec.Name, rec.Report)
 			if !obs.InboxComplete && obs.Process != rex.StatusExited {
-				obs.AgentIdle = wait.QueryAgentIdle(ctx, rec.Name, rec.Host)
+				obs.AgentIdle = recado.Idle(ctx, rec.Name, rec.Host)
 			}
 		}
 
