@@ -278,12 +278,9 @@ func parseProbeOutput(hostName, raw string, blockPIDs map[string]int) hostMeasur
 		if !ok {
 			return unreachable
 		}
-		tempRaw := strings.TrimSpace(sections["temp"])
-		if isDigits(tempRaw) {
-			if v, err := strconv.Atoi(tempRaw); err == nil {
-				hasTemp = true
-				tempMC = v
-			}
+		if v, err := strconv.Atoi(strings.TrimSpace(sections["temp"])); err == nil && v >= 0 {
+			hasTemp = true
+			tempMC = v
 		}
 	case "Darwin":
 		totalBytes, err = strconv.ParseInt(strings.TrimSpace(scalars["total_bytes"]), 10, 64)
@@ -333,9 +330,6 @@ func parseLoad1(osName, raw string) (string, float64, bool) {
 		return "", 0, false
 	}
 	tok := fields[0]
-	if !isDecimalNumber(tok) {
-		return "", 0, false
-	}
 	v, err := strconv.ParseFloat(tok, 64)
 	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
 		return "", 0, false
@@ -411,39 +405,4 @@ func parseVMStat(raw string) (availBytes int64, ok bool) {
 		return 0, false
 	}
 	return pages * pageSize, true
-}
-
-func isDigits(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
-}
-
-func isDecimalNumber(s string) bool {
-	if s == "" {
-		return false
-	}
-	dots := 0
-	digits := 0
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case c >= '0' && c <= '9':
-			digits++
-		case c == '.':
-			dots++
-			if dots > 1 {
-				return false
-			}
-		default:
-			return false
-		}
-	}
-	return digits > 0
 }
