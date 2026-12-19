@@ -1247,6 +1247,52 @@ read _ < %q || true
 	})
 }
 
+func TestRemoteLaunchCleanupFailureNamesLeftovers(t *testing.T) {
+	rf := newRemoteFixture(t)
+	hookDir := filepath.Join(rf.workRepo, ".agents")
+	if err := os.MkdirAll(hookDir, 0o755); err != nil {
+		t.Fatalf("mkdir hook dir: %v", err)
+	}
+	writeExe(t, filepath.Join(hookDir, "worktree-setup"),
+		"#!/bin/sh\n: > \"$FIXTURE_DIR/ssh-fail-vieitesrpi\"\nprintf 'hook failure detail\\n' >&2\nexit 7\n")
+	for _, args := range [][]string{
+		{"add", ".agents/worktree-setup"},
+		{"-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "-m", "add hook"},
+	} {
+		if out, err := exec.Command("git", append([]string{"-C", rf.workRepo}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+
+	_, stderr, code := rf.runInDir(rf.workRepo, "Hook fail.\n",
+		"launch", "--host", "rpi", "--stage", "build", "--item", "widget")
+	if code == 0 {
+		t.Fatalf("expected non-zero exit")
+	}
+	assertContains(t, stderr, "worktree setup failed")
+	personalDir := filepath.Join(rf.remoteHome, "personal")
+	entries, err := os.ReadDir(personalDir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("expected leftover remote worktree in %s, got %v (err %v)", personalDir, entries, err)
+	}
+	worktree := filepath.Join(personalDir, entries[0].Name())
+	branch := strings.TrimPrefix(entries[0].Name(), "work-")
+
+	var cleanupLines []string
+	for _, line := range strings.Split(stderr, "\n") {
+		if strings.Contains(line, "cleanup failed") {
+			cleanupLines = append(cleanupLines, line)
+		}
+	}
+	if len(cleanupLines) != 1 {
+		t.Fatalf("expected one cleanup failure line, got %v\nfull stderr:\n%s", cleanupLines, stderr)
+	}
+	line := cleanupLines[0]
+	assertContains(t, line, "rpi")
+	assertContains(t, line, worktree)
+	assertContains(t, line, branch)
+}
+
 func TestRemoteLaunchWindowNewFailureAfterOpenKeepsResources(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
