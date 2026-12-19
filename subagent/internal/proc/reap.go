@@ -70,7 +70,7 @@ func SnapshotTree(ctx context.Context, rootPID int) ([]Candidate, bool) {
 	}
 
 	procs, startTimes := parseSnapshotPS(string(out), useSession)
-	selected := SelectTree(procs, rootPID, os.Getpid(), useSession)
+	selected := SelectTree(procs, rootPID, os.Getpid())
 	candidates := make([]Candidate, 0, len(selected))
 	for _, p := range selected {
 		st := startTimes[p.PID]

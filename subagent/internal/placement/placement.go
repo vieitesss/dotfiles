@@ -339,7 +339,7 @@ func parseProbeOutput(hostName, raw string) decide.HostMeasurement {
 			if !ok {
 				continue
 			}
-			tree := proc.SelectTree(procs, pid, selfPID, useSession)
+			tree := proc.SelectTree(procs, pid, selfPID)
 			blockRSSKB[block] = proc.TotalRSSKB(tree)
 		}
 	}
