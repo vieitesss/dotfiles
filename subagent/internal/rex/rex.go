@@ -154,6 +154,51 @@ func (c *Client) WhoamiSession(ctx context.Context) (string, error) {
 	return payload.SessionID, nil
 }
 
+// EnsureSession returns the session_id of the Rex session matching label (or id)
+// on server, creating it in cwd when missing.
+func (c *Client) EnsureSession(ctx context.Context, server, label, cwd string) (string, error) {
+	raw, err := c.run(ctx, server, "ls", "--json")
+	if err != nil {
+		return "", fmt.Errorf("cannot find or create the remote Rex session '%s' on %s", label, server)
+	}
+	if sid := findSessionID(raw, label); sid != "" {
+		return sid, nil
+	}
+	created, err := c.run(ctx, server, "new", label, "-c", cwd, "--json")
+	if err != nil {
+		return "", fmt.Errorf("cannot find or create the remote Rex session '%s' on %s", label, server)
+	}
+	var payload struct {
+		SessionID string `json:"session_id"`
+	}
+	if err := json.Unmarshal(created, &payload); err != nil || payload.SessionID == "" {
+		return "", fmt.Errorf("cannot find or create the remote Rex session '%s' on %s", label, server)
+	}
+	return payload.SessionID, nil
+}
+
+func findSessionID(raw []byte, label string) string {
+	type sessionItem struct {
+		Label     string `json:"label"`
+		SessionID string `json:"session_id"`
+	}
+	var list []sessionItem
+	var wrapper struct {
+		Sessions []sessionItem `json:"sessions"`
+	}
+	if err := json.Unmarshal(raw, &wrapper); err == nil && wrapper.Sessions != nil {
+		list = wrapper.Sessions
+	} else if err := json.Unmarshal(raw, &list); err != nil {
+		return ""
+	}
+	for _, s := range list {
+		if s.SessionID != "" && (s.Label == label || s.SessionID == label) {
+			return s.SessionID
+		}
+	}
+	return ""
+}
+
 // WindowNew opens a detached Rex window and returns its window_id and first block_id.
 func (c *Client) WindowNew(ctx context.Context, server, session, name, cwd string, command []string) (windowID, blockID string, err error) {
 	args := make([]string, 0, len(command)+14)

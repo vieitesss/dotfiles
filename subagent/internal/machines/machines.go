@@ -100,14 +100,23 @@ func Load() ([]Host, error) {
 	return hosts, nil
 }
 
-// Lookup finds a host by name and ensures it has both kind and target set.
-func Lookup(hosts []Host, name string) (Host, bool) {
+// Find returns the Host entry matching name, regardless of whether kind/target are set.
+func Find(hosts []Host, name string) (Host, bool) {
 	for _, h := range hosts {
 		if h.Name == name {
-			return h, h.Kind != "" && h.Target != ""
+			return h, true
 		}
 	}
 	return Host{}, false
+}
+
+// Lookup finds a host by name and ensures it has both kind and target set.
+func Lookup(hosts []Host, name string) (Host, bool) {
+	h, ok := Find(hosts, name)
+	if !ok {
+		return Host{}, false
+	}
+	return h, h.Kind != "" && h.Target != ""
 }
 
 func stripComment(line string) string {

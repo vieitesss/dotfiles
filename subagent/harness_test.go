@@ -277,11 +277,46 @@ case "$sub" in
         fi
         ;;
     ls)
+        if [ -f "$FIXTURE_DIR/rex-ls-fail-$server" ]; then
+            exit 1
+        fi
+        has_json=0
+        for arg in "$@"; do
+            if [ "$arg" = "--json" ]; then
+                has_json=1
+                break
+            fi
+        done
+        if [ "$has_json" -eq 1 ]; then
+            if [ -f "$FIXTURE_DIR/rex-sessions-$server.json" ]; then
+                cat "$FIXTURE_DIR/rex-sessions-$server.json"
+            else
+                printf '{"sessions":[]}\n'
+            fi
+            exit 0
+        fi
         if [ -f "$FIXTURE_DIR/rex-sessions-$server" ]; then
             cat "$FIXTURE_DIR/rex-sessions-$server"
         else
             printf 'main\n'
         fi
+        ;;
+    new)
+        if [ -f "$FIXTURE_DIR/rex-new-fail-$server" ]; then
+            exit 1
+        fi
+        label=""
+        while [ "$#" -gt 0 ]; do
+            case "$1" in
+                -c|--cwd) shift 2 ;;
+                --*) shift ;;
+                *) [ -n "$label" ] || label="$1"; shift ;;
+            esac
+        done
+        [ -n "$label" ] || label="subagents"
+        sid="session:remote-$label"
+        printf '{"sessions":[{"label":"%s","session_id":"%s"}]}\n' "$label" "$sid" > "$FIXTURE_DIR/rex-sessions-$server.json"
+        printf '{"session_id":"%s"}\n' "$sid"
         ;;
     window)
         wsub="${1:-}"
@@ -464,6 +499,13 @@ case "${1:-}" in
             printf '{"agents":[]}\n'
         fi
         ;;
+    send)
+        if [ -f "$FIXTURE_DIR/recado-send-fail" ]; then
+            printf 'Error: relay unreachable\n' >&2
+            exit 1
+        fi
+        exit 0
+        ;;
 esac
 `
 	piStub := `#!/bin/sh
@@ -628,14 +670,17 @@ fi
 if [ -f "$FIXTURE_DIR/ssh-fail-$target" ]; then
     exit 1
 fi
-if [ "${1:-}" != "true" ] && [ -n "${SSH_STUB_REMOTE_BIN:-}" ]; then
+if [ "${1:-}" != "true" ] && { [ -n "${SSH_STUB_HOME:-}" ] || [ -n "${SSH_STUB_REMOTE_BIN:-}" ]; }; then
     if [ -n "${SSH_STUB_HOME:-}" ]; then
         mkdir -p "$SSH_STUB_HOME"
         HOME="$SSH_STUB_HOME"
         export HOME
+        cd "$SSH_STUB_HOME"
     fi
-    PATH="$SSH_STUB_REMOTE_BIN:$PATH"
-    export PATH
+    if [ -n "${SSH_STUB_REMOTE_BIN:-}" ]; then
+        PATH="$SSH_STUB_REMOTE_BIN:$PATH"
+        export PATH
+    fi
     exec /bin/sh -c "$*"
 fi
 exit 0
