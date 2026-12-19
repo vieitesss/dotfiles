@@ -1300,3 +1300,68 @@ func TestLaunchRecoversKilledLockHolder(t *testing.T) {
 		t.Fatalf("unexpected window %q", resp.Window)
 	}
 }
+
+func TestLaunchStateRecordStoresPlainStageAndAxis(t *testing.T) {
+	f := newFixture(t)
+
+	stdout, stderr, code := f.runWithStdin("Review quality.\n",
+		"launch", "--host", "local", "--stage", "review", "--axis", "quality", "--item", "widget")
+	if code != 0 {
+		t.Fatalf("review launch exit = %d, stderr:\n%s", code, stderr)
+	}
+	reviewResp := parseLaunchJSON(t, stdout)
+
+	stdout, stderr, code = f.runWithStdin("Adhoc task.\n",
+		"launch", "--host", "local", "--item", "adhoc-task", "--harness", "pi")
+	if code != 0 {
+		t.Fatalf("adhoc launch exit = %d, stderr:\n%s", code, stderr)
+	}
+	adhocResp := parseLaunchJSON(t, stdout)
+
+	entries, err := os.ReadDir(f.windowsDir())
+	if err != nil {
+		t.Fatalf("readdir windows: %v", err)
+	}
+	byWindow := make(map[string]stateRecord)
+	for _, entry := range entries {
+		data, err := os.ReadFile(filepath.Join(f.windowsDir(), entry.Name()))
+		if err != nil {
+			t.Fatalf("read state %s: %v", entry.Name(), err)
+		}
+		var rec stateRecord
+		if err := json.Unmarshal(data, &rec); err != nil {
+			t.Fatalf("unmarshal state %s: %v", entry.Name(), err)
+		}
+		byWindow[rec.Window] = rec
+	}
+
+	revRec, ok := byWindow[reviewResp.Window]
+	if !ok {
+		t.Fatalf("missing state record for review window %s", reviewResp.Window)
+	}
+	if revRec.Stage != "review" || revRec.Axis != "quality" {
+		t.Errorf("review record stage/axis = %q/%q, want \"review\"/\"quality\"", revRec.Stage, revRec.Axis)
+	}
+
+	adhocRec, ok := byWindow[adhocResp.Window]
+	if !ok {
+		t.Fatalf("missing state record for adhoc window %s", adhocResp.Window)
+	}
+	if adhocRec.Stage != "" || adhocRec.Axis != "" {
+		t.Errorf("adhoc record stage/axis = %q/%q, want \"\"/\"\"", adhocRec.Stage, adhocRec.Axis)
+	}
+
+	lsOut, lsErr, lsCode := f.run("ls")
+	if lsCode != 0 {
+		t.Fatalf("ls exit = %d, stderr:\n%s", lsCode, lsErr)
+	}
+	assertContains(t, lsOut, "review quality")
+	for _, line := range strings.Split(strings.TrimSuffix(lsOut, "\n"), "\n") {
+		if strings.Contains(line, adhocResp.Name) {
+			fields := strings.Fields(line)
+			if len(fields) < 2 || fields[1] != "-" {
+				t.Errorf("adhoc ls row = %q, want stage column \"-\"", line)
+			}
+		}
+	}
+}

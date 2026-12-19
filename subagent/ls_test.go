@@ -24,8 +24,20 @@ func TestLSOpenAndExited(t *testing.T) {
 		Window:    "win-2",
 		Block:     "block-2",
 		Name:      "subagent-mgr",
-		Stage:     "-",
+		Stage:     "",
 		Item:      "mgr",
+		Caller:    "recado://local/manager",
+		CWD:       f.repoDir,
+		Host:      "local",
+		BriefRead: true,
+	})
+	f.seedRecord("win-3.json", stateRecord{
+		Window:    "win-3",
+		Block:     "block-3",
+		Name:      "subagent-review-arch",
+		Stage:     "review",
+		Axis:      "quality",
+		Item:      "arch",
 		Caller:    "recado://local/manager",
 		CWD:       f.repoDir,
 		Host:      "local",
@@ -36,8 +48,16 @@ func TestLSOpenAndExited(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("ls exit code = %d, want 0; stderr:\n%s", code, stderr)
 	}
-	for _, want := range []string{"build", "widget", "mgr", "recado://local/manager", "win-1", "win-2", "local"} {
+	for _, want := range []string{"build", "review quality", "widget", "mgr", "arch", "recado://local/manager", "win-1", "win-2", "win-3", "local"} {
 		assertContains(t, stdout, want)
+	}
+	for _, line := range strings.Split(strings.TrimSuffix(stdout, "\n"), "\n") {
+		if strings.Contains(line, "subagent-mgr") {
+			fields := strings.Fields(line)
+			if len(fields) < 2 || fields[1] != "-" {
+				t.Fatalf("ad-hoc row = %q, want stage \"-\"", line)
+			}
+		}
 	}
 	assertNotContains(t, stdout, "brief unread")
 
