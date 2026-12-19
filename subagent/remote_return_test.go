@@ -1504,6 +1504,47 @@ func TestCloseRemoteSubagent(t *testing.T) {
 		}
 	})
 
+	t.Run("refuses HEAD moved between check and removal", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		gitOutput(t, rec.CWD, "checkout", "-q", "--detach")
+		tip := commitRemoteFile(t, rec.CWD, "detached.txt", "detached work\n")
+		if _, stderr, code := rf.runInDir(rf.workRepo, "", "fetch", rec.Name); code != 0 {
+			t.Fatalf("fetch exit = %d, stderr:\n%s", code, stderr)
+		}
+		sshPath := filepath.Join(rf.binDir, "ssh")
+		orig, err := os.ReadFile(sshPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		marker := filepath.Join(rf.root, "head-moved")
+		hook := fmt.Sprintf("case \"$*\" in *'worktree remove'*) if [ ! -f %q ]; then touch %q; git -C %q -c user.email=a@b -c user.name=a commit -q --allow-empty -m late; fi ;; esac\n",
+			marker, marker, rec.CWD)
+		writeExe(t, sshPath, "#!/bin/sh\n"+hook+strings.TrimPrefix(string(orig), "#!/bin/sh\n"))
+
+		_, stderr, code := rf.run("close", rec.Name)
+		if code != 1 {
+			t.Fatalf("close with moved worktree HEAD exit = %d, want 1, stderr:\n%s", code, stderr)
+		}
+		if _, err := os.Stat(rec.CWD); err != nil {
+			t.Fatalf("close with moved worktree HEAD removed worktree: %v", err)
+		}
+		late := gitOutput(t, rec.CWD, "rev-parse", "HEAD")
+		if late == tip {
+			t.Fatalf("worktree HEAD did not move from %s", tip)
+		}
+		assertContains(t, stderr, "could not remove remote worktree")
+		assertContains(t, stderr, "HEAD moved from "+tip+" to "+late)
+		assertContains(t, stderr, "kept record")
+		if len(rf.stateFiles()) != 1 {
+			t.Fatalf("close with moved worktree HEAD dropped record: %v", rf.stateFiles())
+		}
+		if got := gitOutput(t, remoteRepoPath(rf), "rev-parse", "refs/heads/"+rec.Name); got == "" {
+			t.Fatalf("close with moved worktree HEAD removed branch")
+		}
+	})
+
 	t.Run("never deletes branch checked out in another remote worktree", func(t *testing.T) {
 		rf := newRemoteFixture(t)
 		launchRemoteForReturn(t, rf, "widget")
