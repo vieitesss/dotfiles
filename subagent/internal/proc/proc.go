@@ -2,7 +2,6 @@
 package proc
 
 import (
-	"encoding/json"
 	"strconv"
 	"strings"
 )
@@ -144,27 +143,6 @@ func TotalRSSKB(procs []Process) int64 {
 		total += p.RSSKB
 	}
 	return total
-}
-
-// ParseRexChildPID extracts child.pid from `rex block call -b <id> process` JSON
-// only when it is a positive integer.
-func ParseRexChildPID(raw []byte) (int, bool) {
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" {
-		return 0, false
-	}
-	var payload struct {
-		Child *struct {
-			PID *int `json:"pid"`
-		} `json:"child"`
-	}
-	if err := json.Unmarshal([]byte(trimmed), &payload); err != nil {
-		return 0, false
-	}
-	if payload.Child == nil || payload.Child.PID == nil || *payload.Child.PID <= 0 {
-		return 0, false
-	}
-	return *payload.Child.PID, true
 }
 
 func parseNonNegInt(s string) int {

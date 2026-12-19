@@ -14,7 +14,6 @@ import (
 	"subagent/internal/placement/decide"
 	"subagent/internal/proc"
 	"subagent/internal/rex"
-	"subagent/internal/shell"
 	"subagent/internal/state"
 )
 
@@ -66,13 +65,7 @@ case $probe_os in
         ;;
 esac
 
-probe_rex=
-if command -v rex >/dev/null 2>&1; then
-    probe_rex=$(command -v rex)
-elif [ -n "${REX_BIN_DIR:-}" ] && [ -x "$REX_BIN_DIR/rex" ]; then
-    probe_rex="$REX_BIN_DIR/rex"
-fi
-if [ -n "$probe_rex" ] && [ "$#" -gt 0 ]; then
+if [ "$#" -gt 0 ]; then
     printf '%s\n' '@@BEGIN ps@@'
     if [ "$probe_os" = Linux ]; then
         ps -axo pid=,ppid=,pgid=,sess=,rss= 2>/dev/null || true
@@ -80,11 +73,6 @@ if [ -n "$probe_rex" ] && [ "$#" -gt 0 ]; then
         ps -axo pid=,ppid=,pgid=,rss= 2>/dev/null || true
     fi
     printf '\n@@END ps@@\n'
-    for probe_block in "$@"; do
-        printf '@@BEGIN rex\t%s@@\n' "$probe_block"
-        "$probe_rex" --autostart=false block call -b "$probe_block" process 2>/dev/null || true
-        printf '\n@@END rex@@\n'
-    done
 fi
 `
 
@@ -141,6 +129,7 @@ func Place(ctx context.Context) (Result, error) {
 
 			recIndices := recordsByHost[h.Name]
 			statuses := make([]rex.AliveStatus, len(recIndices))
+			pids := make([]int, len(recIndices))
 			if len(recIndices) > 0 {
 				var aliveWG sync.WaitGroup
 				server := ""
@@ -151,35 +140,36 @@ func Place(ctx context.Context) (Result, error) {
 					aliveWG.Add(1)
 					go func(pos, rIdx int) {
 						defer aliveWG.Done()
-						statuses[pos] = rexClient.Alive(ctx, server, records[rIdx].Block)
+						statuses[pos], pids[pos] = rexClient.AlivePID(ctx, server, records[rIdx].Block)
 					}(j, recIdx)
 				}
 				aliveWG.Wait()
 			}
 
-			var openBlocks []string
-			seenBlocks := make(map[string]bool)
+			blockPIDs := make(map[string]int)
 			var unknownIndices []int
 			for j, recIdx := range recIndices {
 				switch statuses[j] {
 				case rex.StatusRunning:
 					decideRecords[recIdx].Open = true
 					b := records[recIdx].Block
-					if b != "" && !seenBlocks[b] {
-						seenBlocks[b] = true
-						openBlocks = append(openBlocks, b)
+					if b != "" && pids[j] > 0 {
+						if _, seen := blockPIDs[b]; !seen {
+							blockPIDs[b] = pids[j]
+						}
 					}
 				case rex.StatusUnknown:
 					unknownIndices = append(unknownIndices, recIdx)
 				}
 			}
 
+			needPS := len(blockPIDs) > 0
 			var raw []byte
 			var probeErr error
 			if h.Name == "local" {
-				raw, probeErr = runLocalProbe(ctx, openBlocks)
+				raw, probeErr = runLocalProbe(ctx, needPS)
 			} else {
-				raw, probeErr = runRemoteProbe(ctx, h, openBlocks)
+				raw, probeErr = runRemoteProbe(ctx, h, needPS)
 			}
 
 			if probeErr != nil {
@@ -192,7 +182,7 @@ func Place(ctx context.Context) (Result, error) {
 				return
 			}
 
-			m := parseProbeOutput(h.Name, string(raw))
+			m := parseProbeOutput(h.Name, string(raw), blockPIDs)
 			if !m.Reachable && h.Name != "local" {
 				for _, recIdx := range unknownIndices {
 					decideRecords[recIdx].Open = true
@@ -208,24 +198,23 @@ func Place(ctx context.Context) (Result, error) {
 	return decide.Decide(now, measurements, decideRecords), nil
 }
 
-func runLocalProbe(ctx context.Context, blocks []string) ([]byte, error) {
-	args := make([]string, 0, len(blocks)+2)
-	args = append(args, "-s", "--")
-	args = append(args, blocks...)
+func runLocalProbe(ctx context.Context, needPS bool) ([]byte, error) {
+	args := []string{"-s"}
+	if needPS {
+		args = append(args, "--", "ps")
+	}
 	cmd := exec.CommandContext(ctx, "sh", args...)
 	cmd.Stdin = strings.NewReader(probeScript)
 	return cmd.Output()
 }
 
-func runRemoteProbe(ctx context.Context, h machines.Host, blocks []string) ([]byte, error) {
+func runRemoteProbe(ctx context.Context, h machines.Host, needPS bool) ([]byte, error) {
 	if !h.IsSSH() {
 		return nil, exec.ErrNotFound
 	}
-	var remoteCmd strings.Builder
-	remoteCmd.WriteString(`for d in "$HOME/.local/bin" "$HOME/.local/share/mise/shims"; do if [ -d "$d" ]; then PATH="$d:$PATH"; fi; done; export PATH; sh -s --`)
-	for _, b := range blocks {
-		remoteCmd.WriteByte(' ')
-		remoteCmd.WriteString(shell.Quote(b))
+	remoteCmd := `for d in "$HOME/.local/bin" "$HOME/.local/share/mise/shims"; do if [ -d "$d" ]; then PATH="$d:$PATH"; fi; done; export PATH; sh -s`
+	if needPS {
+		remoteCmd += ` -- ps`
 	}
 	cmd := exec.CommandContext(
 		ctx,
@@ -233,32 +222,26 @@ func runRemoteProbe(ctx context.Context, h machines.Host, blocks []string) ([]by
 		"-o", "BatchMode=yes",
 		"-o", "ConnectTimeout=10",
 		h.Target,
-		remoteCmd.String(),
+		remoteCmd,
 	)
 	cmd.Stdin = strings.NewReader(probeScript)
 	return cmd.Output()
 }
 
-func parseProbeOutput(hostName, raw string) decide.HostMeasurement {
+func parseProbeOutput(hostName, raw string, blockPIDs map[string]int) decide.HostMeasurement {
 	unreachable := decide.HostMeasurement{Name: hostName, Reachable: false}
 
 	scalars := make(map[string]string)
 	sections := make(map[string]string)
-	rexJSONs := make(map[string]string)
 
-	var curKind, curKey string
+	var curKind string
 	var curBuf strings.Builder
 
 	for _, line := range strings.Split(raw, "\n") {
 		if curKind != "" {
 			if line == "@@END "+curKind+"@@" {
-				if curKind == "rex" {
-					rexJSONs[curKey] = curBuf.String()
-				} else {
-					sections[curKind] = curBuf.String()
-				}
+				sections[curKind] = curBuf.String()
 				curKind = ""
-				curKey = ""
 				curBuf.Reset()
 				continue
 			}
@@ -268,14 +251,7 @@ func parseProbeOutput(hostName, raw string) decide.HostMeasurement {
 		}
 
 		if strings.HasPrefix(line, "@@BEGIN ") && strings.HasSuffix(line, "@@") {
-			inner := strings.TrimSuffix(strings.TrimPrefix(line, "@@BEGIN "), "@@")
-			if kind, key, ok := strings.Cut(inner, "\t"); ok {
-				curKind = kind
-				curKey = key
-			} else {
-				curKind = inner
-				curKey = ""
-			}
+			curKind = strings.TrimSuffix(strings.TrimPrefix(line, "@@BEGIN "), "@@")
 			curBuf.Reset()
 			continue
 		}
@@ -331,14 +307,10 @@ func parseProbeOutput(hostName, raw string) decide.HostMeasurement {
 	selfPID, _ := strconv.Atoi(strings.TrimSpace(scalars["self_pid"]))
 	useSession := osName == "Linux"
 	var blockRSSKB map[string]int64
-	if len(rexJSONs) > 0 {
+	if len(blockPIDs) > 0 {
 		procs := proc.ParsePS(sections["ps"], useSession)
-		blockRSSKB = make(map[string]int64, len(rexJSONs))
-		for block, jsonBody := range rexJSONs {
-			pid, ok := proc.ParseRexChildPID([]byte(jsonBody))
-			if !ok {
-				continue
-			}
+		blockRSSKB = make(map[string]int64, len(blockPIDs))
+		for block, pid := range blockPIDs {
 			tree := proc.SelectTree(procs, pid, selfPID)
 			blockRSSKB[block] = proc.TotalRSSKB(tree)
 		}

@@ -237,7 +237,9 @@ func TestPlaceMissingRexAndRexBinDir(t *testing.T) {
 		t.Fatalf("place with REX_BIN_DIR exit code = %d, want 0; stderr:\n%s", code, stderr)
 	}
 	assertContains(t, stdout, "local: preferred count (open 1 < 5), local first")
-	assertContains(t, pf.readLog("rex.log"), "local block call -b b-local process")
+	if got := strings.Count(pf.readLog("rex.log"), "local block call -b b-local process"); got != 1 {
+		t.Fatalf("rex process call count = %d, want 1; log:\n%s", got, pf.readLog("rex.log"))
+	}
 }
 
 func TestPlaceLoadRuleAndRecentLaunchCharge(t *testing.T) {
@@ -355,7 +357,9 @@ func TestPlaceLocalProbeReceivesBlockIDsAndCountsRSS(t *testing.T) {
 	if !strings.HasPrefix(lastLine(stdout), "local:") {
 		t.Fatalf("expected local chosen, got:\n%s", stdout)
 	}
-	assertContains(t, pf.readLog("rex.log"), "local block call -b b-local process")
+	if got := strings.Count(pf.readLog("rex.log"), "local block call -b b-local process"); got != 1 {
+		t.Fatalf("rex process call count = %d, want 1; log:\n%s", got, pf.readLog("rex.log"))
+	}
 
 	// With RSS = 0 (missing child pid), unspent 1 GB + 1 GB new > 1.925 GB left -> waits.
 	pf.setRexProcessBlock("b-local", `{"last_exit":null}`)

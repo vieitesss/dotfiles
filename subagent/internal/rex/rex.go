@@ -84,31 +84,45 @@ func (c *Client) SubagentWindows(ctx context.Context, server string) []Window {
 
 // Alive checks whether block's process is still running on server (empty for local).
 func (c *Client) Alive(ctx context.Context, server, block string) AliveStatus {
+	status, _ := c.AlivePID(ctx, server, block)
+	return status
+}
+
+// AlivePID checks whether block's process is still running on server (empty for local)
+// and returns its positive child.pid when present.
+func (c *Client) AlivePID(ctx context.Context, server, block string) (AliveStatus, int) {
 	raw, stderr, err := c.runWithStderr(ctx, server, "block", "call", "-b", block, "process")
 	if err != nil {
 		if blockNotFoundPattern.MatchString(stderr) || blockNotFoundPattern.MatchString(string(raw)) {
-			return StatusExited
+			return StatusExited, 0
 		}
-		return StatusUnknown
+		return StatusUnknown, 0
 	}
-	if len(strings.TrimSpace(string(raw))) == 0 {
-		return StatusUnknown
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" {
+		return StatusUnknown, 0
 	}
 	var payload struct {
-		LastExit any `json:"last_exit"`
+		LastExit any             `json:"last_exit"`
+		Child    json.RawMessage `json:"child"`
 	}
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		return StatusUnknown
+	if err := json.Unmarshal([]byte(trimmed), &payload); err != nil {
+		return StatusUnknown, 0
 	}
+	status := StatusExited
 	if payload.LastExit == nil {
-		return StatusRunning
+		status = StatusRunning
 	}
-	return StatusExited
-}
-
-// BlockProcess returns the raw JSON output of `rex block call -b block process`.
-func (c *Client) BlockProcess(ctx context.Context, server, block string) ([]byte, error) {
-	return c.run(ctx, server, "block", "call", "-b", block, "process")
+	if len(payload.Child) == 0 {
+		return status, 0
+	}
+	var child struct {
+		PID *int `json:"pid"`
+	}
+	if err := json.Unmarshal(payload.Child, &child); err != nil || child.PID == nil || *child.PID <= 0 {
+		return status, 0
+	}
+	return status, *child.PID
 }
 
 // CloseWindow asks Rex to close window on server (empty for local).
