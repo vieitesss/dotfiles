@@ -93,6 +93,11 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+// testWaitTimeout is the single shared deadline for polling files, conditions,
+// and child processes in tests. It is deliberately generous because it only
+// costs wall time when a test actually fails.
+const testWaitTimeout = 60 * time.Second
+
 type fixture struct {
 	t        *testing.T
 	root     string

@@ -984,10 +984,10 @@ func TestRemoteLaunchMiseSetupAndRollback(t *testing.T) {
 			if err == nil {
 				t.Fatalf("expected non-zero exit after SIGTERM")
 			}
-		case <-time.After(5 * time.Second):
+		case <-time.After(testWaitTimeout):
 			_ = cmd.Process.Kill()
 			<-waitDone
-			t.Fatalf("launch did not exit within 5s after SIGTERM")
+			t.Fatalf("launch did not exit within %s after SIGTERM", testWaitTimeout)
 		}
 
 		rf.assertNoBranchesOrWorktrees(t)
@@ -1050,10 +1050,10 @@ func TestRemoteLaunchMiseSetupAndRollback(t *testing.T) {
 			if err == nil {
 				t.Fatalf("expected non-zero exit after SIGTERM during lock wait")
 			}
-		case <-time.After(5 * time.Second):
+		case <-time.After(testWaitTimeout):
 			_ = cmd.Process.Kill()
 			<-waitDone
-			t.Fatalf("launch did not exit within 5s after SIGTERM during lock wait")
+			t.Fatalf("launch did not exit within %s after SIGTERM during lock wait", testWaitTimeout)
 		}
 
 		rf.assertNoBranchesOrWorktrees(t)
@@ -1108,10 +1108,10 @@ sleep 5
 			if err == nil {
 				t.Fatalf("expected non-zero exit after SIGTERM during push")
 			}
-		case <-time.After(5 * time.Second):
+		case <-time.After(testWaitTimeout):
 			_ = cmd.Process.Kill()
 			<-waitDone
-			t.Fatalf("launch did not exit within 5s after SIGTERM during push")
+			t.Fatalf("launch did not exit within %s after SIGTERM during push", testWaitTimeout)
 		}
 
 		rf.assertNoBranchesOrWorktrees(t)

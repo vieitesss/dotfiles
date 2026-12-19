@@ -990,7 +990,7 @@ func TestLaunchWorktreeCWDAndHook(t *testing.T) {
 			if res.code != 0 {
 				t.Fatalf("launch exit = %d, want 0; stderr:\n%s", res.code, res.stderr)
 			}
-		case <-time.After(3 * time.Second):
+		case <-time.After(testWaitTimeout):
 			t.Fatalf("launch blocked waiting on hook's background child")
 		}
 	})
@@ -1416,10 +1416,10 @@ esac
 				if err == nil {
 					t.Fatalf("expected non-zero exit after %s", tc.name)
 				}
-			case <-time.After(5 * time.Second):
+			case <-time.After(testWaitTimeout):
 				_ = cmd.Process.Kill()
 				<-waitDone
-				t.Fatalf("launch did not exit within 5s after %s", tc.name)
+				t.Fatalf("launch did not exit within %s after %s", testWaitTimeout, tc.name)
 			}
 
 			tmpEntries, err := os.ReadDir(f.tmpDir)
@@ -1469,15 +1469,9 @@ func TestWaitAndCloseStopOnSignal(t *testing.T) {
 			t.Fatalf("start wait: %v", err)
 		}
 
-		deadline := time.Now().Add(5 * time.Second)
-		for !strings.Contains(f.readLog("rex.log"), "block call -b blk-sig process") {
-			if time.Now().After(deadline) {
-				_ = cmd.Process.Kill()
-				_ = cmd.Wait()
-				t.Fatalf("wait did not poll rex within 5s; log:\n%s", f.readLog("rex.log"))
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
+		waitForCondition(t, "wait to poll rex", func() bool {
+			return strings.Contains(f.readLog("rex.log"), "block call -b blk-sig process")
+		})
 
 		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 			t.Fatalf("send SIGTERM: %v", err)
@@ -1489,10 +1483,10 @@ func TestWaitAndCloseStopOnSignal(t *testing.T) {
 			if err == nil {
 				t.Fatalf("expected non-zero exit from wait on SIGTERM")
 			}
-		case <-time.After(2 * time.Second):
+		case <-time.After(testWaitTimeout):
 			_ = cmd.Process.Kill()
 			<-waitDone
-			t.Fatalf("wait did not stop within 2s after SIGTERM")
+			t.Fatalf("wait did not stop within %s after SIGTERM", testWaitTimeout)
 		}
 	})
 
@@ -1548,10 +1542,10 @@ esac
 			if err == nil {
 				t.Fatalf("expected non-zero exit from close on SIGTERM")
 			}
-		case <-time.After(2 * time.Second):
+		case <-time.After(testWaitTimeout):
 			_ = cmd.Process.Kill()
 			<-waitDone
-			t.Fatalf("close did not stop within 2s after SIGTERM")
+			t.Fatalf("close did not stop within %s after SIGTERM", testWaitTimeout)
 		}
 	})
 }
@@ -1927,10 +1921,10 @@ func TestLaunchSignalWhileReadingStdin(t *testing.T) {
 		if err != nil {
 			t.Fatalf("write stdin: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(testWaitTimeout):
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
-		t.Fatalf("launch did not read stdin within 5s")
+		t.Fatalf("launch did not read stdin within %s", testWaitTimeout)
 	}
 
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
@@ -1943,10 +1937,10 @@ func TestLaunchSignalWhileReadingStdin(t *testing.T) {
 		if err == nil {
 			t.Fatalf("expected non-zero exit after SIGTERM while reading stdin")
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(testWaitTimeout):
 		_ = cmd.Process.Kill()
 		<-waitDone
-		t.Fatalf("launch did not stop within 2s on SIGTERM while reading stdin")
+		t.Fatalf("launch did not stop within %s on SIGTERM while reading stdin", testWaitTimeout)
 	}
 }
 
@@ -1998,10 +1992,10 @@ func TestLaunchSignalWhileWaitingForLock(t *testing.T) {
 		if err == nil {
 			t.Fatalf("expected non-zero exit after SIGTERM while waiting for lock")
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(testWaitTimeout):
 		_ = cmd.Process.Kill()
 		<-waitDone
-		t.Fatalf("launch did not stop within 2s on SIGTERM while waiting for lock")
+		t.Fatalf("launch did not stop within %s on SIGTERM while waiting for lock", testWaitTimeout)
 	}
 }
 
@@ -2052,10 +2046,10 @@ func TestCloseInterruptedDuringGraceSendsNoFurtherSignals(t *testing.T) {
 		if err == nil {
 			t.Fatalf("expected non-zero exit when close is interrupted during grace period")
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(testWaitTimeout):
 		_ = cmd.Process.Kill()
 		<-waitDone
-		t.Fatalf("close did not exit within 2s after SIGTERM")
+		t.Fatalf("close did not exit within %s after SIGTERM", testWaitTimeout)
 	}
 
 	time.Sleep(100 * time.Millisecond)

@@ -99,7 +99,7 @@ func TestWaitRemoteCopiesReportAndAsksHost(t *testing.T) {
 			done <- result{out, errOut, code}
 		}()
 
-		waitForCondition(t, 3*time.Second, "multiple remote polls", func() bool {
+		waitForCondition(t, "multiple remote polls", func() bool {
 			return strings.Count(rf.readLog("rex.log"), "rpi block call -b "+resp.Block+" process") >= 2
 		})
 		select {
@@ -138,7 +138,7 @@ func TestWaitRemoteCopiesReportAndAsksHost(t *testing.T) {
 			done <- result{out, errOut, code}
 		}()
 
-		waitForCondition(t, 3*time.Second, "first partial report poll", func() bool {
+		waitForCondition(t, "first partial report poll", func() bool {
 			data, err := os.ReadFile(resp.Report)
 			return err == nil && string(data) == "partial\n"
 		})
@@ -184,7 +184,7 @@ func TestWaitRemoteCopiesReportAndAsksHost(t *testing.T) {
 			done <- result{out, errOut, code}
 		}()
 
-		waitForCondition(t, 3*time.Second, "several unreachable host polls", func() bool {
+		waitForCondition(t, "several unreachable host polls", func() bool {
 			return strings.Count(rf.readLog("rex.log"), "rpi block call -b "+resp.Block+" process") >= 2
 		})
 		if err := os.Remove(filepath.Join(rf.root, "rex-fail-rpi")); err != nil {
@@ -255,7 +255,7 @@ func TestWaitRemoteCopiesReportAndAsksHost(t *testing.T) {
 			done <- result{out, errOut, code}
 		}()
 
-		waitForCondition(t, 3*time.Second, "partial local report", func() bool {
+		waitForCondition(t, "partial local report", func() bool {
 			data, err := os.ReadFile(resp.Report)
 			return err == nil && string(data) == "partial\n"
 		})
@@ -272,7 +272,7 @@ func TestWaitRemoteCopiesReportAndAsksHost(t *testing.T) {
 		var res result
 		select {
 		case res = <-done:
-		case <-time.After(3 * time.Second):
+		case <-time.After(testWaitTimeout):
 			t.Fatal("wait did not fail after copy timeout")
 		}
 		if elapsed := time.Since(started); elapsed < 350*time.Millisecond {
@@ -314,7 +314,7 @@ func TestWaitRemoteCopiesReportAndAsksHost(t *testing.T) {
 			out, errOut, code := rf.run("wait", resp.Window)
 			done <- result{out, errOut, code}
 		}()
-		waitForCondition(t, 3*time.Second, "partial local report", func() bool {
+		waitForCondition(t, "partial local report", func() bool {
 			data, err := os.ReadFile(resp.Report)
 			return err == nil && string(data) == "partial\n"
 		})
@@ -333,7 +333,7 @@ func TestWaitRemoteCopiesReportAndAsksHost(t *testing.T) {
 		var res result
 		select {
 		case res = <-done:
-		case <-time.After(3 * time.Second):
+		case <-time.After(testWaitTimeout):
 			t.Fatal("wait did not return after host recovered")
 		}
 		if res.code != 0 {

@@ -236,7 +236,7 @@ func startProcInDir(t *testing.T, dir string, argv ...string) *startedProc {
 		_ = syscall.Kill(sp.pid, syscall.SIGKILL)
 		select {
 		case <-sp.done:
-		case <-time.After(2 * time.Second):
+		case <-time.After(testWaitTimeout):
 		}
 	})
 	return sp
@@ -251,7 +251,7 @@ func registerPIDCleanup(t *testing.T, pid int) {
 
 func waitForPIDFile(t *testing.T, path string) int {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testWaitTimeout)
 	for time.Now().Before(deadline) {
 		data, err := os.ReadFile(path)
 		if err == nil {
@@ -265,20 +265,20 @@ func waitForPIDFile(t *testing.T, path string) int {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	t.Fatalf("timed out waiting for pidfile %s", path)
+	t.Fatalf("timed out after %s waiting for pidfile %s", testWaitTimeout, path)
 	return 0
 }
 
 func waitForFile(t *testing.T, path string) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testWaitTimeout)
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(path); err == nil {
 			return
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	t.Fatalf("timed out waiting for file %s", path)
+	t.Fatalf("timed out after %s waiting for file %s", testWaitTimeout, path)
 }
 
 func pidAlive(pid int) bool {
@@ -295,18 +295,18 @@ func (sp *startedProc) alive() bool {
 	}
 }
 
-func (sp *startedProc) waitDead(timeout time.Duration) bool {
+func (sp *startedProc) waitDead() bool {
 	select {
 	case <-sp.done:
 		return true
-	case <-time.After(timeout):
+	case <-time.After(testWaitTimeout):
 		return false
 	}
 }
 
 func waitPIDDead(t *testing.T, pid int) bool {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(testWaitTimeout)
 	for time.Now().Before(deadline) {
 		if !pidAlive(pid) {
 			return true
@@ -355,7 +355,7 @@ func TestCloseStopsWindowTreeInWorktreeOnly(t *testing.T) {
 	assertContains(t, stderr, "sleep 300")
 	assertContains(t, f.readLog("rex.log"), "local window close win-1")
 
-	if !tree.waitDead(2 * time.Second) {
+	if !tree.waitDead() {
 		t.Fatalf("close left pid %d (window tree in worktree) running", tree.pid)
 	}
 	if !waitPIDDead(t, childPID) {
@@ -452,7 +452,7 @@ func TestCloseEscalatesSIGINTToSIGTERM(t *testing.T) {
 		t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
 	}
 	assertContains(t, stderr, fmt.Sprintf("stopped pid %d", stubborn.pid))
-	if !stubborn.waitDead(2 * time.Second) {
+	if !stubborn.waitDead() {
 		t.Fatalf("close left stubborn pid %d running after SIGTERM escalation", stubborn.pid)
 	}
 }
@@ -484,7 +484,7 @@ func TestCloseFindsRecordFromAnotherRepo(t *testing.T) {
 		t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
 	}
 	assertContains(t, stderr, fmt.Sprintf("stopped pid %d", leaked.pid))
-	if !leaked.waitDead(2 * time.Second) {
+	if !leaked.waitDead() {
 		t.Fatalf("close from another repo left pid %d running", leaked.pid)
 	}
 }
@@ -560,7 +560,7 @@ func TestCloseMainCheckoutAndWorktreeBoundaries(t *testing.T) {
 			t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
 		}
 		assertContains(t, stderr, fmt.Sprintf("stopped pid %d", own.pid))
-		if !own.waitDead(2 * time.Second) {
+		if !own.waitDead() {
 			t.Fatalf("close left pid %d at worktree root running", own.pid)
 		}
 	})
@@ -609,7 +609,7 @@ func TestCloseRexRefusalsKeepRecordAndStopNothing(t *testing.T) {
 		t.Fatalf("retry close exit=%d stderr:\n%s", code, stderr)
 	}
 	assertContains(t, stderr, fmt.Sprintf("stopped pid %d", leaked.pid))
-	if !leaked.waitDead(2 * time.Second) {
+	if !leaked.waitDead() {
 		t.Fatalf("retried close left pid %d running", leaked.pid)
 	}
 	if len(f.stateFiles()) != 0 {
@@ -887,7 +887,7 @@ func TestCloseRelativeXDGStateHome(t *testing.T) {
 		t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
 	}
 	assertContains(t, stderr, fmt.Sprintf("stopped pid %d", leaked.pid))
-	if !leaked.waitDead(2 * time.Second) {
+	if !leaked.waitDead() {
 		t.Fatalf("close left pid %d running with relative XDG_STATE_HOME", leaked.pid)
 	}
 	if len(f.stateFiles()) != 0 {
@@ -944,8 +944,8 @@ func TestCloseNeverSignalsSelfOrAncestors(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parent running close failed: %v\nstderr:\n%s", err, errBuf.String())
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatalf("parent running close timed out")
+	case <-time.After(testWaitTimeout):
+		t.Fatalf("parent running close timed out after %s", testWaitTimeout)
 	}
 	assertContains(t, errBuf.String(), "no processes of this window left")
 }

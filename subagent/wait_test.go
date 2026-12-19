@@ -128,16 +128,16 @@ func makeInboxJSON(t *testing.T, from, kind, report string) string {
 	return string(data)
 }
 
-func waitForCondition(t *testing.T, timeout time.Duration, desc string, cond func() bool) {
+func waitForCondition(t *testing.T, desc string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
+	deadline := time.Now().Add(testWaitTimeout)
 	for time.Now().Before(deadline) {
 		if cond() {
 			return
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	t.Fatalf("timed out after %s waiting for %s", timeout, desc)
+	t.Fatalf("timed out after %s waiting for %s", testWaitTimeout, desc)
 }
 
 func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
@@ -325,7 +325,7 @@ func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 		}()
 
 		// Wait until wait has observed idle at least once, then flip busy, then back to idle.
-		waitForCondition(t, 3*time.Second, "initial agents --json query", func() bool {
+		waitForCondition(t, "initial agents --json query", func() bool {
 			return strings.Contains(f.readLog("recado.log"), "agents --json")
 		})
 		f.writeFixtureFile("recado-agents.json", fmt.Sprintf(
@@ -333,7 +333,7 @@ func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 			name, name,
 		))
 		callsAtBusy := strings.Count(f.readLog("recado.log"), "agents --json")
-		waitForCondition(t, 3*time.Second, "wait to observe busy state", func() bool {
+		waitForCondition(t, "wait to observe busy state", func() bool {
 			return strings.Count(f.readLog("recado.log"), "agents --json") >= callsAtBusy+2
 		})
 
@@ -607,7 +607,7 @@ func TestWaitRexFailuresAndRecovery(t *testing.T) {
 			done <- result{out, errOut, code}
 		}()
 
-		waitForCondition(t, 3*time.Second, "at least 2 block calls in rex.log", func() bool {
+		waitForCondition(t, "at least 2 block calls in rex.log", func() bool {
 			return strings.Count(f.readLog("rex.log"), "block call -b "+block+" process") >= 2
 		})
 		if err := os.WriteFile(report, []byte("Done.\n"), 0o644); err != nil {
@@ -644,7 +644,7 @@ func TestWaitRexFailuresAndRecovery(t *testing.T) {
 			done <- result{out, errOut, code}
 		}()
 
-		waitForCondition(t, 3*time.Second, "at least 3 block calls after failed call", func() bool {
+		waitForCondition(t, "at least 3 block calls after failed call", func() bool {
 			return strings.Count(f.readLog("rex.log"), "block call -b "+block+" process") >= 3
 		})
 		f.setRexProcessBlock(block, `{"last_exit":0}`)
@@ -853,7 +853,7 @@ func TestWaitStallDetectionGitignoreAndTrackedFiles(t *testing.T) {
 			done <- result{out, errOut, code}
 		}()
 
-		waitForCondition(t, 3*time.Second, "first block poll in rex.log", func() bool {
+		waitForCondition(t, "first block poll in rex.log", func() bool {
 			return strings.Contains(f.readLog("rex.log"), "block call -b "+block+" process")
 		})
 
@@ -925,7 +925,7 @@ func TestWaitStallDetectionGitignoreAndTrackedFiles(t *testing.T) {
 			done <- result{out, errOut, code}
 		}()
 
-		waitForCondition(t, 3*time.Second, "first block poll in rex.log", func() bool {
+		waitForCondition(t, "first block poll in rex.log", func() bool {
 			return strings.Contains(f.readLog("rex.log"), "block call -b "+block+" process")
 		})
 
@@ -1025,7 +1025,7 @@ func TestWaitStallDetectionGitignoreAndTrackedFiles(t *testing.T) {
 			done <- result{out, errOut, code}
 		}()
 
-		waitForCondition(t, 3*time.Second, "2 block calls", func() bool {
+		waitForCondition(t, "2 block calls", func() bool {
 			return strings.Count(f.readLog("rex.log"), "block call -b "+block+" process") >= 2
 		})
 		if err := os.WriteFile(report, []byte("Done.\n"), 0o644); err != nil {
