@@ -11,14 +11,10 @@ import (
 	"time"
 
 	"subagent/internal/machines"
-	"subagent/internal/placement/decide"
 	"subagent/internal/proc"
 	"subagent/internal/rex"
 	"subagent/internal/state"
 )
-
-// Result holds the placement decision and per-host status lines.
-type Result = decide.Result
 
 const probeScript = `set -eu
 probe_os=$(uname -s 2>/dev/null || true)
@@ -104,22 +100,17 @@ func Place(ctx context.Context) (Result, error) {
 		}
 	}
 
-	decideRecords := make([]decide.Record, len(records))
+	open := make([]bool, len(records))
 	recordsByHost := make(map[string][]int)
 	for i, rec := range records {
 		host := rec.Host
 		if host == "" {
 			host = "local"
 		}
-		decideRecords[i] = decide.Record{
-			Host:       host,
-			Block:      rec.Block,
-			LaunchTime: rec.LaunchTime,
-		}
 		recordsByHost[host] = append(recordsByHost[host], i)
 	}
 
-	measurements := make([]decide.HostMeasurement, len(targets))
+	measurements := make([]hostMeasurement, len(targets))
 	var wg sync.WaitGroup
 
 	for i, host := range targets {
@@ -151,7 +142,7 @@ func Place(ctx context.Context) (Result, error) {
 			for j, recIdx := range recIndices {
 				switch statuses[j] {
 				case rex.StatusRunning:
-					decideRecords[recIdx].Open = true
+					open[recIdx] = true
 					b := records[recIdx].Block
 					if b != "" && pids[j] > 0 {
 						if _, seen := blockPIDs[b]; !seen {
@@ -175,17 +166,17 @@ func Place(ctx context.Context) (Result, error) {
 			if probeErr != nil {
 				if h.Name != "local" {
 					for _, recIdx := range unknownIndices {
-						decideRecords[recIdx].Open = true
+						open[recIdx] = true
 					}
 				}
-				measurements[idx] = decide.HostMeasurement{Name: h.Name, Reachable: false}
+				measurements[idx] = hostMeasurement{name: h.Name, reachable: false}
 				return
 			}
 
 			m := parseProbeOutput(h.Name, string(raw), blockPIDs)
-			if !m.Reachable && h.Name != "local" {
+			if !m.reachable && h.Name != "local" {
 				for _, recIdx := range unknownIndices {
-					decideRecords[recIdx].Open = true
+					open[recIdx] = true
 				}
 			}
 			measurements[idx] = m
@@ -194,8 +185,7 @@ func Place(ctx context.Context) (Result, error) {
 
 	wg.Wait()
 
-	now := time.Now()
-	return decide.Decide(now, measurements, decideRecords), nil
+	return decide(time.Now(), measurements, records, open), nil
 }
 
 func runLocalProbe(ctx context.Context, needPS bool) ([]byte, error) {
@@ -228,8 +218,8 @@ func runRemoteProbe(ctx context.Context, h machines.Host, needPS bool) ([]byte, 
 	return cmd.Output()
 }
 
-func parseProbeOutput(hostName, raw string, blockPIDs map[string]int) decide.HostMeasurement {
-	unreachable := decide.HostMeasurement{Name: hostName, Reachable: false}
+func parseProbeOutput(hostName, raw string, blockPIDs map[string]int) hostMeasurement {
+	unreachable := hostMeasurement{name: hostName, reachable: false}
 
 	scalars := make(map[string]string)
 	sections := make(map[string]string)
@@ -316,17 +306,17 @@ func parseProbeOutput(hostName, raw string, blockPIDs map[string]int) decide.Hos
 		}
 	}
 
-	return decide.HostMeasurement{
-		Name:       hostName,
-		Reachable:  true,
-		Cores:      cores,
-		Load1:      load1Val,
-		Load1Raw:   load1Str,
-		TotalBytes: totalBytes,
-		AvailBytes: availBytes,
-		HasTemp:    hasTemp,
-		TempMilliC: tempMC,
-		BlockRSSKB: blockRSSKB,
+	return hostMeasurement{
+		name:       hostName,
+		reachable:  true,
+		cores:      cores,
+		load1:      load1Val,
+		load1Raw:   load1Str,
+		totalBytes: totalBytes,
+		availBytes: availBytes,
+		hasTemp:    hasTemp,
+		tempMilliC: tempMC,
+		blockRSSKB: blockRSSKB,
 	}
 }
 
