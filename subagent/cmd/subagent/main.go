@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/vieitesprefapp/dotfiles/subagent/internal/catalog"
+	"subagent/internal/catalog"
 )
 
 const usageText = `Prepare and launch a Subagent in a Rex window.

@@ -6,10 +6,10 @@ import (
 	"io"
 	"sync"
 
-	"github.com/vieitesprefapp/dotfiles/subagent/internal/machines"
-	"github.com/vieitesprefapp/dotfiles/subagent/internal/rex"
-	"github.com/vieitesprefapp/dotfiles/subagent/internal/ssh"
-	"github.com/vieitesprefapp/dotfiles/subagent/internal/state"
+	"subagent/internal/machines"
+	"subagent/internal/rex"
+	"subagent/internal/ssh"
+	"subagent/internal/state"
 )
 
 type hostProbe struct {

@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"syscall"
 	"time"
 )
@@ -16,78 +14,67 @@ const (
 	defaultLockMaxTries     = 240
 )
 
-// Lock serializes concurrent Subagent launches via a directory lock with dead-holder recovery.
+// Lock serializes concurrent Subagent launches with an exclusive flock on one file.
+// The kernel frees the lock automatically if the holder process dies.
 type Lock struct {
-	dir          string
+	path         string
 	pollInterval time.Duration
 	maxTries     int
-	locked       bool
+	file         *os.File
 }
 
-// NewLock creates a Lock under stateHome/lock.
+// NewLock creates a Lock at stateHome/lock.
 func NewLock(stateHome string) *Lock {
 	return &Lock{
-		dir:          filepath.Join(stateHome, "lock"),
+		path:         filepath.Join(stateHome, "lock"),
 		pollInterval: defaultLockPollInterval,
 		maxTries:     defaultLockMaxTries,
 	}
 }
 
-// Acquire takes the lock, removing a stale lock when its holder PID is dead.
+// Acquire opens the lock file and waits up to one minute for an exclusive flock.
 func (l *Lock) Acquire() error {
-	if err := os.MkdirAll(filepath.Dir(l.dir), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(l.path), 0o755); err != nil {
 		return err
 	}
+	f, err := os.OpenFile(l.path, os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return err
+	}
+
 	for tries := 0; ; {
-		err := os.Mkdir(l.dir, 0o755)
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
-			pidData := []byte(strconv.Itoa(os.Getpid()) + "\n")
-			if writeErr := writeFileAtomic(filepath.Join(l.dir, "pid"), pidData); writeErr != nil {
-				_ = os.RemoveAll(l.dir)
-				return writeErr
-			}
-			l.locked = true
+			l.file = f
 			return nil
 		}
-		if !errors.Is(err, os.ErrExist) {
-			return err
-		}
-
-		if pid, ok := readLockPID(filepath.Join(l.dir, "pid")); ok && !processAlive(pid) {
-			_ = os.RemoveAll(l.dir)
+		if errors.Is(err, syscall.EINTR) {
 			continue
 		}
-
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EAGAIN) {
+			_ = f.Close()
+			return err
+		}
 		tries++
 		if tries >= l.maxTries {
-			return fmt.Errorf("another launch has held %s for a minute; remove it if no launch is running", l.dir)
+			_ = f.Close()
+			return fmt.Errorf("another launch has held %s for a minute", l.path)
 		}
 		time.Sleep(l.pollInterval)
 	}
 }
 
-// Release frees the lock if held by this Lock instance.
+// Release unlocks and closes the lock file if held by this Lock instance.
 func (l *Lock) Release() error {
-	if !l.locked {
+	if l.file == nil {
 		return nil
 	}
-	l.locked = false
-	return os.RemoveAll(l.dir)
-}
-
-func readLockPID(path string) (int, bool) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return 0, false
+	f := l.file
+	l.file = nil
+	unlockErr := syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	closeErr := f.Close()
+	if unlockErr != nil {
+		return unlockErr
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil || pid <= 0 {
-		return 0, false
-	}
-	return pid, true
-}
-
-func processAlive(pid int) bool {
-	err := syscall.Kill(pid, 0)
-	return !errors.Is(err, syscall.ESRCH)
+	return closeErr
 }

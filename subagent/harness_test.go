@@ -2,6 +2,8 @@ package subagent_test
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -259,6 +261,10 @@ func (f *fixture) windowsDir() string {
 
 func (f *fixture) seedRecord(fileName string, rec stateRecord) {
 	f.t.Helper()
+	if fileName == "" {
+		sum := sha256.Sum256([]byte(rec.Window))
+		fileName = hex.EncodeToString(sum[:]) + ".json"
+	}
 	if rec.Version == 0 {
 		rec.Version = 1
 	}

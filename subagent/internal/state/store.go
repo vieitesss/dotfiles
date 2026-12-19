@@ -69,31 +69,10 @@ func NewStore(windowsDir string) *Store {
 	return &Store{windowsDir: windowsDir}
 }
 
-// WindowFileName maps a window ID to an injective, filesystem-safe filename.
-// Including the SHA-256 digest prevents collisions across punctuation and
-// case-insensitive filesystems such as APFS.
+// WindowFileName maps a window ID to its SHA-256 hex filename.
 func WindowFileName(windowID string) string {
 	sum := sha256.Sum256([]byte(windowID))
-	digest := hex.EncodeToString(sum[:])
-
-	var prefix strings.Builder
-	for _, r := range strings.ToLower(windowID) {
-		if prefix.Len() >= 32 {
-			break
-		}
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
-			if prefix.Len() == 0 && r == '.' {
-				continue
-			}
-			prefix.WriteRune(r)
-		} else {
-			prefix.WriteByte('_')
-		}
-	}
-	if prefix.Len() == 0 {
-		return "w-" + digest + ".json"
-	}
-	return prefix.String() + "-" + digest + ".json"
+	return hex.EncodeToString(sum[:]) + ".json"
 }
 
 // Write persists rec atomically to its window state file.
@@ -129,26 +108,17 @@ func (s *Store) MarkBriefRead(windowID string) error {
 	return s.Write(rec)
 }
 
-// FindByWindow returns the state record for windowID, checking its canonical path
-// first and falling back to scanning records in the directory.
+// FindByWindow returns the state record at windowID's canonical path.
 func (s *Store) FindByWindow(windowID string) (Record, bool, error) {
 	if windowID == "" {
 		return Record{}, false, nil
 	}
 	canonical := filepath.Join(s.windowsDir, WindowFileName(windowID))
-	if rec, ok := readValidRecord(canonical); ok && rec.Window == windowID {
-		return rec, true, nil
+	rec, ok := readValidRecord(canonical)
+	if !ok || rec.Window != windowID {
+		return Record{}, false, nil
 	}
-	recs, err := s.List()
-	if err != nil {
-		return Record{}, false, err
-	}
-	for _, rec := range recs {
-		if rec.Window == windowID {
-			return rec, true, nil
-		}
-	}
-	return Record{}, false, nil
+	return rec, true, nil
 }
 
 // List returns every valid JSON state record in the windows directory, ignoring

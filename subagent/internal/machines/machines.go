@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/vieitesprefapp/dotfiles/subagent/internal/state"
+	"subagent/internal/state"
 )
 
 // Host describes one [machines.<name>] entry in machines.toml.

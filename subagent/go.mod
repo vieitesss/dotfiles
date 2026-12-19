@@ -1,3 +1,3 @@
-module github.com/vieitesprefapp/dotfiles/subagent
+module subagent
 
 go 1.25
