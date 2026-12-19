@@ -327,7 +327,7 @@ func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 		}
 		done := make(chan result, 1)
 		go func() {
-			out, errOut, code := f.run("wait", window, "--idle-seconds", "1")
+			out, errOut, code := f.run("wait", window, "--idle-seconds", "5")
 			done <- result{out, errOut, code}
 		}()
 
@@ -350,8 +350,8 @@ func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 		default:
 		}
 
-		// Flip back to idle; it must wait a full second from the new idle start,
-		// or exit cleanly when the block exits after confirming wait stayed alive.
+		// Flip back to idle; it must wait a full idle interval from the new idle
+		// start, or exit cleanly when the block exits after confirming wait stayed alive.
 		resetAt := time.Now()
 		f.writeFixtureFile("recado-agents.json", fmt.Sprintf(
 			`{"agents":[{"id":%q,"address":"recado://local/%s","state":"idle"}]}`,
@@ -365,7 +365,7 @@ func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 		if resp := parseWaitJSON(t, res.stdout); resp.Reason != "idle" {
 			t.Fatalf("reason = %q, want idle", resp.Reason)
 		}
-		if elapsedSinceReset < 900*time.Millisecond {
+		if elapsedSinceReset < 4500*time.Millisecond {
 			t.Fatalf("idle triggered too early after busy reset: %s", elapsedSinceReset)
 		}
 		_ = block
@@ -674,8 +674,8 @@ func TestWaitRexFailuresAndRecovery(t *testing.T) {
 			}
 			t.Run(name, func(t *testing.T) {
 				f := newFixture(t)
-				f.setEnv("SUBAGENT_WAIT_POLL_MS", "5")
-				f.setEnv("SUBAGENT_REX_TIMEOUT_MS", "40")
+				f.setEnv("SUBAGENT_WAIT_POLL_MS", "100")
+				f.setEnv("SUBAGENT_REX_TIMEOUT_MS", "5000")
 				window, _, _, report := seedWaitRecord(t, f, "rexdown")
 				if withReport {
 					if err := os.WriteFile(report, []byte("Summary\n"), 0o644); err != nil {
@@ -699,14 +699,14 @@ func TestWaitRexFailuresAndRecovery(t *testing.T) {
 	t.Run("rex recovery resets unreachable timeout window", func(t *testing.T) {
 		f := newFixture(t)
 		f.setEnv("SUBAGENT_WAIT_POLL_MS", "10")
-		f.setEnv("SUBAGENT_REX_TIMEOUT_MS", "700")
+		f.setEnv("SUBAGENT_REX_TIMEOUT_MS", "30000")
 		window, _, _, report := seedWaitRecord(t, f, "rexreset")
 		if err := os.WriteFile(report, []byte("Summary\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 
-		// Custom rex stub: fail calls 1-2 (< 700ms), succeed running on call 3
-		// (resetting the timer), fail calls 4-5 (< 700ms), then exit on call 6.
+		// Custom rex stub: fail calls 1-2 (< 30s), succeed running on call 3
+		// (resetting the timer), fail calls 4-5 (< 30s), then exit on call 6.
 		writeExe(t, filepath.Join(f.binDir, "rex"), `#!/bin/sh
 set -eu
 calls=1

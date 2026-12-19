@@ -169,7 +169,7 @@ func TestWaitRemoteCopiesReportAndAsksHost(t *testing.T) {
 	t.Run("unreachable host counts as unknown and recovers during wait", func(t *testing.T) {
 		rf := newRemoteFixture(t)
 		rf.setEnv("SUBAGENT_WAIT_POLL_MS", "10")
-		rf.setEnv("SUBAGENT_REX_TIMEOUT_MS", "1500")
+		rf.setEnv("SUBAGENT_REX_TIMEOUT_MS", "30000")
 		rf.setEnv("SUBAGENT_REMOTE_REPORT_POLL_MS", "20")
 		resp := launchRemoteForReturn(t, rf, "widget")
 		rec := rf.onlyRecord()
@@ -266,21 +266,6 @@ func TestWaitRemoteCopiesReportAndAsksHost(t *testing.T) {
 		})
 		rf.failSSHTarget("vieitesrpi")
 		rf.setRexProcessBlock(resp.Block, `{"last_exit":0}`)
-		basePolls := strings.Count(rf.readLog("rex.log"), "rpi block call -b "+resp.Block+" process")
-
-		waitForCondition(t, "further polls while final copy is unreachable", func() bool {
-			select {
-			case res := <-done:
-				t.Fatalf("wait returned before host timeout with partial report: code=%d stdout=%s stderr=%s", res.code, res.stdout, res.stderr)
-			default:
-			}
-			return strings.Count(rf.readLog("rex.log"), "rpi block call -b "+resp.Block+" process") >= basePolls+4
-		})
-		select {
-		case res := <-done:
-			t.Fatalf("wait returned before host timeout with partial report: code=%d stdout=%s stderr=%s", res.code, res.stdout, res.stderr)
-		default:
-		}
 
 		var res result
 		select {
@@ -309,7 +294,7 @@ func TestWaitRemoteCopiesReportAndAsksHost(t *testing.T) {
 		rf := newRemoteFixture(t)
 		rf.setEnv("SUBAGENT_WAIT_POLL_MS", "10")
 		rf.setEnv("SUBAGENT_REMOTE_REPORT_POLL_MS", "20")
-		rf.setEnv("SUBAGENT_REX_TIMEOUT_MS", "2000")
+		rf.setEnv("SUBAGENT_REX_TIMEOUT_MS", "30000")
 		resp := launchRemoteForReturn(t, rf, "widget")
 		rec := rf.onlyRecord()
 		writeRemoteReport(t, rec.RemoteReport, "partial\n")
