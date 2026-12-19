@@ -1365,3 +1365,21 @@ func TestLaunchStateRecordStoresPlainStageAndAxis(t *testing.T) {
 		}
 	}
 }
+
+func TestLaunchSucceedsWithBashLockDirectoryPresent(t *testing.T) {
+	f := newFixture(t)
+	bashLockDir := filepath.Join(f.stateDir, "subagent", "lock")
+	if err := os.MkdirAll(bashLockDir, 0o755); err != nil {
+		t.Fatalf("mkdir bash lock dir: %v", err)
+	}
+
+	stdout, stderr, code := f.runWithStdin("Launch alongside bash lock dir.\n",
+		"launch", "--host", "local", "--stage", "build", "--item", "lockdir")
+	if code != 0 {
+		t.Fatalf("launch exit = %d, want 0; stderr:\n%s", code, stderr)
+	}
+	resp := parseLaunchJSON(t, stdout)
+	if resp.Window != "win-1" {
+		t.Fatalf("unexpected window %q", resp.Window)
+	}
+}
