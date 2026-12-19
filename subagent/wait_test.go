@@ -148,6 +148,29 @@ exec "`+orig+`" "$@"
 `)
 }
 
+// wrapStallRestartOnSecondPoll makes the first block call take longer than
+// the 1 s stall timeout, changes editPath on the second call, and prints the
+// report and exit status on the fourth. Polling must stay fast through calls
+// 2 and 3, while a wait that loses the restart stalls on call 3.
+func wrapStallRestartOnSecondPoll(t *testing.T, f *fixture, editPath, report, procFile string) {
+	t.Helper()
+	calls := filepath.Join(f.root, "stall-restart-calls")
+	wrapRexOnBlock(t, f, fmt.Sprintf(`
+calls=1
+[ -f %q ] && calls=$(( $(cat %q) + 1 ))
+printf '%%s\n' "$calls" > %q
+if [ "$calls" -eq 1 ]; then
+    sleep 1
+fi
+if [ "$calls" -eq 2 ]; then
+    printf 'single change\n' >> %q
+fi
+if [ "$calls" -ge 4 ]; then
+    printf 'Done.\n' > %q
+    printf '{"last_exit":0}\n' > %q
+fi`, calls, calls, calls, editPath, report, procFile))
+}
+
 func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 	t.Parallel()
 
@@ -311,7 +334,7 @@ func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 
 	t.Run("idle timer resets when agent becomes busy again", func(t *testing.T) {
 		f := newFixture(t)
-		f.setEnv("SUBAGENT_WAIT_POLL_MS", "20")
+		f.setEnv("SUBAGENT_WAIT_POLL_MS", "100")
 		window, _, name, report := seedWaitRecord(t, f, "idlereset")
 		if err := os.WriteFile(report, []byte("Summary\n"), 0o644); err != nil {
 			t.Fatal(err)
@@ -697,8 +720,8 @@ func TestWaitRexFailuresAndRecovery(t *testing.T) {
 			}
 			t.Run(name, func(t *testing.T) {
 				f := newFixture(t)
-				f.setEnv("SUBAGENT_WAIT_POLL_MS", "100")
-				f.setEnv("SUBAGENT_REX_TIMEOUT_MS", "5000")
+				f.setEnv("SUBAGENT_WAIT_POLL_MS", "10")
+				f.setEnv("SUBAGENT_REX_TIMEOUT_MS", "50")
 				window, _, _, report := seedWaitRecord(t, f, "rexdown")
 				if withReport {
 					if err := os.WriteFile(report, []byte("Summary\n"), 0o644); err != nil {
@@ -722,14 +745,14 @@ func TestWaitRexFailuresAndRecovery(t *testing.T) {
 	t.Run("rex recovery resets unreachable timeout window", func(t *testing.T) {
 		f := newFixture(t)
 		f.setEnv("SUBAGENT_WAIT_POLL_MS", "10")
-		f.setEnv("SUBAGENT_REX_TIMEOUT_MS", "300")
+		f.setEnv("SUBAGENT_REX_TIMEOUT_MS", "100")
 		window, _, _, report := seedWaitRecord(t, f, "rexreset")
 		if err := os.WriteFile(report, []byte("Summary\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 
 		// Custom rex stub: fail call 1, answer running on call 2 after sleeping
-		// past the 300 ms unreachable limit, keep answering on call 3, then
+		// past the 100 ms unreachable limit, keep answering on call 3, then
 		// exit on call 4. Call 2 must reset the unreachable window: without the
 		// reset, call 3 is observed unreachable even though rex answered.
 		writeExe(t, filepath.Join(f.binDir, "rex"), `#!/bin/sh
@@ -746,7 +769,7 @@ case "$calls" in
         exit 1
         ;;
     2)
-        sleep 1
+        sleep 0.3
         printf '{"last_exit":null}\n'
         ;;
     3)
@@ -790,7 +813,7 @@ func TestWaitStallDetectionGitignoreAndTrackedFiles(t *testing.T) {
 
 	t.Run("ignored, node_modules, and .git changes do not hide a stall", func(t *testing.T) {
 		f := newFixture(t)
-		f.setEnv("SUBAGENT_WAIT_POLL_MS", "25")
+		f.setEnv("SUBAGENT_WAIT_POLL_MS", "100")
 		f.setEnv("SUBAGENT_STALL_CHECK_MS", "50")
 		if err := os.WriteFile(filepath.Join(f.repoDir, ".gitignore"), []byte("ignored.log\nignored_dir/\n"), 0o644); err != nil {
 			t.Fatal(err)
@@ -841,8 +864,8 @@ printf 'tick\n' >> %q`, ignoredPath, ignoredDirFile, nmFile, gitStamp))
 
 	t.Run("tracked file that changes prevents stall", func(t *testing.T) {
 		f := newFixture(t)
-		f.setEnv("SUBAGENT_WAIT_POLL_MS", "25")
-		f.setEnv("SUBAGENT_STALL_CHECK_MS", "50")
+		f.setEnv("SUBAGENT_WAIT_POLL_MS", "50")
+		f.setEnv("SUBAGENT_STALL_CHECK_MS", "0")
 		trackedPath := filepath.Join(f.repoDir, "tracked.txt")
 		if err := os.WriteFile(trackedPath, []byte("init\n"), 0o644); err != nil {
 			t.Fatal(err)
@@ -861,18 +884,8 @@ printf 'tick\n' >> %q`, ignoredPath, ignoredDirFile, nmFile, gitStamp))
 
 		window, block, _, report := seedWaitRecord(t, f, "stalltracked")
 
-		polls := filepath.Join(f.root, "tracked-polls")
 		procFile := filepath.Join(f.root, "rex-process-"+block+".json")
-		wrapRexOnBlock(t, f, fmt.Sprintf(`
-count=0
-[ -f %q ] && count=$(cat %q)
-count=$((count + 1))
-printf '%%s\n' "$count" > %q
-printf 'edit %%s\n' "$count" > %q
-if [ "$count" -ge 50 ]; then
-    printf 'Completed after edits.\n' > %q
-    printf '{"last_exit":0}\n' > %q
-fi`, polls, polls, polls, trackedPath, report, procFile))
+		wrapStallRestartOnSecondPoll(t, f, trackedPath, report, procFile)
 
 		stdout, stderr, code := f.run("wait", window, "--stall-seconds", "1")
 		if code != 0 {
@@ -886,8 +899,8 @@ fi`, polls, polls, polls, trackedPath, report, procFile))
 
 	t.Run("force-tracked file matching gitignore prevents stall", func(t *testing.T) {
 		f := newFixture(t)
-		f.setEnv("SUBAGENT_WAIT_POLL_MS", "25")
-		f.setEnv("SUBAGENT_STALL_CHECK_MS", "50")
+		f.setEnv("SUBAGENT_WAIT_POLL_MS", "50")
+		f.setEnv("SUBAGENT_STALL_CHECK_MS", "0")
 		if err := os.WriteFile(filepath.Join(f.repoDir, ".gitignore"), []byte("forced.log\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -912,18 +925,8 @@ fi`, polls, polls, polls, trackedPath, report, procFile))
 
 		window, block, _, report := seedWaitRecord(t, f, "stallforced")
 
-		polls := filepath.Join(f.root, "forced-polls")
 		procFile := filepath.Join(f.root, "rex-process-"+block+".json")
-		wrapRexOnBlock(t, f, fmt.Sprintf(`
-count=0
-[ -f %q ] && count=$(cat %q)
-count=$((count + 1))
-printf '%%s\n' "$count" > %q
-printf 'edit %%s\n' "$count" > %q
-if [ "$count" -ge 50 ]; then
-    printf 'Done.\n' > %q
-    printf '{"last_exit":0}\n' > %q
-fi`, polls, polls, polls, forcedPath, report, procFile))
+		wrapStallRestartOnSecondPoll(t, f, forcedPath, report, procFile)
 
 		stdout, stderr, code := f.run("wait", window, "--stall-seconds", "1")
 		if code != 0 {
@@ -936,7 +939,7 @@ fi`, polls, polls, polls, forcedPath, report, procFile))
 
 	t.Run("non-git worktree skips .git and node_modules and copes with deleted files", func(t *testing.T) {
 		f := newFixture(t)
-		f.setEnv("SUBAGENT_WAIT_POLL_MS", "25")
+		f.setEnv("SUBAGENT_WAIT_POLL_MS", "100")
 		f.setEnv("SUBAGENT_STALL_CHECK_MS", "50")
 
 		nonGitDir := filepath.Join(f.root, "nongit-wt")
@@ -1027,22 +1030,12 @@ rm -f %q`, gitFile, nmFile, ephemeralFile, ephemeralFile))
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
-			f.setEnv("SUBAGENT_WAIT_POLL_MS", "25")
-			f.setEnv("SUBAGENT_STALL_CHECK_MS", "50")
+			f.setEnv("SUBAGENT_WAIT_POLL_MS", "50")
+			f.setEnv("SUBAGENT_STALL_CHECK_MS", "0")
 			work := tc.setup(t, f)
 			window, block, _, report := seedWaitRecord(t, f, "stallnested")
-			polls := filepath.Join(f.root, "nested-polls")
 			procFile := filepath.Join(f.root, "rex-process-"+block+".json")
-			wrapRexOnBlock(t, f, fmt.Sprintf(`
-count=0
-[ -f %q ] && count=$(cat %q)
-count=$((count + 1))
-printf '%%s\n' "$count" > %q
-printf 'edit %%s\n' "$count" >> %q
-if [ "$count" -ge 55 ]; then
-    printf 'Done.\n' > %q
-    printf '{"last_exit":0}\n' > %q
-fi`, polls, polls, polls, work, report, procFile))
+			wrapStallRestartOnSecondPoll(t, f, work, report, procFile)
 
 			stdout, stderr, code := f.run("wait", window, "--stall-seconds", "1")
 			if code != 0 {
@@ -1056,8 +1049,8 @@ fi`, polls, polls, polls, work, report, procFile))
 
 	t.Run("change below a future-dated file prevents stall", func(t *testing.T) {
 		f := newFixture(t)
-		f.setEnv("SUBAGENT_WAIT_POLL_MS", "25")
-		f.setEnv("SUBAGENT_STALL_CHECK_MS", "50")
+		f.setEnv("SUBAGENT_WAIT_POLL_MS", "50")
+		f.setEnv("SUBAGENT_STALL_CHECK_MS", "0")
 		futurePath := filepath.Join(f.repoDir, "from-the-future.txt")
 		if err := os.WriteFile(futurePath, []byte("future\n"), 0o644); err != nil {
 			t.Fatal(err)
@@ -1071,18 +1064,8 @@ fi`, polls, polls, polls, work, report, procFile))
 			t.Fatal(err)
 		}
 		window, block, _, report := seedWaitRecord(t, f, "stallfuture")
-		polls := filepath.Join(f.root, "future-polls")
 		procFile := filepath.Join(f.root, "rex-process-"+block+".json")
-		wrapRexOnBlock(t, f, fmt.Sprintf(`
-count=0
-[ -f %q ] && count=$(cat %q)
-count=$((count + 1))
-printf '%%s\n' "$count" > %q
-printf 'edit %%s\n' "$count" >> %q
-if [ "$count" -ge 55 ]; then
-    printf 'Done.\n' > %q
-    printf '{"last_exit":0}\n' > %q
-fi`, polls, polls, polls, work, report, procFile))
+		wrapStallRestartOnSecondPoll(t, f, work, report, procFile)
 
 		stdout, stderr, code := f.run("wait", window, "--stall-seconds", "1")
 		if code != 0 {
@@ -1095,8 +1078,8 @@ fi`, polls, polls, polls, work, report, procFile))
 
 	t.Run("one file change restarts the stall time", func(t *testing.T) {
 		f := newFixture(t)
-		f.setEnv("SUBAGENT_WAIT_POLL_MS", "25")
-		f.setEnv("SUBAGENT_STALL_CHECK_MS", "50")
+		f.setEnv("SUBAGENT_WAIT_POLL_MS", "50")
+		f.setEnv("SUBAGENT_STALL_CHECK_MS", "0")
 		tracked := filepath.Join(f.repoDir, "tracked.txt")
 		if err := os.WriteFile(tracked, []byte("init\n"), 0o644); err != nil {
 			t.Fatal(err)
@@ -1113,26 +1096,15 @@ fi`, polls, polls, polls, work, report, procFile))
 			t.Fatalf("git commit: %v\n%s", err, out)
 		}
 		window, block, _, report := seedWaitRecord(t, f, "stallrestart")
-		started := filepath.Join(f.root, "restart-started")
 		procFile := filepath.Join(f.root, "rex-process-"+block+".json")
-		wrapRexOnBlock(t, f, fmt.Sprintf(`
-if [ ! -f %q ]; then
-    : > %q
-    (
-        sleep 2
-        printf 'single change\n' >> %q
-        sleep 2
-        printf 'Done.\n' > %q
-        printf '{"last_exit":0}\n' > %q
-    ) </dev/null >/dev/null 2>&1 &
-fi`, started, started, tracked, report, procFile))
+		wrapStallRestartOnSecondPoll(t, f, tracked, report, procFile)
 
-		stdout, stderr, code := f.run("wait", window, "--stall-seconds", "3")
+		stdout, stderr, code := f.run("wait", window, "--stall-seconds", "1")
 		if code != 0 {
 			t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
 		}
 		if resp := parseWaitJSON(t, stdout); resp.Reason != "exited" {
-			t.Fatalf("reason = %q, want exited (file change must restart the 3 s stall time)", resp.Reason)
+			t.Fatalf("reason = %q, want exited (file change must restart the 1 s stall time)", resp.Reason)
 		}
 	})
 
