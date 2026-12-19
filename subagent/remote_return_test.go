@@ -1,6 +1,7 @@
 package subagent_test
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -471,6 +472,44 @@ func TestFetchRemoteSubagent(t *testing.T) {
 		assertContains(t, stderr, "refusing to move it")
 		if got := gitOutput(t, rf.workRepo, "rev-parse", "refs/heads/"+rec.Name); got != base {
 			t.Fatalf("local branch changed to %s, want unchanged %s", got, base)
+		}
+	})
+
+	t.Run("forces C locale for git fetch", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		commitRemoteFile(t, rf.remoteWorktree(rec.Name), "remote.txt", "remote work\n")
+		realGit, err := exec.LookPath("git")
+		if err != nil {
+			t.Fatalf("lookpath git: %v", err)
+		}
+		envLog := filepath.Join(rf.root, "git-env.log")
+		writeExe(t, filepath.Join(rf.binDir, "git"), fmt.Sprintf(
+			"#!/bin/sh\nprintf 'LC_ALL=%%s args=%%s\\n' \"${LC_ALL-<unset>}\" \"$*\" >> %q\nexec %q \"$@\"\n",
+			envLog, realGit))
+		rf.setEnv("LC_ALL", "es_ES.UTF-8")
+
+		_, stderr, code := rf.runInDir(rf.workRepo, "", "fetch", rec.Name)
+		if code != 0 {
+			t.Fatalf("fetch exit = %d, stderr:\n%s", code, stderr)
+		}
+		data, err := os.ReadFile(envLog)
+		if err != nil {
+			t.Fatalf("read git env log: %v", err)
+		}
+		var fetchLine string
+		for _, line := range strings.Split(string(data), "\n") {
+			if strings.Contains(line, " fetch ") {
+				fetchLine = line
+				break
+			}
+		}
+		if fetchLine == "" {
+			t.Fatalf("no git fetch invocation logged:\n%s", data)
+		}
+		if !strings.HasPrefix(fetchLine, "LC_ALL=C ") {
+			t.Fatalf("git fetch env = %q, want LC_ALL=C", fetchLine)
 		}
 	})
 
