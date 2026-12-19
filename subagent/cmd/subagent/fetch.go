@@ -6,9 +6,11 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 
 	"subagent/internal/remote"
 	"subagent/internal/state"
@@ -20,6 +22,8 @@ func runFetch(ctx context.Context, errOut io.Writer, args []string) error {
 	if len(args) != 1 || args[0] == "" || strings.HasPrefix(args[0], "-") {
 		return fmt.Errorf("fetch needs exactly one NAME")
 	}
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	rec, _, ok, err := resolveTarget(state.Open(), args[0])
 	if err != nil {
 		return err
