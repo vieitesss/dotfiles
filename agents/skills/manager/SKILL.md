@@ -276,8 +276,9 @@ itself.
   of a follow-up.
 - Fresh Subagents are for each Stage and for each fix round born from Review
   findings (see Review), never for a follow-up on an unaccepted report.
-- On acceptance, once the evidence checks out, run `subagent close WINDOW`,
-  then launch the next Stage.
+- On acceptance, once the evidence checks out, run `subagent fetch NAME` and
+  merge branch `NAME` into the worktree when the Subagent was remote, then run
+  `subagent close WINDOW` and launch the next Stage.
 
 ## After friction
 

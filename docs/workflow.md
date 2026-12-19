@@ -1,17 +1,18 @@
 # Agent workflow
 
 How a goal moves from the user's request to a changed, reviewed branch. Terms
-are defined in [GLOSSARY.md](../GLOSSARY.md); the decisions behind this shape
-are [ADR 0003](adr/0003-subagent-is-a-stage-instance.md),
-[ADR 0006](adr/0006-manager-always-delegates.md),
-[ADR 0007](adr/0007-bash-launcher-rex-only.md), and
-[ADR 0009](adr/0009-review-quality-axis.md).
+are defined in [GLOSSARY.md](../GLOSSARY.md). The decisions behind this shape
+are [ADR 0006](adr/0006-manager-always-delegates.md),
+[ADR 0009](adr/0009-review-quality-axis.md),
+[ADR 0010](adr/0010-subagents-placed-across-hosts-by-load.md),
+[ADR 0011](adr/0011-subagent-is-a-stage-instance.md), and
+[ADR 0012](adr/0012-one-go-binary-on-rex.md).
 
 ## Flow
 
 Rounded boxes run in the Manager's own session. Hexagons are Subagents: each
 is a fresh session for one Stage of one Work Item, started by
-`subagent launch --stage <stage>` in a local Rex window.
+`subagent launch --stage <stage>` in a Rex window on the Host Placement chooses.
 
 ```mermaid
 flowchart TD
@@ -113,10 +114,11 @@ Defaults the flow leaves implicit:
   Review, Retro) share it.
 - Each Stage's default Model profile (harness, model, and thinking effort for
   builder, writer, or critic) is fixed in the Stage and profile tables of
-  `agents/skills/subagents/scripts/subagent`. The Manager keeps those defaults
+  `subagent/internal/catalog/catalog.go`. The Manager keeps those defaults
   unless the user explicitly asks to override `--harness`, `--model`, or
   `--effort`.
-- The Manager closes a Subagent's window when its report is accepted.
+- When a Subagent's report is accepted, the Manager runs `subagent fetch NAME`
+  and merges branch `NAME` if the Subagent was remote, then closes its window.
 - The Manager asks the user instead of looping when a decision belongs to the
   user, when a remaining finding blocks merge after verification, or when
   reviewers disagree with the spec itself.
@@ -132,7 +134,7 @@ Every Subagent talks only to the Manager; the user talks only to the Manager.
 Sessions hand work over through files: the brief going in on stdin to
 `subagent launch`, the report coming out at
 `.agents/reports/<item>-<stage>[-<axis>].md`, and the diff in the worktree. All messages between the Manager and Subagents
-travel over recado on this machine.
+travel over recado, on this Host or across configured remote Hosts.
 
 ```mermaid
 sequenceDiagram
@@ -152,11 +154,11 @@ sequenceDiagram
     B-->>M: TASK COMPLETE
     M-->>B: follow-up if Verdict rerun fails or INCONCLUSIVE
     B-->>M: TASK COMPLETE
-    M->>B: subagent close WINDOW
+    M->>B: subagent fetch NAME + merge (if remote), then subagent close WINDOW
     M->>R: subagent launch --stage refine (only if Build reshaped an existing module)
     R->>L: write refine report
     R-->>M: TASK COMPLETE
-    M->>R: subagent close WINDOW
+    M->>R: subagent fetch NAME + merge (if remote), then subagent close WINDOW
     M->>V: subagent launch --stage review, one per axis (spec, quality, break)
     V->>L: write findings (break keeps only proven failures)
     V-->>M: TASK COMPLETE
