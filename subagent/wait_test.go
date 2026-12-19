@@ -41,6 +41,11 @@ func launchLocalForWait(t *testing.T, f *fixture, item string) launchResponse {
 
 func seedWaitRecord(t *testing.T, f *fixture, item string) (window, block, name, report string) {
 	t.Helper()
+	return seedWaitRecordInDir(t, f, item, f.repoDir)
+}
+
+func seedWaitRecordInDir(t *testing.T, f *fixture, item, worktree string) (window, block, name, report string) {
+	t.Helper()
 	window = "win-1"
 	block = "blk-1"
 	name = "subagent-build-" + item
@@ -55,12 +60,72 @@ func seedWaitRecord(t *testing.T, f *fixture, item string) (window, block, name,
 		Stage:     "build",
 		Item:      item,
 		Caller:    "recado://local/manager",
-		CWD:       f.repoDir,
+		CWD:       worktree,
 		Host:      "local",
 		Report:    report,
 		BriefRead: true,
 	})
 	return window, block, name, report
+}
+
+func makeInboxJSON(t *testing.T, from, kind, report string) string {
+	t.Helper()
+	payload := struct {
+		Messages []struct {
+			ID       string `json:"id"`
+			Short    string `json:"short"`
+			State    string `json:"state"`
+			Text     string `json:"text"`
+			Envelope struct {
+				V       int               `json:"v"`
+				ID      string            `json:"id"`
+				TS      string            `json:"ts"`
+				From    string            `json:"from"`
+				To      string            `json:"to"`
+				Kind    string            `json:"kind"`
+				Body    string            `json:"body"`
+				ReplyTo string            `json:"reply_to"`
+				Meta    map[string]string `json:"meta"`
+			} `json:"envelope"`
+		} `json:"messages"`
+	}{}
+	msg := struct {
+		ID       string `json:"id"`
+		Short    string `json:"short"`
+		State    string `json:"state"`
+		Text     string `json:"text"`
+		Envelope struct {
+			V       int               `json:"v"`
+			ID      string            `json:"id"`
+			TS      string            `json:"ts"`
+			From    string            `json:"from"`
+			To      string            `json:"to"`
+			Kind    string            `json:"kind"`
+			Body    string            `json:"body"`
+			ReplyTo string            `json:"reply_to"`
+			Meta    map[string]string `json:"meta"`
+		} `json:"envelope"`
+	}{
+		ID:    "01MA0000000000000000000001",
+		Short: "0001",
+		State: "stored",
+		Text:  "[recado] from " + from,
+	}
+	msg.Envelope.V = 1
+	msg.Envelope.ID = msg.ID
+	msg.Envelope.TS = "2026-12-19T12:00:00Z"
+	msg.Envelope.From = from
+	msg.Envelope.To = "recado://local/manager"
+	msg.Envelope.Kind = kind
+	msg.Envelope.Body = "TASK COMPLETE"
+	msg.Envelope.Meta = map[string]string{"report": report}
+	payload.Messages = append(payload.Messages, msg)
+
+	data, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("marshal inbox payload: %v", err)
+	}
+	return string(data)
 }
 
 func waitForCondition(t *testing.T, timeout time.Duration, desc string, cond func() bool) {
@@ -134,23 +199,64 @@ func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 		}
 	})
 
-	t.Run("report exists and inbox complete outranks exited and returns inbox", func(t *testing.T) {
+	t.Run("report exists and inbox complete outranks exited and idle and uses --peek", func(t *testing.T) {
 		f := newFixture(t)
 		launched := launchLocalForWait(t, f, "watch")
 		f.setRexProcessBlock(launched.Block, `{"last_exit":0}`)
 		if err := os.WriteFile(launched.Report, []byte("Summary\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		f.writeFixtureFile("recado-inbox.json", fmt.Sprintf(
-			`{"messages":[{"from":"recado://local/%s","kind":"complete","meta":{"report":%q}}]}`,
-			launched.Name, launched.Report,
+		f.writeFixtureFile("recado-inbox.json", makeInboxJSON(t, "recado://local/"+launched.Name, "complete", launched.Report))
+		f.writeFixtureFile("recado-agents.json", fmt.Sprintf(
+			`{"agents":[{"id":%q,"address":"recado://local/%s","name":"watch","state":"idle"}]}`,
+			launched.Name, launched.Name,
 		))
-		stdout, stderr, code := f.run("wait", launched.Window)
+		stdout, stderr, code := f.run("wait", launched.Window, "--idle-seconds=0")
 		if code != 0 {
 			t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
 		}
 		resp := parseWaitJSON(t, stdout)
 		if resp.Reason != "inbox" {
+			t.Fatalf("reason = %q, want inbox", resp.Reason)
+		}
+		assertContains(t, f.readLog("recado.log"), "inbox --peek --as recado://local/manager --json")
+	})
+
+	t.Run("inbox matches meta.report, handles null messages, and ignores other senders", func(t *testing.T) {
+		f := newFixture(t)
+		window, block, name, report := seedWaitRecord(t, f, "inboxshapes")
+		if err := os.WriteFile(report, []byte("Summary\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		// Null messages and unrelated sender complete message must not trigger inbox;
+		// once exited, wait falls through to exited.
+		f.writeFixtureFile("recado-inbox.json", `{"messages":null}`)
+		f.setRexProcessBlock(block, `{"last_exit":0}`)
+		stdout, stderr, code := f.run("wait", window)
+		if code != 0 {
+			t.Fatalf("wait (null messages) exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		if resp := parseWaitJSON(t, stdout); resp.Reason != "exited" {
+			t.Fatalf("reason = %q, want exited for null messages", resp.Reason)
+		}
+
+		f.writeFixtureFile("recado-inbox.json", makeInboxJSON(t, "recado://local/other-agent", "complete", report))
+		stdout, stderr, code = f.run("wait", window)
+		if code != 0 {
+			t.Fatalf("wait (other sender) exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		if resp := parseWaitJSON(t, stdout); resp.Reason != "exited" {
+			t.Fatalf("reason = %q, want exited for other sender", resp.Reason)
+		}
+
+		// Matching sender with kind=message and matching meta.report returns inbox.
+		f.writeFixtureFile("recado-inbox.json", makeInboxJSON(t, "recado://local/"+name, "message", report))
+		stdout, stderr, code = f.run("wait", window)
+		if code != 0 {
+			t.Fatalf("wait (meta.report) exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		if resp := parseWaitJSON(t, stdout); resp.Reason != "inbox" {
 			t.Fatalf("reason = %q, want inbox", resp.Reason)
 		}
 	})
@@ -162,7 +268,7 @@ func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.writeFixtureFile("recado-agents.json", fmt.Sprintf(
-			`{"agents":[{"name":%q,"address":"recado://local/%s","state":"idle"}]}`,
+			`{"agents":[{"id":%q,"address":"recado://local/%s","name":"watch","state":"idle"}]}`,
 			launched.Name, launched.Name,
 		))
 		stdout, stderr, code := f.run("wait", launched.Window, "--idle-seconds", "1")
@@ -175,15 +281,15 @@ func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 		}
 	})
 
-	t.Run("idle-seconds 0 returns idle immediately", func(t *testing.T) {
+	t.Run("idle-seconds 0 matches by id and returns idle immediately", func(t *testing.T) {
 		f := newFixture(t)
 		window, _, name, report := seedWaitRecord(t, f, "idle0")
 		if err := os.WriteFile(report, []byte("Summary\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		f.writeFixtureFile("recado-agents.json", fmt.Sprintf(
-			`{"agents":[{"name":%q,"address":"recado://local/%s","state":"idle"}]}`,
-			name, name,
+			`{"agents":[{"id":%q,"address":"recado://local/other-addr","name":"other-name","state":"idle"}]}`,
+			name,
 		))
 		stdout, stderr, code := f.run("wait", window, "--idle-seconds=0")
 		if code != 0 {
@@ -193,6 +299,69 @@ func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 		if resp.Reason != "idle" {
 			t.Fatalf("reason = %q, want idle", resp.Reason)
 		}
+	})
+
+	t.Run("idle timer resets when agent becomes busy again", func(t *testing.T) {
+		f := newFixture(t)
+		f.setEnv("SUBAGENT_WAIT_POLL_MS", "20")
+		window, block, name, report := seedWaitRecord(t, f, "idlereset")
+		if err := os.WriteFile(report, []byte("Summary\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		f.writeFixtureFile("recado-agents.json", fmt.Sprintf(
+			`{"agents":[{"id":%q,"address":"recado://local/%s","state":"idle"}]}`,
+			name, name,
+		))
+
+		type result struct {
+			stdout string
+			stderr string
+			code   int
+		}
+		done := make(chan result, 1)
+		go func() {
+			out, errOut, code := f.run("wait", window, "--idle-seconds", "1")
+			done <- result{out, errOut, code}
+		}()
+
+		// Wait until wait has observed idle at least once, then flip busy, then back to idle.
+		waitForCondition(t, 3*time.Second, "initial agents --json query", func() bool {
+			return strings.Contains(f.readLog("recado.log"), "agents --json")
+		})
+		f.writeFixtureFile("recado-agents.json", fmt.Sprintf(
+			`{"agents":[{"id":%q,"address":"recado://local/%s","state":"busy"}]}`,
+			name, name,
+		))
+		callsAtBusy := strings.Count(f.readLog("recado.log"), "agents --json")
+		waitForCondition(t, 3*time.Second, "wait to observe busy state", func() bool {
+			return strings.Count(f.readLog("recado.log"), "agents --json") >= callsAtBusy+2
+		})
+
+		select {
+		case res := <-done:
+			t.Fatalf("wait exited before idle timer reset: code=%d stdout=%s stderr=%s", res.code, res.stdout, res.stderr)
+		default:
+		}
+
+		// Flip back to idle; it must wait a full second from the new idle start,
+		// or exit cleanly when the block exits after confirming wait stayed alive.
+		resetAt := time.Now()
+		f.writeFixtureFile("recado-agents.json", fmt.Sprintf(
+			`{"agents":[{"id":%q,"address":"recado://local/%s","state":"idle"}]}`,
+			name, name,
+		))
+		res := <-done
+		elapsedSinceReset := time.Since(resetAt)
+		if res.code != 0 {
+			t.Fatalf("wait exit = %d, want 0; stderr:\n%s", res.code, res.stderr)
+		}
+		if resp := parseWaitJSON(t, res.stdout); resp.Reason != "idle" {
+			t.Fatalf("reason = %q, want idle", resp.Reason)
+		}
+		if elapsedSinceReset < 900*time.Millisecond {
+			t.Fatalf("idle triggered too early after busy reset: %s", elapsedSinceReset)
+		}
+		_ = block
 	})
 }
 
@@ -216,6 +385,21 @@ func TestWaitHarnessErrors(t *testing.T) {
 		}
 		if resp.Name != name {
 			t.Fatalf("name = %q, want %q", resp.Name, name)
+		}
+	})
+
+	t.Run("harness error outranks exited without report", func(t *testing.T) {
+		f := newFixture(t)
+		window, block, _, _ := seedWaitRecord(t, f, "watch")
+		f.setRexProcessBlock(block, `{"last_exit":0}`)
+		f.writeFixtureFile("rex-capture", "quota has been exceeded. Please try again later.\n")
+		stdout, stderr, code := f.run("wait", window)
+		if code != 0 {
+			t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		resp := parseWaitJSON(t, stdout)
+		if resp.Reason != "harness-error" {
+			t.Fatalf("reason = %q, want harness-error", resp.Reason)
 		}
 	})
 
@@ -387,10 +571,7 @@ func TestWaitEnvProblemsCounting(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
 			window, _, name, report := seedWaitRecord(t, f, "env")
-			f.writeFixtureFile("recado-inbox.json", fmt.Sprintf(
-				`{"messages":[{"from":"recado://local/%s","kind":"complete","meta":{"report":%q}}]}`,
-				name, report,
-			))
+			f.writeFixtureFile("recado-inbox.json", makeInboxJSON(t, "recado://local/"+name, "complete", report))
 			if err := os.WriteFile(report, []byte(tc.body), 0o644); err != nil {
 				t.Fatal(err)
 			}
@@ -406,7 +587,7 @@ func TestWaitEnvProblemsCounting(t *testing.T) {
 	}
 }
 
-func TestWaitSingleFailedRexCallKeepsPolling(t *testing.T) {
+func TestWaitRexFailuresAndRecovery(t *testing.T) {
 	t.Parallel()
 
 	t.Run("single rex failure without report keeps polling until report and exit", func(t *testing.T) {
@@ -478,6 +659,79 @@ func TestWaitSingleFailedRexCallKeepsPolling(t *testing.T) {
 		}
 	})
 
+	t.Run("gives up after rex stays unreachable for SUBAGENT_REX_TIMEOUT_MS", func(t *testing.T) {
+		for _, withReport := range []bool{false, true} {
+			name := "without_report"
+			if withReport {
+				name = "with_report"
+			}
+			t.Run(name, func(t *testing.T) {
+				f := newFixture(t)
+				f.setEnv("SUBAGENT_WAIT_POLL_MS", "5")
+				f.setEnv("SUBAGENT_REX_TIMEOUT_MS", "40")
+				window, _, _, report := seedWaitRecord(t, f, "rexdown")
+				if withReport {
+					if err := os.WriteFile(report, []byte("Summary\n"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				f.failRexServer("local")
+
+				stdout, stderr, code := f.run("wait", window)
+				if code == 0 {
+					t.Fatalf("expected non-zero exit when rex stays unreachable; stdout:\n%s", stdout)
+				}
+				assertContains(t, stderr, "rex unreachable")
+				if strings.Count(f.readLog("rex.log"), "block call") < 2 {
+					t.Fatalf("expected multiple polls before giving up, got:\n%s", f.readLog("rex.log"))
+				}
+			})
+		}
+	})
+
+	t.Run("rex recovery resets unreachable timeout window", func(t *testing.T) {
+		f := newFixture(t)
+		f.setEnv("SUBAGENT_WAIT_POLL_MS", "10")
+		f.setEnv("SUBAGENT_REX_TIMEOUT_MS", "700")
+		window, _, _, report := seedWaitRecord(t, f, "rexreset")
+		if err := os.WriteFile(report, []byte("Summary\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		// Custom rex stub: fail calls 1-2 (< 700ms), succeed running on call 3
+		// (resetting the timer), fail calls 4-5 (< 700ms), then exit on call 6.
+		writeExe(t, filepath.Join(f.binDir, "rex"), `#!/bin/sh
+set -eu
+calls=1
+if [ -f "$FIXTURE_DIR/rex-seq" ]; then
+    calls=$(($(cat "$FIXTURE_DIR/rex-seq") + 1))
+fi
+printf '%s\n' "$calls" > "$FIXTURE_DIR/rex-seq"
+printf 'call=%s %s\n' "$calls" "$*" >> "$FIXTURE_DIR/rex.log"
+case "$calls" in
+    1|2|4|5)
+        printf 'Error: rex daemon unreachable\n' >&2
+        exit 1
+        ;;
+    3)
+        printf '{"last_exit":null}\n'
+        ;;
+    *)
+        printf '{"last_exit":0}\n'
+        ;;
+esac
+`)
+
+		stdout, stderr, code := f.run("wait", window)
+		if code != 0 {
+			t.Fatalf("wait exit = %d, want 0 (recovery should reset timeout); stderr:\n%s\nrex.log:\n%s", code, stderr, f.readLog("rex.log"))
+		}
+		resp := parseWaitJSON(t, stdout)
+		if resp.Reason != "exited" {
+			t.Fatalf("reason = %q, want exited", resp.Reason)
+		}
+	})
+
 	t.Run("block gone error from rex is treated as exited", func(t *testing.T) {
 		f := newFixture(t)
 		window, block, _, report := seedWaitRecord(t, f, "gone")
@@ -499,11 +753,11 @@ func TestWaitSingleFailedRexCallKeepsPolling(t *testing.T) {
 func TestWaitStallDetectionGitignoreAndTrackedFiles(t *testing.T) {
 	t.Parallel()
 
-	t.Run("file ignored by git that keeps changing does not hide a stall", func(t *testing.T) {
+	t.Run("ignored, node_modules, and .git changes do not hide a stall", func(t *testing.T) {
 		f := newFixture(t)
 		f.setEnv("SUBAGENT_WAIT_POLL_MS", "25")
 		f.setEnv("SUBAGENT_STALL_CHECK_MS", "50")
-		if err := os.WriteFile(filepath.Join(f.repoDir, ".gitignore"), []byte("ignored.log\n"), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(f.repoDir, ".gitignore"), []byte("ignored.log\nignored_dir/\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(filepath.Join(f.repoDir, "tracked.txt"), []byte("hello\n"), 0o644); err != nil {
@@ -520,6 +774,12 @@ func TestWaitStallDetectionGitignoreAndTrackedFiles(t *testing.T) {
 		).CombinedOutput(); err != nil {
 			t.Fatalf("git commit: %v\n%s", err, out)
 		}
+		if err := os.MkdirAll(filepath.Join(f.repoDir, "ignored_dir"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(f.repoDir, "node_modules", "pkg"), 0o755); err != nil {
+			t.Fatal(err)
+		}
 
 		window, _, _, _ := seedWaitRecord(t, f, "stallignored")
 
@@ -528,9 +788,16 @@ func TestWaitStallDetectionGitignoreAndTrackedFiles(t *testing.T) {
 		go func() {
 			defer close(writerDone)
 			ignoredPath := filepath.Join(f.repoDir, "ignored.log")
+			ignoredDirFile := filepath.Join(f.repoDir, "ignored_dir", "out.log")
+			nmFile := filepath.Join(f.repoDir, "node_modules", "pkg", "index.js")
+			gitStamp := filepath.Join(f.repoDir, ".git", "test-stamp")
 			i := 0
 			for {
-				_ = os.WriteFile(ignoredPath, []byte(fmt.Sprintf("tick %d\n", i)), 0o644)
+				data := []byte(fmt.Sprintf("tick %d\n", i))
+				_ = os.WriteFile(ignoredPath, data, 0o644)
+				_ = os.WriteFile(ignoredDirFile, data, 0o644)
+				_ = os.WriteFile(nmFile, data, 0o644)
+				_ = os.WriteFile(gitStamp, data, 0o644)
 				i++
 				select {
 				case <-stop:
@@ -616,6 +883,129 @@ func TestWaitStallDetectionGitignoreAndTrackedFiles(t *testing.T) {
 		resp := parseWaitJSON(t, res.stdout)
 		if resp.Reason != "exited" {
 			t.Fatalf("reason = %q, want exited", resp.Reason)
+		}
+	})
+
+	t.Run("force-tracked file matching gitignore prevents stall", func(t *testing.T) {
+		f := newFixture(t)
+		f.setEnv("SUBAGENT_WAIT_POLL_MS", "25")
+		f.setEnv("SUBAGENT_STALL_CHECK_MS", "50")
+		if err := os.WriteFile(filepath.Join(f.repoDir, ".gitignore"), []byte("forced.log\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		forcedPath := filepath.Join(f.repoDir, "forced.log")
+		if err := os.WriteFile(forcedPath, []byte("init\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command("git", "-C", f.repoDir, "add", ".gitignore").CombinedOutput(); err != nil {
+			t.Fatalf("git add .gitignore: %v\n%s", err, out)
+		}
+		if out, err := exec.Command("git", "-C", f.repoDir, "add", "-f", "forced.log").CombinedOutput(); err != nil {
+			t.Fatalf("git add -f forced.log: %v\n%s", err, out)
+		}
+		if out, err := exec.Command(
+			"git", "-C", f.repoDir,
+			"-c", "user.email=subagent@test",
+			"-c", "user.name=subagent",
+			"commit", "-q", "-m", "add forced file",
+		).CombinedOutput(); err != nil {
+			t.Fatalf("git commit: %v\n%s", err, out)
+		}
+
+		window, block, _, report := seedWaitRecord(t, f, "stallforced")
+
+		type result struct {
+			stdout string
+			stderr string
+			code   int
+		}
+		done := make(chan result, 1)
+		go func() {
+			out, errOut, code := f.run("wait", window, "--stall-seconds", "1")
+			done <- result{out, errOut, code}
+		}()
+
+		waitForCondition(t, 3*time.Second, "first block poll in rex.log", func() bool {
+			return strings.Contains(f.readLog("rex.log"), "block call -b "+block+" process")
+		})
+
+		activeStart := time.Now()
+		i := 0
+		for time.Since(activeStart) < 1250*time.Millisecond {
+			if err := os.WriteFile(forcedPath, []byte(fmt.Sprintf("edit %d\n", i)), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			i++
+			select {
+			case res := <-done:
+				t.Fatalf("wait exited early while force-tracked file kept changing: code=%d stdout=%s stderr=%s", res.code, res.stdout, res.stderr)
+			case <-time.After(30 * time.Millisecond):
+			}
+		}
+
+		if err := os.WriteFile(report, []byte("Done.\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		f.setRexProcessBlock(block, `{"last_exit":0}`)
+
+		res := <-done
+		if res.code != 0 {
+			t.Fatalf("wait exit = %d, want 0; stderr:\n%s", res.code, res.stderr)
+		}
+		if resp := parseWaitJSON(t, res.stdout); resp.Reason != "exited" {
+			t.Fatalf("reason = %q, want exited", resp.Reason)
+		}
+	})
+
+	t.Run("non-git worktree skips .git and node_modules and copes with deleted files", func(t *testing.T) {
+		f := newFixture(t)
+		f.setEnv("SUBAGENT_WAIT_POLL_MS", "25")
+		f.setEnv("SUBAGENT_STALL_CHECK_MS", "50")
+
+		nonGitDir := filepath.Join(f.root, "nongit-wt")
+		for _, sub := range []string{".git", "node_modules/pkg", "ephemeral"} {
+			if err := os.MkdirAll(filepath.Join(nonGitDir, sub), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(nonGitDir, "main.txt"), []byte("keep\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		window, _, _, _ := seedWaitRecordInDir(t, f, "nongit", nonGitDir)
+
+		stop := make(chan struct{})
+		writerDone := make(chan struct{})
+		go func() {
+			defer close(writerDone)
+			gitFile := filepath.Join(nonGitDir, ".git", "index")
+			nmFile := filepath.Join(nonGitDir, "node_modules", "pkg", "x.js")
+			ephemeralFile := filepath.Join(nonGitDir, "ephemeral", "tmp.txt")
+			i := 0
+			for {
+				data := []byte(fmt.Sprintf("tick %d\n", i))
+				_ = os.WriteFile(gitFile, data, 0o644)
+				_ = os.WriteFile(nmFile, data, 0o644)
+				_ = os.WriteFile(ephemeralFile, data, 0o644)
+				_ = os.Remove(ephemeralFile)
+				i++
+				select {
+				case <-stop:
+					return
+				case <-time.After(15 * time.Millisecond):
+				}
+			}
+		}()
+
+		stdout, stderr, code := f.run("wait", window, "--stall-seconds", "1")
+		close(stop)
+		<-writerDone
+
+		if code != 0 {
+			t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		if resp := parseWaitJSON(t, stdout); resp.Reason != "stalled" {
+			t.Fatalf("reason = %q, want stalled", resp.Reason)
 		}
 	})
 

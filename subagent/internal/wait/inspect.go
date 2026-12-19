@@ -21,6 +21,27 @@ var harnessErrorPattern = regexp.MustCompile(
 	`(?i)^[[:space:]]*(quota (has been exceeded|exceeded|exhausted)|do you trust (this folder|the files in this folder)|(error|api error)[: ].*(quota|rate.?limit|usage limit|insufficient_quota|overloaded|network error|fetch failed|econnreset|etimedout|server error|service unavailable|invalid api key|unauthori[sz]ed|forbidden))`,
 )
 
+type inboxResponse struct {
+	Messages []struct {
+		Envelope struct {
+			From string `json:"from"`
+			Kind string `json:"kind"`
+			Meta struct {
+				Report string `json:"report"`
+			} `json:"meta"`
+		} `json:"envelope"`
+	} `json:"messages"`
+}
+
+type agentsResponse struct {
+	Agents []struct {
+		ID      string `json:"id"`
+		Address string `json:"address"`
+		Name    string `json:"name"`
+		State   string `json:"state"`
+	} `json:"agents"`
+}
+
 // HarnessErrorLine returns the first matching harness error line within the last
 // HarnessErrorLines lines of screenText, or empty string when none matches.
 func HarnessErrorLine(screenText string) string {
@@ -48,11 +69,10 @@ func EnvProblems(reportPath string) int {
 	if err != nil {
 		return 0
 	}
-	return CountEnvProblems(string(data))
+	return countEnvProblems(string(data))
 }
 
-// CountEnvProblems counts non-empty problem lines under "## Environment problems".
-func CountEnvProblems(content string) int {
+func countEnvProblems(content string) int {
 	normalized := strings.ReplaceAll(content, "\r\n", "\n")
 	lines := strings.Split(normalized, "\n")
 	count := 0
@@ -82,39 +102,28 @@ func CountEnvProblems(content string) int {
 	return count
 }
 
-// QueryInboxComplete checks `recado inbox --as <caller> --json` for a completion
-// message from name or referencing report.
+// QueryInboxComplete checks `recado inbox --peek --as <caller> --json` for a
+// completion message from name or referencing report without claiming messages.
 func QueryInboxComplete(ctx context.Context, caller, name, report string) bool {
-	out, err := exec.CommandContext(ctx, "recado", "inbox", "--as", caller, "--json").Output()
+	out, err := exec.CommandContext(ctx, "recado", "inbox", "--peek", "--as", caller, "--json").Output()
 	if err != nil || len(bytes.TrimSpace(out)) == 0 {
 		return false
 	}
-	return InboxComplete(out, name, report)
+	return inboxComplete(out, name, report)
 }
 
-// InboxComplete reports whether JSON output from `recado inbox` contains a
-// completion message from name or for report.
-func InboxComplete(raw []byte, name, report string) bool {
-	items, ok := decodeJSONList(raw, "messages")
-	if !ok {
+func inboxComplete(raw []byte, name, report string) bool {
+	var resp inboxResponse
+	if err := json.Unmarshal(raw, &resp); err != nil {
 		return false
 	}
-	for _, m := range items {
-		sender := stringField(m, "from")
-		if sender == "" {
-			sender = stringField(m, "sender")
-		}
-		fromName := stringField(m, "from_name")
-		if !(sender == name || strings.HasSuffix(sender, "/"+name) || fromName == name) {
+	for _, msg := range resp.Messages {
+		from := msg.Envelope.From
+		if from != name && !strings.HasSuffix(from, "/"+name) {
 			continue
 		}
-		if stringField(m, "kind") == "complete" {
+		if msg.Envelope.Kind == "complete" || (report != "" && msg.Envelope.Meta.Report == report) {
 			return true
-		}
-		if meta, ok := m["meta"].(map[string]any); ok {
-			if report != "" && stringField(meta, "report") == report {
-				return true
-			}
 		}
 	}
 	return false
@@ -126,59 +135,20 @@ func QueryAgentIdle(ctx context.Context, name string) bool {
 	if err != nil || len(bytes.TrimSpace(out)) == 0 {
 		return false
 	}
-	return AgentIdle(out, name)
+	return agentIdle(out, name)
 }
 
-// AgentIdle reports whether JSON output from `recado agents` marks name as idle.
-func AgentIdle(raw []byte, name string) bool {
-	items, ok := decodeJSONList(raw, "agents")
-	if !ok {
+func agentIdle(raw []byte, name string) bool {
+	var resp agentsResponse
+	if err := json.Unmarshal(raw, &resp); err != nil {
 		return false
 	}
-	for _, a := range items {
-		addr := stringField(a, "address")
-		aname := stringField(a, "name")
-		if (aname == name || addr == name || strings.HasSuffix(addr, "/"+name)) && stringField(a, "state") == "idle" {
+	for _, a := range resp.Agents {
+		if (a.Name == name || a.ID == name || a.Address == name || strings.HasSuffix(a.Address, "/"+name)) && a.State == "idle" {
 			return true
 		}
 	}
 	return false
-}
-
-func decodeJSONList(raw []byte, wrapperKey string) ([]map[string]any, bool) {
-	var top any
-	if err := json.Unmarshal(raw, &top); err != nil {
-		return nil, false
-	}
-	var list []any
-	switch v := top.(type) {
-	case map[string]any:
-		arr, _ := v[wrapperKey].([]any)
-		list = arr
-	case []any:
-		list = v
-	default:
-		return nil, false
-	}
-	items := make([]map[string]any, 0, len(list))
-	for _, elem := range list {
-		if m, ok := elem.(map[string]any); ok {
-			items = append(items, m)
-		}
-	}
-	return items, true
-}
-
-func stringField(m map[string]any, key string) string {
-	v, ok := m[key]
-	if !ok || v == nil {
-		return ""
-	}
-	s, ok := v.(string)
-	if ok {
-		return s
-	}
-	return ""
 }
 
 // LatestWorktreeChange returns the newest modification time among non-ignored

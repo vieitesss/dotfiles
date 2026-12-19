@@ -120,6 +120,7 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 
 	pollInterval := time.Duration(envNonNegInt("SUBAGENT_WAIT_POLL_MS", 2000)) * time.Millisecond
 	stallCheckInterval := time.Duration(envNonNegInt("SUBAGENT_STALL_CHECK_MS", 30000)) * time.Millisecond
+	rexUnreachableTimeout := time.Duration(envNonNegInt("SUBAGENT_REX_TIMEOUT_MS", 60000)) * time.Millisecond
 
 	hasWorktree := false
 	if opts.stallSeconds > 0 && rec.CWD != "" {
@@ -145,7 +146,7 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 		Report:                rec.Report,
 		IdleTimeout:           time.Duration(opts.idleSeconds) * time.Second,
 		StallTimeout:          time.Duration(opts.stallSeconds) * time.Second,
-		RexUnreachableTimeout: 60 * time.Second,
+		RexUnreachableTimeout: rexUnreachableTimeout,
 		HasWorktree:           hasWorktree,
 	}
 

@@ -405,6 +405,17 @@ case "${1:-}" in
         fi
         ;;
     inbox)
+        has_peek=0
+        for arg in "$@"; do
+            if [ "$arg" = "--peek" ]; then
+                has_peek=1
+                break
+            fi
+        done
+        if [ "$has_peek" -eq 0 ]; then
+            printf 'error: recado inbox called without --peek\n' >&2
+            exit 1
+        fi
         if [ -f "$FIXTURE_DIR/recado-inbox-fail" ]; then
             exit 1
         fi
@@ -601,6 +612,7 @@ func writeTemplateExe(path, content string) {
 
 func writeExe(t *testing.T, path, content string) {
 	t.Helper()
+	_ = os.Remove(path)
 	if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
 		t.Fatalf("write stub %s: %v", path, err)
 	}
