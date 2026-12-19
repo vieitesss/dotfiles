@@ -27,9 +27,27 @@ var (
 	templateSkillsDir         string
 )
 
+// gitMaintenanceOffEnv disables detached git auto maintenance so it cannot
+// race template copies or t.TempDir cleanup. TestMain sets it in the process
+// environment for direct git commands; buildEnv passes it to fixture commands.
+var gitMaintenanceOffEnv = []string{
+	"GIT_CONFIG_COUNT=2",
+	"GIT_CONFIG_KEY_0=maintenance.auto",
+	"GIT_CONFIG_VALUE_0=false",
+	"GIT_CONFIG_KEY_1=gc.auto",
+	"GIT_CONFIG_VALUE_1=0",
+}
+
 func TestMain(m *testing.M) {
 	if os.Getenv("SUBAGENT_TEST_HOLD_LOCK") == "1" {
 		os.Exit(m.Run())
+	}
+	for _, kv := range gitMaintenanceOffEnv {
+		key, value, _ := strings.Cut(kv, "=")
+		if err := os.Setenv(key, value); err != nil {
+			fmt.Fprintf(os.Stderr, "set %s: %v\n", key, err)
+			os.Exit(1)
+		}
 	}
 
 	tmpDir, err := os.MkdirTemp("", "subagent-test-bin-*")
@@ -938,11 +956,11 @@ func (f *fixture) writeFixtureFile(name, content string) {
 }
 
 func (f *fixture) buildEnv() []string {
-	env := make([]string, 0, len(f.env))
+	env := make([]string, 0, len(f.env)+len(gitMaintenanceOffEnv))
 	for k, v := range f.env {
 		env = append(env, k+"="+v)
 	}
-	return env
+	return append(env, gitMaintenanceOffEnv...)
 }
 
 func (f *fixture) windowsDir() string {
