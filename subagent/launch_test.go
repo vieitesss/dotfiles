@@ -1078,6 +1078,25 @@ func TestLaunchStartupDeathAndTimings(t *testing.T) {
 		assertContains(t, stderr, "window win-1 is left open")
 	})
 
+	t.Run("early death removes unread prompt file", func(t *testing.T) {
+		f := newFixture(t)
+		f.writeFixtureFile("rex-skip-child", "1")
+		f.setRexProcessServer("local", `{"last_exit":1}`)
+		_, stderr, code := f.runWithStdin("Crash before reading brief.\n",
+			"launch", "--host", "local", "--stage", "build", "--item", "early-death")
+		if code == 0 {
+			t.Fatalf("expected non-zero exit")
+		}
+		assertContains(t, stderr, "agent start failed")
+		tmpEntries, err := os.ReadDir(f.tmpDir)
+		if err != nil {
+			t.Fatalf("readdir tmpdir: %v", err)
+		}
+		if len(tmpEntries) > 0 {
+			t.Fatalf("early death left prompt file in TMPDIR: %v", tmpEntries)
+		}
+	})
+
 	t.Run("SUBAGENT_STARTUP_POLLS controls poll count", func(t *testing.T) {
 		f := newFixture(t)
 		f.setEnv("SUBAGENT_STARTUP_POLLS", "3")
@@ -1787,4 +1806,92 @@ func TestLaunchSucceedsWithBashLockDirectoryPresent(t *testing.T) {
 	if resp.Window != "win-1" {
 		t.Fatalf("unexpected window %q", resp.Window)
 	}
+}
+
+func TestLaunchTagEscapingInRecadoCommands(t *testing.T) {
+	f := newFixture(t)
+	item := "a\"b$c`d\\e"
+	stdout, stderr, code := f.runWithStdin("Check tag escaping.\n",
+		"launch", "--host", "local", "--stage", "build", "--item", item)
+	if code != 0 {
+		t.Fatalf("launch exit = %d, want 0; stderr:\n%s", code, stderr)
+	}
+	resp := parseLaunchJSON(t, stdout)
+	prompt := f.readLog("prompt.md")
+
+	wantRawTag := "[" + resp.Name + " · " + item + " · build]"
+	assertContains(t, prompt, wantRawTag)
+
+	wantEscapedTag := `[` + resp.Name + ` · a\"b\$c\` + "`" + `d\\e · build]`
+	var foundSend, foundAsk bool
+	for _, line := range strings.Split(prompt, "\n") {
+		if strings.HasPrefix(line, `recado send "$RECADO_MANAGER" --kind complete`) {
+			foundSend = true
+			assertContains(t, line, `"`+wantEscapedTag+` TASK COMPLETE: <one line>"`)
+		}
+		if strings.HasPrefix(line, `recado ask "$RECADO_MANAGER"`) {
+			foundAsk = true
+			assertContains(t, line, `"`+wantEscapedTag+` QUESTION: <question>"`)
+		}
+	}
+	if !foundSend || !foundAsk {
+		t.Fatalf("missing recado commands in prompt (send=%v ask=%v):\n%s", foundSend, foundAsk, prompt)
+	}
+}
+
+func TestLaunchRefineRunsStagesProfile(t *testing.T) {
+	f := newFixture(t)
+	stagesOut, stagesErr, stagesCode := f.run("stages")
+	if stagesCode != 0 {
+		t.Fatalf("stages exit = %d, stderr:\n%s", stagesCode, stagesErr)
+	}
+	var wantHarness, wantModel, wantEffort string
+	for _, line := range strings.Split(strings.TrimSuffix(stagesOut, "\n"), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 7 && fields[0] == "refine" && fields[1] == "harness" && fields[3] == "model" && fields[5] == "effort" {
+			wantHarness = fields[2]
+			wantModel = fields[4]
+			wantEffort = fields[6]
+			break
+		}
+	}
+	if wantHarness == "" || wantModel == "" || wantEffort == "" {
+		t.Fatalf("could not parse refine row from stages output:\n%s", stagesOut)
+	}
+
+	_, stderr, code := f.runWithStdin("Refine the code.\n",
+		"launch", "--host", "local", "--stage", "refine", "--item", "ref-prof")
+	if code != 0 {
+		t.Fatalf("launch exit = %d, stderr:\n%s", code, stderr)
+	}
+	assertContains(t, stderr, fmt.Sprintf("harness %s model %s effort %s", wantHarness, wantModel, wantEffort))
+	assertContains(t, f.readLog(wantHarness+".log"), "--model="+wantModel)
+}
+
+func TestLaunchRelativeXDGStateHomeWritesUnderHome(t *testing.T) {
+	f := newFixture(t)
+	f.setEnv("XDG_STATE_HOME", "relative/state")
+
+	stdout, stderr, code := f.runWithStdin("Relative XDG.\n",
+		"launch", "--host", "local", "--stage", "build", "--item", "rel-xdg")
+	if code != 0 {
+		t.Fatalf("launch exit = %d, stderr:\n%s", code, stderr)
+	}
+	resp := parseLaunchJSON(t, stdout)
+
+	if _, err := os.Stat(filepath.Join(f.repoDir, "relative")); !os.IsNotExist(err) {
+		t.Fatalf("relative XDG_STATE_HOME created directory under cwd: %v", err)
+	}
+	entries, err := os.ReadDir(f.windowsDir())
+	if err != nil {
+		t.Fatalf("readdir HOME windows dir %s: %v", f.windowsDir(), err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("expected 1 state record under %s, got %d: %v", f.windowsDir(), len(entries), entries)
+	}
+	lsOut, lsErr, lsCode := f.run("ls")
+	if lsCode != 0 {
+		t.Fatalf("ls exit = %d, stderr:\n%s", lsCode, lsErr)
+	}
+	assertContains(t, lsOut, resp.Name)
 }
