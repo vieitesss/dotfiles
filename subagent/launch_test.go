@@ -895,9 +895,7 @@ func TestLaunchWorktreeCWDAndHook(t *testing.T) {
 		}
 		assertContains(t, stderr, "worktree setup failed ("+hookPath+") in "+wtDir+" (exit 7)")
 		assertContains(t, stderr, "hook dependency missing")
-		if f.readLog("rex.log") != "" {
-			t.Fatalf("rex should not be called when hook fails")
-		}
+		assertNotContains(t, f.readLog("rex.log"), "window")
 	})
 
 	t.Run("hook runs after preflight and outside lock", func(t *testing.T) {

@@ -226,10 +226,6 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		return err
 	}
 
-	if err := runWorktreeSetup(ctx, cwd, mainDir); err != nil {
-		return err
-	}
-
 	rexClient, err := rex.Find()
 	if err != nil {
 		return err
@@ -246,6 +242,10 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	}
 	manager, err := recadoWhoami(ctx)
 	if err != nil {
+		return err
+	}
+
+	if err := runWorktreeSetup(ctx, cwd, mainDir); err != nil {
 		return err
 	}
 
@@ -686,17 +686,31 @@ func runWorktreeSetup(ctx context.Context, cwd, mainDir string) error {
 			return nil
 		}
 	}
+	outFile, err := os.CreateTemp("", "subagent-worktree-setup-*")
+	if err != nil {
+		return fmt.Errorf("create worktree setup log: %w", err)
+	}
+	outPath := outFile.Name()
+	defer func() {
+		_ = outFile.Close()
+		_ = os.Remove(outPath)
+	}()
+
 	cmd := exec.CommandContext(ctx, hook)
 	cmd.Dir = cwd
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		exitCode := 1
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			exitCode = exitErr.ExitCode()
-		}
+	cmd.Stdout = outFile
+	cmd.Stderr = outFile
+	if err := cmd.Run(); err != nil {
+		out, _ := os.ReadFile(outPath)
 		trimmed := strings.TrimRight(string(out), "\n")
-		return fmt.Errorf("worktree setup failed (%s) in %s (exit %d):\n%s", hook, cwd, exitCode, trimmed)
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() >= 0 {
+			return fmt.Errorf("worktree setup failed (%s) in %s (exit %d):\n%s", hook, cwd, exitErr.ExitCode(), trimmed)
+		}
+		if trimmed == "" {
+			return fmt.Errorf("worktree setup failed (%s) in %s: %w", hook, cwd, err)
+		}
+		return fmt.Errorf("worktree setup failed (%s) in %s (%v):\n%s", hook, cwd, err, trimmed)
 	}
 	return nil
 }
