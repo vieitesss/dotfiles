@@ -24,7 +24,7 @@ func runClose(ctx context.Context, errOut io.Writer, args []string) (int, error)
 	}
 	target := args[0]
 
-	rec, statePath, ok, err := resolveTarget(state.DefaultStore(), target)
+	rec, statePath, ok, err := resolveTarget(state.Open(), target)
 	if err != nil {
 		return 1, err
 	}

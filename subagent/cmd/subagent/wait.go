@@ -103,7 +103,7 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 		return err
 	}
 
-	store := state.DefaultStore()
+	store := state.Open()
 	rec, _, ok, err := resolveTarget(store, opts.target)
 	if err != nil {
 		return err

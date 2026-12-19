@@ -248,9 +248,8 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 
 	name, tag, reportName := launchIdentity(opts.stage, opts.axis, opts.item)
 
-	store := state.DefaultStore()
-	lock := state.NewLock(state.SubagentHome())
-	windowID, blockID, reportPath, promptPath, err := openAndRecord(ctx, rexClient, store, lock, stderr, openParams{
+	store := state.Open()
+	windowID, blockID, reportPath, promptPath, err := openAndRecord(ctx, rexClient, store, stderr, openParams{
 		name:       name,
 		tag:        tag,
 		stage:      opts.stage,
@@ -416,11 +415,12 @@ func launchIdentity(stage, axis, item string) (name, tag, reportName string) {
 	return name, tag, reportName
 }
 
-func openAndRecord(ctx context.Context, rexClient *rex.Client, store *state.Store, lock *state.Lock, stderr io.Writer, p openParams) (windowID, blockID, reportPath, promptPath string, err error) {
-	if err := lock.Acquire(); err != nil {
+func openAndRecord(ctx context.Context, rexClient *rex.Client, store *state.Store, stderr io.Writer, p openParams) (windowID, blockID, reportPath, promptPath string, err error) {
+	release, err := state.LockLaunches()
+	if err != nil {
 		return "", "", "", "", err
 	}
-	defer func() { _ = lock.Release() }()
+	defer release()
 
 	reportPath, err = pickReportPath(store, filepath.Join(p.mainDir, ".agents", "reports"), p.reportName)
 	if err != nil {

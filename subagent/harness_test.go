@@ -92,20 +92,19 @@ type fixture struct {
 }
 
 type stateRecord struct {
-	Version      int       `json:"version"`
-	Window       string    `json:"window"`
-	Block        string    `json:"block"`
-	Name         string    `json:"name"`
-	Stage        string    `json:"stage"`
-	Axis         string    `json:"axis,omitempty"`
-	Item         string    `json:"item"`
-	Caller       string    `json:"caller"`
-	CWD          string    `json:"cwd"`
-	Host         string    `json:"host"`
-	Report       string    `json:"report"`
-	RemoteReport string    `json:"remote_report,omitempty"`
-	LaunchTime   time.Time `json:"launch_time"`
-	BriefRead    bool      `json:"brief_read"`
+	Version    int       `json:"version"`
+	Window     string    `json:"window"`
+	Block      string    `json:"block"`
+	Name       string    `json:"name"`
+	Stage      string    `json:"stage"`
+	Axis       string    `json:"axis,omitempty"`
+	Item       string    `json:"item"`
+	Caller     string    `json:"caller"`
+	CWD        string    `json:"cwd"`
+	Host       string    `json:"host"`
+	Report     string    `json:"report"`
+	LaunchTime time.Time `json:"launch_time"`
+	BriefRead  bool      `json:"brief_read"`
 }
 
 type stubWindow struct {

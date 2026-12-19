@@ -18,7 +18,7 @@ func runLS(ctx context.Context, out io.Writer) error {
 		return err
 	}
 
-	store := state.DefaultStore()
+	store := state.Open()
 	records, err := store.List()
 	if err != nil {
 		return err

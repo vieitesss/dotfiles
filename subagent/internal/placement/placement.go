@@ -96,7 +96,7 @@ func Place(ctx context.Context) (Result, error) {
 		return Result{}, err
 	}
 
-	records, err := state.DefaultStore().List()
+	records, err := state.Open().List()
 	if err != nil {
 		return Result{}, err
 	}

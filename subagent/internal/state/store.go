@@ -14,25 +14,23 @@ import (
 	"time"
 )
 
-// SchemaVersion is the supported window state JSON schema version.
-const SchemaVersion = 1
+const schemaVersion = 1
 
 // Record represents one Subagent's persisted state.
 type Record struct {
-	Version      int       `json:"version"`
-	Window       string    `json:"window"`
-	Block        string    `json:"block"`
-	Name         string    `json:"name"`
-	Stage        string    `json:"stage"`
-	Axis         string    `json:"axis,omitempty"`
-	Item         string    `json:"item"`
-	Caller       string    `json:"caller"`
-	CWD          string    `json:"cwd"`
-	Host         string    `json:"host"`
-	Report       string    `json:"report"`
-	RemoteReport string    `json:"remote_report,omitempty"`
-	LaunchTime   time.Time `json:"launch_time"`
-	BriefRead    bool      `json:"brief_read"`
+	Version    int       `json:"version"`
+	Window     string    `json:"window"`
+	Block      string    `json:"block"`
+	Name       string    `json:"name"`
+	Stage      string    `json:"stage"`
+	Axis       string    `json:"axis,omitempty"`
+	Item       string    `json:"item"`
+	Caller     string    `json:"caller"`
+	CWD        string    `json:"cwd"`
+	Host       string    `json:"host"`
+	Report     string    `json:"report"`
+	LaunchTime time.Time `json:"launch_time"`
+	BriefRead  bool      `json:"brief_read"`
 }
 
 // Store reads and writes per-window state files under an XDG state directory.
@@ -49,27 +47,19 @@ func ResolveHome() string {
 	return h
 }
 
-// SubagentHome returns the subagent state root directory, falling back to
-// $HOME/.local/state/subagent when XDG_STATE_HOME is unset or relative.
-func SubagentHome() string {
+func subagentHome() string {
 	if xdg := os.Getenv("XDG_STATE_HOME"); xdg != "" && filepath.IsAbs(xdg) {
 		return filepath.Join(xdg, "subagent")
 	}
 	return filepath.Join(ResolveHome(), ".local", "state", "subagent")
 }
 
-// DefaultStore returns a Store using the resolved XDG state directory.
-func DefaultStore() *Store {
-	return NewStore(filepath.Join(SubagentHome(), "windows"))
+// Open returns a Store using the resolved XDG state directory.
+func Open() *Store {
+	return &Store{windowsDir: filepath.Join(subagentHome(), "windows")}
 }
 
-// NewStore returns a Store rooted at windowsDir.
-func NewStore(windowsDir string) *Store {
-	return &Store{windowsDir: windowsDir}
-}
-
-// WindowFileName maps a window ID to its SHA-256 hex filename.
-func WindowFileName(windowID string) string {
+func windowFileName(windowID string) string {
 	sum := sha256.Sum256([]byte(windowID))
 	return hex.EncodeToString(sum[:]) + ".json"
 }
@@ -82,7 +72,7 @@ func (s *Store) Write(rec Record) error {
 	if rec.Name == "" {
 		return errors.New("subagent name is required")
 	}
-	rec.Version = SchemaVersion
+	rec.Version = schemaVersion
 	if rec.Host == "" {
 		rec.Host = "local"
 	}
@@ -94,30 +84,29 @@ func (s *Store) Write(rec Record) error {
 		return fmt.Errorf("marshal state record: %w", err)
 	}
 	data = append(data, '\n')
-	return writeFileAtomic(filepath.Join(s.windowsDir, WindowFileName(rec.Window)), data)
+	return writeFileAtomic(filepath.Join(s.windowsDir, windowFileName(rec.Window)), data)
 }
 
 // MarkBriefRead updates brief_read=true for the matching window record if present.
 func (s *Store) MarkBriefRead(windowID string) error {
-	rec, ok, err := s.FindByWindow(windowID)
-	if err != nil || !ok {
-		return err
+	rec, ok := s.findByWindow(windowID)
+	if !ok {
+		return nil
 	}
 	rec.BriefRead = true
 	return s.Write(rec)
 }
 
-// FindByWindow returns the state record at windowID's canonical path.
-func (s *Store) FindByWindow(windowID string) (Record, bool, error) {
+func (s *Store) findByWindow(windowID string) (Record, bool) {
 	if windowID == "" {
-		return Record{}, false, nil
+		return Record{}, false
 	}
-	canonical := filepath.Join(s.windowsDir, WindowFileName(windowID))
+	canonical := filepath.Join(s.windowsDir, windowFileName(windowID))
 	rec, ok := readValidRecord(canonical)
 	if !ok || rec.Window != windowID {
-		return Record{}, false, nil
+		return Record{}, false
 	}
-	return rec, true, nil
+	return rec, true
 }
 
 type storedRecord struct {
@@ -125,9 +114,7 @@ type storedRecord struct {
 	path string
 }
 
-// ParseRecadoTarget parses a recado://HOST/<name> target.
-// It returns ok=false if target is empty or starts with recado:// with an invalid shape.
-func ParseRecadoTarget(target string) (host, name string, isRecado bool, ok bool) {
+func parseRecadoTarget(target string) (host, name string, isRecado bool, ok bool) {
 	if !strings.HasPrefix(target, "recado://") {
 		return "", target, false, target != ""
 	}
@@ -143,7 +130,7 @@ func ParseRecadoTarget(target string) (host, name string, isRecado bool, ok bool
 // exact window ID, a Subagent name, or a recado://HOST/<name> address.
 // sshHostKnown validates non-local hosts in recado:// addresses.
 func (s *Store) Resolve(target string, sshHostKnown func(host string) bool) (Record, string, bool, error) {
-	host, name, isRecado, ok := ParseRecadoTarget(target)
+	host, name, isRecado, ok := parseRecadoTarget(target)
 	if !ok {
 		return Record{}, "", false, nil
 	}
@@ -157,23 +144,13 @@ func (s *Store) Resolve(target string, sshHostKnown func(host string) bool) (Rec
 		} else {
 			return Record{}, "", false, nil
 		}
-	} else if rec, found, err := s.FindByWindow(target); err != nil {
-		return Record{}, "", false, err
-	} else if found {
-		return rec, filepath.Join(s.windowsDir, WindowFileName(target)), true, nil
+	} else if rec, found := s.findByWindow(target); found {
+		return rec, filepath.Join(s.windowsDir, windowFileName(target)), true, nil
 	}
 
 	items, err := s.listEntries()
 	if err != nil {
 		return Record{}, "", false, err
-	}
-
-	if !isRecado {
-		for _, item := range items {
-			if item.rec.Window == target {
-				return item.rec, item.path, true, nil
-			}
-		}
 	}
 
 	for _, item := range items {
@@ -257,7 +234,7 @@ func readValidRecord(path string) (Record, bool) {
 	if err := json.Unmarshal(data, &rec); err != nil {
 		return Record{}, false
 	}
-	if rec.Version != SchemaVersion || rec.Window == "" || rec.Name == "" {
+	if rec.Version != schemaVersion || rec.Window == "" || rec.Name == "" {
 		return Record{}, false
 	}
 	if rec.Host == "" {

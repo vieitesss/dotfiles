@@ -1048,7 +1048,7 @@ func TestWaitRemoteHostAndValidation(t *testing.T) {
 
 	t.Run("remote host record exits non-zero with not built yet", func(t *testing.T) {
 		f := newFixture(t)
-		f.seedRecord("win-rpi.json", stateRecord{
+		f.seedRecord("", stateRecord{
 			Window: "win-rpi-1",
 			Block:  "blk-rpi-1",
 			Name:   "subagent-build-remote",
@@ -1100,7 +1100,7 @@ func TestWaitRemoteHostAndValidation(t *testing.T) {
 
 	t.Run("incomplete window state fails", func(t *testing.T) {
 		f := newFixture(t)
-		f.seedRecord("win-bad.json", stateRecord{
+		f.seedRecord("", stateRecord{
 			Window: "win-bad",
 			Name:   "subagent-build-bad",
 			Host:   "local",

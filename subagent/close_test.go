@@ -120,7 +120,7 @@ func TestCloseTargetResolutionAndRefusals(t *testing.T) {
 	})
 
 	t.Run("already gone window succeeds and drops record", func(t *testing.T) {
-		f.seedRecord("win-12.json", stateRecord{Window: "win-12", Block: "b12", Name: "subagent-build-gone", Host: "local"})
+		f.seedRecord("", stateRecord{Window: "win-12", Block: "b12", Name: "subagent-build-gone", Host: "local"})
 		f.setRexCloseMode("local", "fail")
 
 		_, stderr, code := f.run("close", "win-12")
@@ -134,7 +134,7 @@ func TestCloseTargetResolutionAndRefusals(t *testing.T) {
 	t.Run("missing rex and REX_BIN_DIR fallback", func(t *testing.T) {
 		f.setEnv("PATH", f.binDir)
 		f.unsetEnv("REX_BIN_DIR")
-		f.seedRecord("win-13.json", stateRecord{Window: "win-13", Block: "b13", Name: "subagent-build-missingrex", Host: "local"})
+		f.seedRecord("", stateRecord{Window: "win-13", Block: "b13", Name: "subagent-build-missingrex", Host: "local"})
 
 		altDir := filepath.Join(f.root, "alt-rex")
 		if err := os.MkdirAll(altDir, 0o755); err != nil {
@@ -325,7 +325,7 @@ func TestCloseStopsWindowTreeInWorktreeOnly(t *testing.T) {
 	worktree := filepath.Join(f.tmpDir, "wt")
 	createWorktree(t, f.repoDir, worktree, "wt")
 
-	f.seedRecord("win-1.json", stateRecord{
+	f.seedRecord("", stateRecord{
 		Window: "win-1",
 		Block:  "block-1",
 		Name:   "subagent-build-widget",
@@ -377,7 +377,7 @@ func TestCloseReapsReparentedPeersInGroup(t *testing.T) {
 	}
 	createWorktree(t, f.repoDir, worktree, "wt")
 
-	f.seedRecord("win-1.json", stateRecord{
+	f.seedRecord("", stateRecord{
 		Window: "win-1",
 		Block:  "block-1",
 		Name:   "subagent-build-widget",
@@ -433,7 +433,7 @@ func TestCloseEscalatesSIGINTToSIGTERM(t *testing.T) {
 	worktree := filepath.Join(f.tmpDir, "wt")
 	createWorktree(t, f.repoDir, worktree, "wt")
 
-	f.seedRecord("win-1.json", stateRecord{
+	f.seedRecord("", stateRecord{
 		Window: "win-1",
 		Block:  "block-1",
 		Name:   "subagent-build-widget",
@@ -466,7 +466,7 @@ func TestCloseFindsRecordFromAnotherRepo(t *testing.T) {
 	createWorktree(t, f.repoDir, worktree, "wt")
 	initGitRepo(t, otherRepo)
 
-	f.seedRecord("win-1.json", stateRecord{
+	f.seedRecord("", stateRecord{
 		Window: "win-1",
 		Block:  "block-1",
 		Name:   "subagent-build-widget",
@@ -492,7 +492,7 @@ func TestCloseMainCheckoutAndWorktreeBoundaries(t *testing.T) {
 	f := newCloseFixture(t)
 
 	t.Run("leaves main checkout processes alone", func(t *testing.T) {
-		f.seedRecord("win-1.json", stateRecord{
+		f.seedRecord("", stateRecord{
 			Window: "win-1",
 			Block:  "block-1",
 			Name:   "subagent-build-widget",
@@ -517,7 +517,7 @@ func TestCloseMainCheckoutAndWorktreeBoundaries(t *testing.T) {
 		if err := os.MkdirAll(subdir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		f.seedRecord("win-2.json", stateRecord{
+		f.seedRecord("", stateRecord{
 			Window: "win-2",
 			Block:  "block-2",
 			Name:   "subagent-build-widget2",
@@ -544,7 +544,7 @@ func TestCloseMainCheckoutAndWorktreeBoundaries(t *testing.T) {
 		if err := os.MkdirAll(nested, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		f.seedRecord("win-3.json", stateRecord{
+		f.seedRecord("", stateRecord{
 			Window: "win-3",
 			Block:  "block-3",
 			Name:   "subagent-build-widget3",
@@ -570,7 +570,7 @@ func TestCloseRexRefusalsKeepRecordAndStopNothing(t *testing.T) {
 	worktree := filepath.Join(f.tmpDir, "wt")
 	createWorktree(t, f.repoDir, worktree, "wt")
 
-	f.seedRecord("win-1.json", stateRecord{
+	f.seedRecord("", stateRecord{
 		Window: "win-1",
 		Block:  "block-1",
 		Name:   "subagent-build-widget",
@@ -635,7 +635,7 @@ func TestCloseMalformedAndMissingTrees(t *testing.T) {
 			{"non-json", "not json"},
 		}
 		for _, tc := range cases {
-			f.seedRecord("win-1.json", stateRecord{
+			f.seedRecord("", stateRecord{
 				Window: "win-1",
 				Block:  "block-1",
 				Name:   "subagent-build-widget",
@@ -655,7 +655,7 @@ func TestCloseMalformedAndMissingTrees(t *testing.T) {
 	})
 
 	t.Run("no worktree recorded", func(t *testing.T) {
-		f.seedRecord("win-2.json", stateRecord{
+		f.seedRecord("", stateRecord{
 			Window: "win-2",
 			Block:  "block-2",
 			Name:   "subagent-build-missingwt",
@@ -670,7 +670,7 @@ func TestCloseMalformedAndMissingTrees(t *testing.T) {
 	})
 
 	t.Run("no processes left in worktree", func(t *testing.T) {
-		f.seedRecord("win-3.json", stateRecord{
+		f.seedRecord("", stateRecord{
 			Window: "win-3",
 			Block:  "block-3",
 			Name:   "subagent-build-empty",
@@ -700,7 +700,7 @@ func TestCloseDoesNotEscalateWhenProcessLeavesWorktree(t *testing.T) {
 	}
 	createWorktree(t, f.repoDir, worktree, "wt")
 
-	f.seedRecord("win-1.json", stateRecord{
+	f.seedRecord("", stateRecord{
 		Window: "win-1",
 		Block:  "block-1",
 		Name:   "subagent-build-widget",
@@ -752,7 +752,7 @@ func TestCloseBackslashAndNewlinePaths(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		f.seedRecord("win-1.json", stateRecord{
+		f.seedRecord("", stateRecord{
 			Window: "win-1",
 			Block:  "block-1",
 			Name:   "subagent-build-widget",
@@ -804,7 +804,7 @@ time.sleep(300)`
 			t.Fatal(err)
 		}
 
-		f.seedRecord("win-2.json", stateRecord{
+		f.seedRecord("", stateRecord{
 			Window: "win-2",
 			Block:  "block-2",
 			Name:   "subagent-build-nl",
@@ -861,7 +861,7 @@ func TestCloseRelativeXDGStateHome(t *testing.T) {
 	initGitRepo(t, otherRepo)
 
 	f.setEnv("XDG_STATE_HOME", "relative-state")
-	f.seedRecord("win-1.json", stateRecord{
+	f.seedRecord("", stateRecord{
 		Window: "win-1",
 		Block:  "block-1",
 		Name:   "subagent-build-widget",
@@ -902,7 +902,7 @@ func TestCloseNeverSignalsSelfOrAncestors(t *testing.T) {
 	worktree := filepath.Join(f.tmpDir, "wt")
 	createWorktree(t, f.repoDir, worktree, "wt")
 
-	f.seedRecord("win-1.json", stateRecord{
+	f.seedRecord("", stateRecord{
 		Window: "win-1",
 		Block:  "block-1",
 		Name:   "subagent-build-widget",
@@ -988,7 +988,7 @@ exec /bin/ps "$@"
 	}
 
 	t.Run("skips SIGINT when start time changed after snapshot", func(t *testing.T) {
-		f.seedRecord("win-1.json", stateRecord{
+		f.seedRecord("", stateRecord{
 			Window: "win-1",
 			Block:  "block-1",
 			Name:   "subagent-build-widget",
@@ -1011,7 +1011,7 @@ exec /bin/ps "$@"
 	})
 
 	t.Run("skips SIGTERM when start time changed during grace period", func(t *testing.T) {
-		f.seedRecord("win-2.json", stateRecord{
+		f.seedRecord("", stateRecord{
 			Window: "win-2",
 			Block:  "block-2",
 			Name:   "subagent-build-widget2",
@@ -1039,7 +1039,7 @@ func TestCloseReportsProcessSurvivingSIGTERM(t *testing.T) {
 	worktree := filepath.Join(f.tmpDir, "wt")
 	createWorktree(t, f.repoDir, worktree, "wt")
 
-	f.seedRecord("win-1.json", stateRecord{
+	f.seedRecord("", stateRecord{
 		Window: "win-1",
 		Block:  "block-1",
 		Name:   "subagent-build-widget",
