@@ -1,6 +1,7 @@
 package subagent_test
 
 import (
+	"bufio"
 	"fmt"
 	"os"
 	"os/exec"
@@ -765,8 +766,12 @@ target = "gamma-host"
 `)
 	pf.failSSHTarget("beta-host")
 
+	arrived, releaseArrived := newFIFOGate(t, filepath.Join(pf.root, "place-arrived"))
+	_ = arrived
+	_, releaseSection := newFIFOGate(t, filepath.Join(pf.root, "place-go"))
+
 	// Wrap ssh to enforce a rendezvous between alpha-host and gamma-host:
-	// if probes ran sequentially, the first host would time out waiting for the second.
+	// if probes ran sequentially, the first host would wait for the second.
 	origSSH := filepath.Join(pf.binDir, "ssh.orig")
 	if err := os.Rename(filepath.Join(pf.binDir, "ssh"), origSSH); err != nil {
 		t.Fatalf("rename ssh: %v", err)
@@ -790,26 +795,45 @@ for arg in "$@"; do
     esac
 done
 if [ "$target" = "alpha-host" ] || [ "$target" = "gamma-host" ]; then
-    : > "$FIXTURE_DIR/$target.started"
-    peer="alpha-host"
-    [ "$target" = "alpha-host" ] && peer="gamma-host"
-    i=0
-    while [ ! -f "$FIXTURE_DIR/$peer.started" ]; do
-        i=$((i + 1))
-        if [ "$i" -ge 200 ]; then
-            printf 'timed out waiting for concurrent peer %s\n' "$peer" >&2
-            exit 1
-        fi
-        sleep 0.01
-    done
+    printf '%s\n' "$target" >> "$FIXTURE_DIR/place-arrived"
+    read _ < "$FIXTURE_DIR/place-go" || true
 fi
 exec "`+origSSH+`" "$@"
 `)
 
+	rendezvousErr := make(chan error, 1)
+	go func() {
+		tokens := make(chan string, 4)
+		go func() {
+			scanner := bufio.NewScanner(arrived)
+			for scanner.Scan() {
+				tokens <- scanner.Text()
+			}
+		}()
+		seen := map[string]bool{}
+		deadline := time.After(testWaitTimeout)
+		for len(seen) < 2 {
+			select {
+			case token := <-tokens:
+				seen[token] = true
+			case <-deadline:
+				releaseSection()
+				rendezvousErr <- fmt.Errorf("timed out waiting for concurrent probes; saw %v", seen)
+				return
+			}
+		}
+		releaseSection()
+		rendezvousErr <- nil
+	}()
+
 	stdout, stderr, code := pf.run("place")
+	if err := <-rendezvousErr; err != nil {
+		t.Fatalf("%v; stderr:\n%s", err, stderr)
+	}
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0; stderr:\n%s", code, stderr)
 	}
+	releaseArrived()
 
 	localIdx := strings.Index(stdout, "local ")
 	alphaIdx := strings.Index(stdout, "alpha ")

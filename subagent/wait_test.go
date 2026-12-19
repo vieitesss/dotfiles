@@ -128,16 +128,23 @@ func makeInboxJSON(t *testing.T, from, kind, report string) string {
 	return string(data)
 }
 
-func waitForCondition(t *testing.T, desc string, cond func() bool) {
+func wrapRexOnBlock(t *testing.T, f *fixture, body string) {
 	t.Helper()
-	deadline := time.Now().Add(testWaitTimeout)
-	for time.Now().Before(deadline) {
-		if cond() {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
+	orig := filepath.Join(f.binDir, "rex.orig")
+	if err := os.Rename(filepath.Join(f.binDir, "rex"), orig); err != nil {
+		t.Fatalf("rename rex stub: %v", err)
 	}
-	t.Fatalf("timed out after %s waiting for %s", testWaitTimeout, desc)
+	writeExe(t, filepath.Join(f.binDir, "rex"), `#!/bin/sh
+set -u
+is_block=0
+for arg in "$@"; do
+    if [ "$arg" = "block" ]; then is_block=1; fi
+done
+if [ "$is_block" -eq 1 ]; then
+`+body+`
+fi
+exec "`+orig+`" "$@"
+`)
 }
 
 func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
@@ -783,33 +790,17 @@ func TestWaitStallDetectionGitignoreAndTrackedFiles(t *testing.T) {
 
 		window, _, _, _ := seedWaitRecord(t, f, "stallignored")
 
-		stop := make(chan struct{})
-		writerDone := make(chan struct{})
-		go func() {
-			defer close(writerDone)
-			ignoredPath := filepath.Join(f.repoDir, "ignored.log")
-			ignoredDirFile := filepath.Join(f.repoDir, "ignored_dir", "out.log")
-			nmFile := filepath.Join(f.repoDir, "node_modules", "pkg", "index.js")
-			gitStamp := filepath.Join(f.repoDir, ".git", "test-stamp")
-			i := 0
-			for {
-				data := []byte(fmt.Sprintf("tick %d\n", i))
-				_ = os.WriteFile(ignoredPath, data, 0o644)
-				_ = os.WriteFile(ignoredDirFile, data, 0o644)
-				_ = os.WriteFile(nmFile, data, 0o644)
-				_ = os.WriteFile(gitStamp, data, 0o644)
-				i++
-				select {
-				case <-stop:
-					return
-				case <-time.After(20 * time.Millisecond):
-				}
-			}
-		}()
+		ignoredPath := filepath.Join(f.repoDir, "ignored.log")
+		ignoredDirFile := filepath.Join(f.repoDir, "ignored_dir", "out.log")
+		nmFile := filepath.Join(f.repoDir, "node_modules", "pkg", "index.js")
+		gitStamp := filepath.Join(f.repoDir, ".git", "test-stamp")
+		wrapRexOnBlock(t, f, fmt.Sprintf(`
+printf 'tick\n' >> %q
+printf 'tick\n' >> %q
+printf 'tick\n' >> %q
+printf 'tick\n' >> %q`, ignoredPath, ignoredDirFile, nmFile, gitStamp))
 
 		stdout, stderr, code := f.run("wait", window, "--stall-seconds", "1")
-		close(stop)
-		<-writerDone
 
 		if code != 0 {
 			t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
@@ -842,45 +833,24 @@ func TestWaitStallDetectionGitignoreAndTrackedFiles(t *testing.T) {
 
 		window, block, _, report := seedWaitRecord(t, f, "stalltracked")
 
-		type result struct {
-			stdout string
-			stderr string
-			code   int
-		}
-		done := make(chan result, 1)
-		go func() {
-			out, errOut, code := f.run("wait", window, "--stall-seconds", "1")
-			done <- result{out, errOut, code}
-		}()
+		polls := filepath.Join(f.root, "tracked-polls")
+		procFile := filepath.Join(f.root, "rex-process-"+block+".json")
+		wrapRexOnBlock(t, f, fmt.Sprintf(`
+count=0
+[ -f %q ] && count=$(cat %q)
+count=$((count + 1))
+printf '%%s\n' "$count" > %q
+printf 'edit %%s\n' "$count" > %q
+if [ "$count" -ge 50 ]; then
+    printf 'Completed after edits.\n' > %q
+    printf '{"last_exit":0}\n' > %q
+fi`, polls, polls, polls, trackedPath, report, procFile))
 
-		waitForCondition(t, "first block poll in rex.log", func() bool {
-			return strings.Contains(f.readLog("rex.log"), "block call -b "+block+" process")
-		})
-
-		activeStart := time.Now()
-		i := 0
-		for time.Since(activeStart) < 1250*time.Millisecond {
-			if err := os.WriteFile(trackedPath, []byte(fmt.Sprintf("edit %d\n", i)), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			i++
-			select {
-			case res := <-done:
-				t.Fatalf("wait exited early while tracked file kept changing: code=%d stdout=%s stderr=%s", res.code, res.stdout, res.stderr)
-			case <-time.After(30 * time.Millisecond):
-			}
+		stdout, stderr, code := f.run("wait", window, "--stall-seconds", "1")
+		if code != 0 {
+			t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
 		}
-
-		if err := os.WriteFile(report, []byte("Completed after edits.\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		f.setRexProcessBlock(block, `{"last_exit":0}`)
-
-		res := <-done
-		if res.code != 0 {
-			t.Fatalf("wait exit = %d, want 0; stderr:\n%s", res.code, res.stderr)
-		}
-		resp := parseWaitJSON(t, res.stdout)
+		resp := parseWaitJSON(t, stdout)
 		if resp.Reason != "exited" {
 			t.Fatalf("reason = %q, want exited", resp.Reason)
 		}
@@ -914,45 +884,24 @@ func TestWaitStallDetectionGitignoreAndTrackedFiles(t *testing.T) {
 
 		window, block, _, report := seedWaitRecord(t, f, "stallforced")
 
-		type result struct {
-			stdout string
-			stderr string
-			code   int
-		}
-		done := make(chan result, 1)
-		go func() {
-			out, errOut, code := f.run("wait", window, "--stall-seconds", "1")
-			done <- result{out, errOut, code}
-		}()
+		polls := filepath.Join(f.root, "forced-polls")
+		procFile := filepath.Join(f.root, "rex-process-"+block+".json")
+		wrapRexOnBlock(t, f, fmt.Sprintf(`
+count=0
+[ -f %q ] && count=$(cat %q)
+count=$((count + 1))
+printf '%%s\n' "$count" > %q
+printf 'edit %%s\n' "$count" > %q
+if [ "$count" -ge 50 ]; then
+    printf 'Done.\n' > %q
+    printf '{"last_exit":0}\n' > %q
+fi`, polls, polls, polls, forcedPath, report, procFile))
 
-		waitForCondition(t, "first block poll in rex.log", func() bool {
-			return strings.Contains(f.readLog("rex.log"), "block call -b "+block+" process")
-		})
-
-		activeStart := time.Now()
-		i := 0
-		for time.Since(activeStart) < 1250*time.Millisecond {
-			if err := os.WriteFile(forcedPath, []byte(fmt.Sprintf("edit %d\n", i)), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			i++
-			select {
-			case res := <-done:
-				t.Fatalf("wait exited early while force-tracked file kept changing: code=%d stdout=%s stderr=%s", res.code, res.stdout, res.stderr)
-			case <-time.After(30 * time.Millisecond):
-			}
+		stdout, stderr, code := f.run("wait", window, "--stall-seconds", "1")
+		if code != 0 {
+			t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
 		}
-
-		if err := os.WriteFile(report, []byte("Done.\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		f.setRexProcessBlock(block, `{"last_exit":0}`)
-
-		res := <-done
-		if res.code != 0 {
-			t.Fatalf("wait exit = %d, want 0; stderr:\n%s", res.code, res.stderr)
-		}
-		if resp := parseWaitJSON(t, res.stdout); resp.Reason != "exited" {
+		if resp := parseWaitJSON(t, stdout); resp.Reason != "exited" {
 			t.Fatalf("reason = %q, want exited", resp.Reason)
 		}
 	})
@@ -974,33 +923,16 @@ func TestWaitStallDetectionGitignoreAndTrackedFiles(t *testing.T) {
 
 		window, _, _, _ := seedWaitRecordInDir(t, f, "nongit", nonGitDir)
 
-		stop := make(chan struct{})
-		writerDone := make(chan struct{})
-		go func() {
-			defer close(writerDone)
-			gitFile := filepath.Join(nonGitDir, ".git", "index")
-			nmFile := filepath.Join(nonGitDir, "node_modules", "pkg", "x.js")
-			ephemeralFile := filepath.Join(nonGitDir, "ephemeral", "tmp.txt")
-			i := 0
-			for {
-				data := []byte(fmt.Sprintf("tick %d\n", i))
-				_ = os.WriteFile(gitFile, data, 0o644)
-				_ = os.WriteFile(nmFile, data, 0o644)
-				_ = os.WriteFile(ephemeralFile, data, 0o644)
-				_ = os.Remove(ephemeralFile)
-				i++
-				select {
-				case <-stop:
-					return
-				case <-time.After(15 * time.Millisecond):
-				}
-			}
-		}()
+		gitFile := filepath.Join(nonGitDir, ".git", "index")
+		nmFile := filepath.Join(nonGitDir, "node_modules", "pkg", "x.js")
+		ephemeralFile := filepath.Join(nonGitDir, "ephemeral", "tmp.txt")
+		wrapRexOnBlock(t, f, fmt.Sprintf(`
+printf 'tick\n' > %q
+printf 'tick\n' > %q
+printf 'tick\n' > %q
+rm -f %q`, gitFile, nmFile, ephemeralFile, ephemeralFile))
 
 		stdout, stderr, code := f.run("wait", window, "--stall-seconds", "1")
-		close(stop)
-		<-writerDone
-
 		if code != 0 {
 			t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
 		}

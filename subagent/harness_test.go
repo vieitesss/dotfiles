@@ -10,7 +10,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -97,6 +100,86 @@ func TestMain(m *testing.M) {
 // and child processes in tests. It is deliberately generous because it only
 // costs wall time when a test actually fails.
 const testWaitTimeout = 60 * time.Second
+
+func waitForCondition(t *testing.T, desc string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(testWaitTimeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("timed out after %s waiting for %s", testWaitTimeout, desc)
+}
+
+// newFIFOGate creates a FIFO kept open read-write by the test so a stub can
+// block on a read and the test can release it later. Releasing removes the
+// path first: a stub that already opened the FIFO receives the newline, while
+// one that has not reached the read yet fails its redirection instead of
+// blocking forever.
+func newFIFOGate(t *testing.T, path string) (*os.File, func()) {
+	t.Helper()
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Fatalf("mkfifo %s: %v", path, err)
+	}
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatalf("open fifo %s: %v", path, err)
+	}
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			_ = os.Remove(path)
+			_, _ = f.Write([]byte("\n"))
+			_ = f.Close()
+		})
+	}
+	t.Cleanup(release)
+	return f, release
+}
+
+type lineWatcher struct {
+	mu   sync.Mutex
+	buf  bytes.Buffer
+	want string
+	once sync.Once
+	seen chan struct{}
+}
+
+func newLineWatcher(want string) *lineWatcher {
+	return &lineWatcher{want: want, seen: make(chan struct{})}
+}
+
+func (w *lineWatcher) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.buf.Write(p)
+	if strings.Contains(w.buf.String(), w.want) {
+		w.once.Do(func() { close(w.seen) })
+	}
+	return len(p), nil
+}
+
+func (w *lineWatcher) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.String()
+}
+
+func killRecordedPID(t *testing.T, path string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pid <= 0 || !pidAlive(pid) {
+		return
+	}
+	_ = syscall.Kill(pid, syscall.SIGKILL)
+	_ = waitPIDDead(t, pid)
+}
 
 type fixture struct {
 	t        *testing.T
@@ -696,9 +779,6 @@ if [ "$has_n" -eq 0 ] && [ "${1:-}" = "true" ]; then
     cat >/dev/null
 fi
 printf '%s %s\n' "$target" "$*" >> "$FIXTURE_DIR/ssh.log"
-if [ -f "$FIXTURE_DIR/ssh-delay-$target" ]; then
-    sleep "$(cat "$FIXTURE_DIR/ssh-delay-$target")"
-fi
 if [ -f "$FIXTURE_DIR/ssh-fail-$target" ]; then
     exit 1
 fi
@@ -974,14 +1054,6 @@ func (f *fixture) failSSHTarget(target string) {
 	path := filepath.Join(f.root, "ssh-fail-"+target)
 	if err := os.WriteFile(path, []byte("1"), 0o644); err != nil {
 		f.t.Fatalf("write ssh fail: %v", err)
-	}
-}
-
-func (f *fixture) delaySSHTarget(target, seconds string) {
-	f.t.Helper()
-	path := filepath.Join(f.root, "ssh-delay-"+target)
-	if err := os.WriteFile(path, []byte(seconds), 0o644); err != nil {
-		f.t.Fatalf("write ssh delay: %v", err)
 	}
 }
 

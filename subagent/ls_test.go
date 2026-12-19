@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLSOpenAndExited(t *testing.T) {
@@ -229,12 +230,72 @@ target = "beta-host"
 kind = "ssh"
 target = "gamma-host"
 `)
-	f.delaySSHTarget("alpha-host", "0.15")
 	f.failSSHTarget("beta-host")
 	f.setRexWindows("alpha", []stubWindow{{Label: "subagent-alpha-task", WindowID: "win-a"}})
 	f.setRexWindows("gamma", []stubWindow{{Label: "subagent-gamma-task", WindowID: "win-g"}})
 
-	stdout, stderr, code := f.run("ls")
+	// Hold alpha-host until gamma-host finishes so completion order differs from
+	// machines.toml order without any timing sleeps.
+	alphaGateFile := filepath.Join(f.root, "alpha-gate")
+	alphaGate, releaseAlpha := newFIFOGate(t, alphaGateFile)
+	_ = alphaGate
+	origSSH := filepath.Join(f.binDir, "ssh.orig")
+	if err := os.Rename(filepath.Join(f.binDir, "ssh"), origSSH); err != nil {
+		t.Fatalf("rename ssh: %v", err)
+	}
+	writeExe(t, filepath.Join(f.binDir, "ssh"), `#!/bin/sh
+set -u
+target=""
+prev=""
+for arg in "$@"; do
+    case "$arg" in
+        -n) ;;
+        -o) prev="-o" ;;
+        *)
+            if [ "$prev" = "-o" ]; then
+                prev=""
+            else
+                target="$arg"
+                break
+            fi
+            ;;
+    esac
+done
+case "$target" in
+    alpha-host)
+        read _ < "$FIXTURE_DIR/alpha-gate" || true
+        ;;
+    gamma-host)
+        status=0
+        "`+origSSH+`" "$@" || status=$?
+        printf '\n' > "$FIXTURE_DIR/alpha-gate"
+        exit "$status"
+        ;;
+esac
+exec "`+origSSH+`" "$@"
+`)
+
+	type lsResult struct {
+		stdout string
+		stderr string
+		code   int
+	}
+	result := make(chan lsResult, 1)
+	go func() {
+		stdout, stderr, code := f.run("ls")
+		result <- lsResult{stdout: stdout, stderr: stderr, code: code}
+	}()
+
+	var stdout, stderr string
+	var code int
+	select {
+	case res := <-result:
+		stdout, stderr, code = res.stdout, res.stderr, res.code
+	case <-time.After(testWaitTimeout):
+		releaseAlpha()
+		<-result
+		t.Fatalf("ls did not finish within %s", testWaitTimeout)
+	}
 	if code != 0 {
 		t.Fatalf("ls exit code = %d, want 0; stderr:\n%s", code, stderr)
 	}

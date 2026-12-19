@@ -960,9 +960,13 @@ func TestRemoteLaunchMiseSetupAndRollback(t *testing.T) {
 			t.Fatalf("read rex stub: %v", err)
 		}
 		// Pause inside rex window new so SIGTERM interrupts launch before window opens.
+		gatePath := filepath.Join(rf.root, "window-new-gate")
+		_, releaseGate := newFIFOGate(t, gatePath)
+		stubPIDFile := filepath.Join(rf.root, "window-new.pid")
+		t.Cleanup(func() { killRecordedPID(t, stubPIDFile) })
 		wrapped := strings.Replace(string(origData),
 			"            new)\n",
-			fmt.Sprintf("            new)\n                : > %q\n                sleep 5\n", marker),
+			fmt.Sprintf("            new)\n                echo $$ > %q\n                : > %q\n                read _ < %q || true\n", stubPIDFile, marker, gatePath),
 			1)
 		writeExe(t, origRex, wrapped)
 
@@ -975,15 +979,27 @@ func TestRemoteLaunchMiseSetupAndRollback(t *testing.T) {
 		if err := cmd.Start(); err != nil {
 			t.Fatalf("start launch: %v", err)
 		}
+		waitDone := make(chan error, 1)
+		go func() { waitDone <- cmd.Wait() }()
+		waited := false
+		t.Cleanup(func() {
+			_ = cmd.Process.Kill()
+			releaseGate()
+			if !waited {
+				select {
+				case <-waitDone:
+				case <-time.After(testWaitTimeout):
+				}
+			}
+		})
 
 		waitForFile(t, marker)
 		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 			t.Fatalf("send SIGTERM: %v", err)
 		}
-		waitDone := make(chan error, 1)
-		go func() { waitDone <- cmd.Wait() }()
 		select {
 		case err := <-waitDone:
+			waited = true
 			if err == nil {
 				t.Fatalf("expected non-zero exit after SIGTERM; stderr:\n%s", stderr.String())
 			}
@@ -993,6 +1009,7 @@ func TestRemoteLaunchMiseSetupAndRollback(t *testing.T) {
 		case <-time.After(testWaitTimeout):
 			_ = cmd.Process.Kill()
 			<-waitDone
+			waited = true
 			t.Fatalf("launch did not exit within %s after SIGTERM; stderr:\n%s", testWaitTimeout, stderr.String())
 		}
 
@@ -1036,41 +1053,62 @@ func TestRemoteLaunchMiseSetupAndRollback(t *testing.T) {
 			}
 		}
 
+		watcher := newLineWatcher("waiting for another launch to finish")
 		cmd := exec.Command(binaryPath, "launch", "--host", "rpi", "--stage", "build", "--item", "widget")
 		cmd.Dir = rf.workRepo
 		cmd.Env = rf.buildEnv()
 		cmd.Stdin = strings.NewReader("Interrupted during lock wait.\n")
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
+		cmd.Stderr = watcher
 		if err := cmd.Start(); err != nil {
 			t.Fatalf("start launch: %v", err)
 		}
-
-		waitForFile(t, marker)
-		waitForCondition(t, "remote rex session setup before lock wait", func() bool {
-			return strings.Contains(rf.readLog("rex.log"), " new ")
+		waitDone := make(chan error, 1)
+		go func() { waitDone <- cmd.Wait() }()
+		waited := false
+		t.Cleanup(func() {
+			_ = cmd.Process.Kill()
+			if !waited {
+				select {
+				case <-waitDone:
+				case <-time.After(testWaitTimeout):
+				}
+			}
 		})
-		time.Sleep(500 * time.Millisecond)
+
+		select {
+		case <-watcher.seen:
+		case err := <-waitDone:
+			waited = true
+			t.Fatalf("launch exited before waiting for lock: %v; stderr:\n%s", err, watcher.String())
+		case <-time.After(testWaitTimeout):
+			_ = cmd.Process.Kill()
+			<-waitDone
+			waited = true
+			t.Fatalf("launch did not report waiting for lock within %s; stderr:\n%s", testWaitTimeout, watcher.String())
+		}
+		if !strings.Contains(watcher.String(), "[subagent] waiting for another launch to finish") {
+			t.Fatalf("launch did not report waiting for lock; stderr:\n%s", watcher.String())
+		}
 		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 			t.Fatalf("send SIGTERM: %v", err)
 		}
-		waitDone := make(chan error, 1)
-		go func() { waitDone <- cmd.Wait() }()
 		select {
 		case err := <-waitDone:
+			waited = true
 			if err == nil {
-				t.Fatalf("expected non-zero exit after SIGTERM during lock wait; stderr:\n%s", stderr.String())
+				t.Fatalf("expected non-zero exit after SIGTERM during lock wait; stderr:\n%s", watcher.String())
 			}
-			if strings.Contains(stderr.String(), "has held") {
-				t.Fatalf("launch failed by lock timeout instead of SIGTERM:\n%s", stderr.String())
+			if strings.Contains(watcher.String(), "has held") {
+				t.Fatalf("launch failed by lock timeout instead of SIGTERM:\n%s", watcher.String())
 			}
-			if !strings.Contains(stderr.String(), "context canceled") {
-				t.Fatalf("launch did not exit from SIGTERM during lock wait; stderr:\n%s", stderr.String())
+			if !strings.Contains(watcher.String(), "context canceled") {
+				t.Fatalf("launch did not exit from SIGTERM during lock wait; stderr:\n%s", watcher.String())
 			}
 		case <-time.After(testWaitTimeout):
 			_ = cmd.Process.Kill()
 			<-waitDone
-			t.Fatalf("launch did not exit within %s after SIGTERM during lock wait; stderr:\n%s", testWaitTimeout, stderr.String())
+			waited = true
+			t.Fatalf("launch did not exit within %s after SIGTERM during lock wait; stderr:\n%s", testWaitTimeout, watcher.String())
 		}
 
 		rf.assertNoBranchesOrWorktrees(t)
@@ -1096,15 +1134,20 @@ func TestRemoteLaunchMiseSetupAndRollback(t *testing.T) {
 		// Create a fake empty commit in remoteRepo and attach the branch before blocking push,
 		// proving Cleanup deletes a branch created mid-push even when git push is killed.
 		pushMarker := filepath.Join(rf.root, "in-push")
+		pushGate := filepath.Join(rf.root, "push-gate")
+		_, releasePushGate := newFIFOGate(t, pushGate)
+		pushStubPIDFile := filepath.Join(rf.root, "receive-pack.pid")
+		t.Cleanup(func() { killRecordedPID(t, pushStubPIDFile) })
 		remoteRepo := filepath.Join(rf.remoteHome, "work")
 		writeExe(t, filepath.Join(rf.remoteBinDir, "git-receive-pack"), fmt.Sprintf(`#!/bin/sh
 set -eu
+echo $$ > %q
 pid=$(cat %q)
 git -C %q fetch -q %q HEAD
 git -C %q branch "subagent-build-$pid" %q
 : > %q
-sleep 5
-`, pidFile, remoteRepo, rf.workRepo, remoteRepo, localHead, pushMarker))
+read _ < %q || true
+`, pushStubPIDFile, pidFile, remoteRepo, rf.workRepo, remoteRepo, localHead, pushMarker, pushGate))
 
 		cmd := exec.Command(binaryPath, "launch", "--host", "rpi", "--stage", "build", "--item", "widget")
 		cmd.Dir = rf.workRepo
@@ -1115,15 +1158,27 @@ sleep 5
 		if err := cmd.Start(); err != nil {
 			t.Fatalf("start launch: %v", err)
 		}
+		waitDone := make(chan error, 1)
+		go func() { waitDone <- cmd.Wait() }()
+		waited := false
+		t.Cleanup(func() {
+			_ = cmd.Process.Kill()
+			releasePushGate()
+			if !waited {
+				select {
+				case <-waitDone:
+				case <-time.After(testWaitTimeout):
+				}
+			}
+		})
 
 		waitForFile(t, pushMarker)
 		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 			t.Fatalf("send SIGTERM: %v", err)
 		}
-		waitDone := make(chan error, 1)
-		go func() { waitDone <- cmd.Wait() }()
 		select {
 		case err := <-waitDone:
+			waited = true
 			if err == nil {
 				t.Fatalf("expected non-zero exit after SIGTERM during push; stderr:\n%s", stderr.String())
 			}
@@ -1133,6 +1188,7 @@ sleep 5
 		case <-time.After(testWaitTimeout):
 			_ = cmd.Process.Kill()
 			<-waitDone
+			waited = true
 			t.Fatalf("launch did not exit within %s after SIGTERM during push; stderr:\n%s", testWaitTimeout, stderr.String())
 		}
 

@@ -83,7 +83,7 @@ func TestWaitRemoteCopiesReportAndAsksHost(t *testing.T) {
 
 	t.Run("stall detection stays off for remote subagents", func(t *testing.T) {
 		rf := newRemoteFixture(t)
-		rf.setEnv("SUBAGENT_WAIT_POLL_MS", "10")
+		rf.setEnv("SUBAGENT_WAIT_POLL_MS", "300")
 		rf.setEnv("SUBAGENT_STALL_CHECK_MS", "10")
 		resp := launchRemoteForReturn(t, rf, "widget")
 		rec := rf.onlyRecord()
@@ -99,13 +99,18 @@ func TestWaitRemoteCopiesReportAndAsksHost(t *testing.T) {
 			done <- result{out, errOut, code}
 		}()
 
-		waitForCondition(t, "multiple remote polls", func() bool {
-			return strings.Count(rf.readLog("rex.log"), "rpi block call -b "+resp.Block+" process") >= 2
+		waitForCondition(t, "five remote polls past the stall window", func() bool {
+			select {
+			case res := <-done:
+				t.Fatalf("remote wait exited early (stall detection should be off): code=%d stdout=%s stderr=%s", res.code, res.stdout, res.stderr)
+			default:
+			}
+			return strings.Count(rf.readLog("rex.log"), "rpi block call -b "+resp.Block+" process") >= 5
 		})
 		select {
 		case res := <-done:
 			t.Fatalf("remote wait exited early (stall detection should be off): code=%d stdout=%s stderr=%s", res.code, res.stdout, res.stderr)
-		case <-time.After(1200 * time.Millisecond):
+		default:
 		}
 
 		writeRemoteReport(t, rec.RemoteReport, "Done.\n")
@@ -261,12 +266,20 @@ func TestWaitRemoteCopiesReportAndAsksHost(t *testing.T) {
 		})
 		rf.failSSHTarget("vieitesrpi")
 		rf.setRexProcessBlock(resp.Block, `{"last_exit":0}`)
-		started := time.Now()
+		basePolls := strings.Count(rf.readLog("rex.log"), "rpi block call -b "+resp.Block+" process")
 
+		waitForCondition(t, "further polls while final copy is unreachable", func() bool {
+			select {
+			case res := <-done:
+				t.Fatalf("wait returned before host timeout with partial report: code=%d stdout=%s stderr=%s", res.code, res.stdout, res.stderr)
+			default:
+			}
+			return strings.Count(rf.readLog("rex.log"), "rpi block call -b "+resp.Block+" process") >= basePolls+4
+		})
 		select {
 		case res := <-done:
 			t.Fatalf("wait returned before host timeout with partial report: code=%d stdout=%s stderr=%s", res.code, res.stdout, res.stderr)
-		case <-time.After(150 * time.Millisecond):
+		default:
 		}
 
 		var res result
@@ -274,9 +287,6 @@ func TestWaitRemoteCopiesReportAndAsksHost(t *testing.T) {
 		case res = <-done:
 		case <-time.After(testWaitTimeout):
 			t.Fatal("wait did not fail after copy timeout")
-		}
-		if elapsed := time.Since(started); elapsed < 350*time.Millisecond {
-			t.Fatalf("wait failed after %s, want it to keep waiting near the 500ms timeout", elapsed)
 		}
 		if res.code == 0 {
 			t.Fatalf("expected wait to fail when final copy stays unreachable, stdout:\n%s", res.stdout)
@@ -320,10 +330,19 @@ func TestWaitRemoteCopiesReportAndAsksHost(t *testing.T) {
 		})
 		rf.failSSHTarget("vieitesrpi")
 		rf.setRexProcessBlock(resp.Block, `{"last_exit":0}`)
+		basePolls := strings.Count(rf.readLog("rex.log"), "rpi block call -b "+resp.Block+" process")
+		waitForCondition(t, "further polls while final copy fails", func() bool {
+			select {
+			case res := <-done:
+				t.Fatalf("wait returned while final copy failed: code=%d stdout=%s stderr=%s", res.code, res.stdout, res.stderr)
+			default:
+			}
+			return strings.Count(rf.readLog("rex.log"), "rpi block call -b "+resp.Block+" process") >= basePolls+4
+		})
 		select {
 		case res := <-done:
 			t.Fatalf("wait returned while final copy failed: code=%d stdout=%s stderr=%s", res.code, res.stdout, res.stderr)
-		case <-time.After(120 * time.Millisecond):
+		default:
 		}
 		if err := os.Remove(filepath.Join(rf.root, "ssh-fail-vieitesrpi")); err != nil {
 			t.Fatalf("remove ssh fail: %v", err)

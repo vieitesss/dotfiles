@@ -251,34 +251,32 @@ func registerPIDCleanup(t *testing.T, pid int) {
 
 func waitForPIDFile(t *testing.T, path string) int {
 	t.Helper()
-	deadline := time.Now().Add(testWaitTimeout)
-	for time.Now().Before(deadline) {
+	var pid int
+	waitForCondition(t, "pidfile "+path, func() bool {
 		data, err := os.ReadFile(path)
-		if err == nil {
-			s := strings.TrimSpace(string(data))
-			if s != "" {
-				pid, err := strconv.Atoi(s)
-				if err == nil && pid > 0 {
-					return pid
-				}
-			}
+		if err != nil {
+			return false
 		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Fatalf("timed out after %s waiting for pidfile %s", testWaitTimeout, path)
-	return 0
+		s := strings.TrimSpace(string(data))
+		if s == "" {
+			return false
+		}
+		n, err := strconv.Atoi(s)
+		if err != nil || n <= 0 {
+			return false
+		}
+		pid = n
+		return true
+	})
+	return pid
 }
 
 func waitForFile(t *testing.T, path string) {
 	t.Helper()
-	deadline := time.Now().Add(testWaitTimeout)
-	for time.Now().Before(deadline) {
-		if _, err := os.Stat(path); err == nil {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Fatalf("timed out after %s waiting for file %s", testWaitTimeout, path)
+	waitForCondition(t, "file "+path, func() bool {
+		_, err := os.Stat(path)
+		return err == nil
+	})
 }
 
 func pidAlive(pid int) bool {
@@ -306,14 +304,10 @@ func (sp *startedProc) waitDead() bool {
 
 func waitPIDDead(t *testing.T, pid int) bool {
 	t.Helper()
-	deadline := time.Now().Add(testWaitTimeout)
-	for time.Now().Before(deadline) {
-		if !pidAlive(pid) {
-			return true
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	return !pidAlive(pid)
+	waitForCondition(t, fmt.Sprintf("pid %d to exit", pid), func() bool {
+		return !pidAlive(pid)
+	})
+	return true
 }
 
 func (f *fixture) useWindowPID(block string, pid int) {
@@ -388,7 +382,7 @@ func TestCloseReapsReparentedPeersInGroup(t *testing.T) {
 
 	inPIDFile := filepath.Join(f.tmpDir, "reparented-in.pid")
 	outPIDFile := filepath.Join(f.tmpDir, "reparented-out.pid")
-	pyScript := `import os, subprocess, sys, time
+	pyScript := `import os, signal, subprocess, sys
 worktree, outside, pid_in, pid_out = sys.argv[1:5]
 os.setsid()
 def spawn_reparented(cwd, pidfile):
@@ -402,7 +396,7 @@ def spawn_reparented(cwd, pidfile):
     os.waitpid(mid, 0)
 spawn_reparented(worktree, pid_in)
 spawn_reparented(outside, pid_out)
-time.sleep(300)`
+signal.pause()`
 	root := startProcInDir(t, worktree, "python3", "-c", pyScript, worktree, outside, inPIDFile, outPIDFile)
 	inPID := waitForPIDFile(t, inPIDFile)
 	outPID := waitForPIDFile(t, outPIDFile)
@@ -711,7 +705,7 @@ func TestCloseDoesNotEscalateWhenProcessLeavesWorktree(t *testing.T) {
 
 	readyFile := filepath.Join(f.tmpDir, "mover.ready")
 	movedFile := filepath.Join(f.tmpDir, "mover.moved")
-	pyScript := `import os, signal, sys, time
+	pyScript := `import os, signal, sys
 outside, ready, moved = sys.argv[1:4]
 def move(*_):
     os.chdir(outside)
@@ -719,7 +713,7 @@ def move(*_):
 signal.signal(signal.SIGINT, move)
 open(ready, "w").close()
 while True:
-    time.sleep(0.02)`
+    signal.pause()`
 	mover := startProcInDir(t, worktree, "python3", "-c", pyScript, outside, readyFile, movedFile)
 	waitForFile(t, readyFile)
 	f.useWindowPID("block-1", mover.pid)
@@ -762,7 +756,7 @@ func TestCloseBackslashAndNewlinePaths(t *testing.T) {
 		})
 		ownPIDFile := filepath.Join(f.tmpDir, "bs-own.pid")
 		sibPIDFile := filepath.Join(f.tmpDir, "bs-sib.pid")
-		pyScript := `import os, subprocess, sys, time
+		pyScript := `import os, signal, subprocess, sys
 sub, sib, own_file, sib_file = sys.argv[1:5]
 os.setsid()
 def spawn(cwd, pidfile):
@@ -776,7 +770,7 @@ def spawn(cwd, pidfile):
     os.waitpid(mid, 0)
 spawn(sub, own_file)
 spawn(sib, sib_file)
-time.sleep(300)`
+signal.pause()`
 		root := startProcInDir(t, f.tmpDir, "python3", "-c", pyScript, sub, siblingPrefix, ownPIDFile, sibPIDFile)
 		ownPID := waitForPIDFile(t, ownPIDFile)
 		sibPID := waitForPIDFile(t, sibPIDFile)
@@ -815,7 +809,7 @@ time.sleep(300)`
 
 		decoyPIDFile := filepath.Join(f.tmpDir, "decoy.pid")
 		ownPIDFile := filepath.Join(f.tmpDir, "own.pid")
-		pyScript := `import os, subprocess, sys, time
+		pyScript := `import os, signal, subprocess, sys
 wt_nl, wt_bsn, own_file, decoy_file = sys.argv[1:5]
 os.setsid()
 def spawn(cwd, pidfile):
@@ -829,7 +823,7 @@ def spawn(cwd, pidfile):
     os.waitpid(mid, 0)
 spawn(wt_nl, own_file)
 spawn(wt_bsn, decoy_file)
-time.sleep(300)`
+signal.pause()`
 		root := startProcInDir(t, f.tmpDir, "python3", "-c", pyScript, wtNewline, wtLiteralBackslashN, ownPIDFile, decoyPIDFile)
 		ownPID := waitForPIDFile(t, ownPIDFile)
 		decoyPID := waitForPIDFile(t, decoyPIDFile)
@@ -913,8 +907,10 @@ func TestCloseNeverSignalsSelfOrAncestors(t *testing.T) {
 
 	parentPIDFile := filepath.Join(f.tmpDir, "parent.pid")
 	goFile := filepath.Join(f.tmpDir, "go")
+	goGate, releaseGo := newFIFOGate(t, goFile)
+	_ = goGate
 	// Do not exec in the last command so bash remains the parent of subagent close.
-	script := fmt.Sprintf(`echo $$ > %q; while [ ! -f %q ]; do sleep 0.01; done; %q close win-1`, parentPIDFile, goFile, binaryPath)
+	script := fmt.Sprintf(`echo $$ > %q; read _ < %q || true; %q close win-1`, parentPIDFile, goFile, binaryPath)
 
 	cmd := exec.Command("bash", "-c", script)
 	cmd.Dir = worktree
@@ -929,18 +925,25 @@ func TestCloseNeverSignalsSelfOrAncestors(t *testing.T) {
 	go func() {
 		done <- cmd.Wait()
 	}()
+	waited := false
 	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
+		releaseGo()
+		if !waited {
+			select {
+			case <-done:
+			case <-time.After(testWaitTimeout):
+			}
+		}
 	})
 
 	parentPID := waitForPIDFile(t, parentPIDFile)
 	f.useWindowPID("block-1", parentPID)
-	if err := os.WriteFile(goFile, []byte("1"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	releaseGo()
 
 	select {
 	case err := <-done:
+		waited = true
 		if err != nil {
 			t.Fatalf("parent running close failed: %v\nstderr:\n%s", err, errBuf.String())
 		}

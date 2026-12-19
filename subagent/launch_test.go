@@ -1364,10 +1364,11 @@ func TestLaunchSignalWhileWindowOpens(t *testing.T) {
 	for _, tc := range signals {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
-			t.Cleanup(func() {
-				_ = os.WriteFile(filepath.Join(f.root, "stop-rex"), nil, 0o644)
-				_ = os.WriteFile(filepath.Join(f.root, "try-child"), nil, 0o644)
-			})
+			_, releaseStopRex := newFIFOGate(t, filepath.Join(f.root, "stop-rex"))
+			tryChild, releaseTryChild := newFIFOGate(t, filepath.Join(f.root, "try-child"))
+			_ = tryChild
+			childPIDFile := filepath.Join(f.root, "rex-child.pid")
+			t.Cleanup(func() { killRecordedPID(t, childPIDFile) })
 
 			writeExe(t, filepath.Join(f.binDir, "rex"), `#!/bin/sh
 set -eu
@@ -1393,12 +1394,15 @@ case "$sub" in
             esac
         done
         (
-            until [ -f "$FIXTURE_DIR/try-child" ]; do sleep 0.02; done
+            exec 3< "$FIXTURE_DIR/try-child"
+            : > "$FIXTURE_DIR/try-child-waiting"
+            read -r _ <&3 || true
             "$@" >/dev/null 2>&1 || true
             : > "$FIXTURE_DIR/child-done"
         ) </dev/null >/dev/null 2>&1 &
+        echo $! > "$FIXTURE_DIR/rex-child.pid"
         : > "$FIXTURE_DIR/opening"
-        while [ ! -f "$FIXTURE_DIR/stop-rex" ]; do sleep 0.02; done
+        read _ < "$FIXTURE_DIR/stop-rex" || true
         ;;
     *)
         exit 1
@@ -1413,23 +1417,41 @@ esac
 			if err := cmd.Start(); err != nil {
 				t.Fatalf("start launch: %v", err)
 			}
+			waitDone := make(chan error, 1)
+			go func() { waitDone <- cmd.Wait() }()
+			waited := false
+			t.Cleanup(func() {
+				_ = cmd.Process.Kill()
+				releaseStopRex()
+				releaseTryChild()
+				if !waited {
+					select {
+					case <-waitDone:
+					case <-time.After(testWaitTimeout):
+					}
+				}
+			})
 
-			waitForFile(t, filepath.Join(f.root, "opening"))
+			waitForCondition(t, "rex window open to block and wait for child release", func() bool {
+				_, openingErr := os.Stat(filepath.Join(f.root, "opening"))
+				_, waitingErr := os.Stat(filepath.Join(f.root, "try-child-waiting"))
+				return openingErr == nil && waitingErr == nil
+			})
 
 			if err := cmd.Process.Signal(tc.sig); err != nil {
 				t.Fatalf("send %s: %v", tc.name, err)
 			}
 
-			waitDone := make(chan error, 1)
-			go func() { waitDone <- cmd.Wait() }()
 			select {
 			case err := <-waitDone:
+				waited = true
 				if err == nil {
 					t.Fatalf("expected non-zero exit after %s", tc.name)
 				}
 			case <-time.After(testWaitTimeout):
 				_ = cmd.Process.Kill()
 				<-waitDone
+				waited = true
 				t.Fatalf("launch did not exit within %s after %s", testWaitTimeout, tc.name)
 			}
 
@@ -1447,14 +1469,62 @@ esac
 				}
 			}
 
-			if err := os.WriteFile(filepath.Join(f.root, "try-child"), nil, 0o644); err != nil {
-				t.Fatalf("write try-child: %v", err)
-			}
+			releaseTryChild()
 			waitForFile(t, filepath.Join(f.root, "child-done"))
 			if f.readLog("pi.log") != "" || f.readLog("prompt.md") != "" {
 				t.Fatalf("agent started despite %s removing prompt file", tc.name)
 			}
 		})
+	}
+}
+
+func TestLaunchSignalAfterWindowOpenStopsPromptly(t *testing.T) {
+	f := newFixture(t)
+	f.setEnv("SUBAGENT_STARTUP_POLLS", "1")
+	f.setEnv("SUBAGENT_POLL_MS", "1500")
+	marker := filepath.Join(f.root, "confirming-start")
+	wrapRexOnBlock(t, f, fmt.Sprintf(": > %q", marker))
+
+	cmd := exec.Command(binaryPath, "launch", "--host", "local", "--stage", "build", "--item", "startup-sig")
+	cmd.Dir = f.repoDir
+	cmd.Env = f.buildEnv()
+	cmd.Stdin = strings.NewReader("Signal after window opens.\n")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start launch: %v", err)
+	}
+	waitDone := make(chan error, 1)
+	go func() { waitDone <- cmd.Wait() }()
+	waited := false
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		if !waited {
+			select {
+			case <-waitDone:
+			case <-time.After(testWaitTimeout):
+			}
+		}
+	})
+
+	waitForFile(t, marker)
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("send SIGTERM: %v", err)
+	}
+	select {
+	case err := <-waitDone:
+		waited = true
+		if err == nil {
+			t.Fatalf("expected non-zero exit after SIGTERM after window open; stderr:\n%s", stderr.String())
+		}
+		if recs := f.readRecords(); len(recs) != 1 {
+			t.Fatalf("expected the opened window record to remain after SIGTERM, got %+v", recs)
+		}
+	case <-time.After(testWaitTimeout):
+		_ = cmd.Process.Kill()
+		<-waitDone
+		waited = true
+		t.Fatalf("launch did not stop within %s after SIGTERM after window open; stderr:\n%s", testWaitTimeout, stderr.String())
 	}
 }
 
@@ -1503,9 +1573,9 @@ func TestWaitAndCloseStopOnSignal(t *testing.T) {
 
 	t.Run("close stops on SIGTERM", func(t *testing.T) {
 		f := newFixture(t)
-		t.Cleanup(func() {
-			_ = os.WriteFile(filepath.Join(f.root, "stop-rex"), nil, 0o644)
-		})
+		_, releaseStopRex := newFIFOGate(t, filepath.Join(f.root, "stop-rex"))
+		stubPIDFile := filepath.Join(f.root, "closing-rex.pid")
+		t.Cleanup(func() { killRecordedPID(t, stubPIDFile) })
 		f.seedRecord("", stateRecord{
 			Window: "win-sig",
 			Block:  "blk-sig",
@@ -1528,8 +1598,9 @@ case "${1:-}" in
     block) printf '{"last_exit":null}\n' ;;
     window)
         [ "${2:-}" = "close" ] || exit 1
+        echo $$ > "$FIXTURE_DIR/closing-rex.pid"
         : > "$FIXTURE_DIR/closing"
-        while [ ! -f "$FIXTURE_DIR/stop-rex" ]; do sleep 0.02; done
+        read _ < "$FIXTURE_DIR/stop-rex" || true
         ;;
     *) exit 1 ;;
 esac
@@ -1541,21 +1612,34 @@ esac
 		if err := cmd.Start(); err != nil {
 			t.Fatalf("start close: %v", err)
 		}
+		waitDone := make(chan error, 1)
+		go func() { waitDone <- cmd.Wait() }()
+		waited := false
+		t.Cleanup(func() {
+			_ = cmd.Process.Kill()
+			releaseStopRex()
+			if !waited {
+				select {
+				case <-waitDone:
+				case <-time.After(testWaitTimeout):
+				}
+			}
+		})
 
 		waitForFile(t, filepath.Join(f.root, "closing"))
 		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 			t.Fatalf("send SIGTERM: %v", err)
 		}
-		waitDone := make(chan error, 1)
-		go func() { waitDone <- cmd.Wait() }()
 		select {
 		case err := <-waitDone:
+			waited = true
 			if err == nil {
 				t.Fatalf("expected non-zero exit from close on SIGTERM")
 			}
 		case <-time.After(testWaitTimeout):
 			_ = cmd.Process.Kill()
 			<-waitDone
+			waited = true
 			t.Fatalf("close did not stop within %s after SIGTERM", testWaitTimeout)
 		}
 	})
@@ -1973,48 +2057,63 @@ func TestLaunchSignalWhileWaitingForLock(t *testing.T) {
 		_ = lockFile.Close()
 	})
 
-	hookPath := filepath.Join(f.repoDir, ".agents", "worktree-setup")
-	if err := os.MkdirAll(filepath.Dir(hookPath), 0o755); err != nil {
-		t.Fatalf("mkdir hook dir: %v", err)
-	}
-	beforeLock := filepath.Join(f.root, "before-lock")
-	if err := os.WriteFile(hookPath, []byte(fmt.Sprintf("#!/bin/sh\n: > %q\n", beforeLock)), 0o755); err != nil {
-		t.Fatalf("write hook: %v", err)
-	}
-
+	watcher := newLineWatcher("waiting for another launch to finish")
 	cmd := exec.Command(binaryPath, "launch", "--host", "local", "--stage", "build", "--item", "lock-sig")
 	cmd.Dir = f.repoDir
 	cmd.Env = f.buildEnv()
 	cmd.Stdin = strings.NewReader("Wait for launch lock.\n")
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	cmd.Stderr = watcher
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start launch: %v", err)
 	}
+	waitDone := make(chan error, 1)
+	go func() { waitDone <- cmd.Wait() }()
+	waited := false
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		if !waited {
+			select {
+			case <-waitDone:
+			case <-time.After(testWaitTimeout):
+			}
+		}
+	})
 
-	waitForFile(t, beforeLock)
-	time.Sleep(500 * time.Millisecond)
+	select {
+	case <-watcher.seen:
+	case err := <-waitDone:
+		waited = true
+		t.Fatalf("launch exited before waiting for lock: %v; stderr:\n%s", err, watcher.String())
+	case <-time.After(testWaitTimeout):
+		_ = cmd.Process.Kill()
+		<-waitDone
+		waited = true
+		t.Fatalf("launch did not report waiting for lock within %s; stderr:\n%s", testWaitTimeout, watcher.String())
+	}
+	if !strings.Contains(watcher.String(), "[subagent] waiting for another launch to finish") {
+		t.Fatalf("launch did not report waiting for lock; stderr:\n%s", watcher.String())
+	}
 
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatalf("send SIGTERM: %v", err)
 	}
-	waitDone := make(chan error, 1)
-	go func() { waitDone <- cmd.Wait() }()
 	select {
 	case err := <-waitDone:
+		waited = true
 		if err == nil {
-			t.Fatalf("expected non-zero exit after SIGTERM while waiting for lock; stderr:\n%s", stderr.String())
+			t.Fatalf("expected non-zero exit after SIGTERM while waiting for lock; stderr:\n%s", watcher.String())
 		}
-		if strings.Contains(stderr.String(), "has held") {
-			t.Fatalf("launch failed by lock timeout instead of SIGTERM:\n%s", stderr.String())
+		if strings.Contains(watcher.String(), "has held") {
+			t.Fatalf("launch failed by lock timeout instead of SIGTERM:\n%s", watcher.String())
 		}
-		if !strings.Contains(stderr.String(), "context canceled") {
-			t.Fatalf("launch did not exit from SIGTERM while waiting for lock; stderr:\n%s", stderr.String())
+		if !strings.Contains(watcher.String(), "context canceled") {
+			t.Fatalf("launch did not exit from SIGTERM while waiting for lock; stderr:\n%s", watcher.String())
 		}
 	case <-time.After(testWaitTimeout):
 		_ = cmd.Process.Kill()
 		<-waitDone
-		t.Fatalf("launch did not stop within %s on SIGTERM while waiting for lock; stderr:\n%s", testWaitTimeout, stderr.String())
+		waited = true
+		t.Fatalf("launch did not stop within %s on SIGTERM while waiting for lock; stderr:\n%s", testWaitTimeout, watcher.String())
 	}
 }
 
@@ -2026,12 +2125,15 @@ func TestCloseInterruptedDuringGraceSendsNoFurtherSignals(t *testing.T) {
 	readyFile := filepath.Join(f.root, "stubborn.ready")
 	gotIntFile := filepath.Join(f.root, "got.int")
 	gotTermFile := filepath.Join(f.root, "got.term")
+	gotUsr1File := filepath.Join(f.root, "got.usr1")
+	_, releaseStubbornGate := newFIFOGate(t, filepath.Join(f.root, "stubborn.gate"))
 	script := fmt.Sprintf(
-		`trap ': > %q' INT; trap ': > %q' TERM; echo $$ > %q; while :; do sleep 0.1; done`,
-		gotIntFile, gotTermFile, readyFile,
+		`trap ': > %q' INT; trap ': > %q; exit 1' TERM; trap ': > %q' USR1; echo $$ > %q; while :; do read -r _ < %q || true; done`,
+		gotIntFile, gotTermFile, gotUsr1File, readyFile, filepath.Join(f.root, "stubborn.gate"),
 	)
 	stubborn := startProcInDir(t, wt, "bash", "-c", script)
 	_ = waitForPIDFile(t, readyFile)
+	t.Cleanup(releaseStubbornGate)
 
 	f.seedRecord("", stateRecord{
 		Window: "win-1",
@@ -2071,7 +2173,10 @@ func TestCloseInterruptedDuringGraceSendsNoFurtherSignals(t *testing.T) {
 		t.Fatalf("close did not exit within %s after SIGTERM", testWaitTimeout)
 	}
 
-	time.Sleep(100 * time.Millisecond)
+	if err := syscall.Kill(stubborn.pid, syscall.SIGUSR1); err != nil {
+		t.Fatalf("interrupted close terminated child process before grace period ended: %v", err)
+	}
+	waitForFile(t, gotUsr1File)
 	if _, err := os.Stat(gotTermFile); !os.IsNotExist(err) {
 		t.Fatalf("interrupted close sent SIGTERM to child process before grace period ended")
 	}
