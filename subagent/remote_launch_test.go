@@ -1,6 +1,7 @@
 package subagent_test
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
@@ -969,6 +970,8 @@ func TestRemoteLaunchMiseSetupAndRollback(t *testing.T) {
 		cmd.Dir = rf.workRepo
 		cmd.Env = rf.buildEnv()
 		cmd.Stdin = strings.NewReader("Interrupted launch.\n")
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
 		if err := cmd.Start(); err != nil {
 			t.Fatalf("start launch: %v", err)
 		}
@@ -982,12 +985,15 @@ func TestRemoteLaunchMiseSetupAndRollback(t *testing.T) {
 		select {
 		case err := <-waitDone:
 			if err == nil {
-				t.Fatalf("expected non-zero exit after SIGTERM")
+				t.Fatalf("expected non-zero exit after SIGTERM; stderr:\n%s", stderr.String())
+			}
+			if !strings.Contains(stderr.String(), "context canceled") {
+				t.Fatalf("launch did not exit from SIGTERM during window open; stderr:\n%s", stderr.String())
 			}
 		case <-time.After(testWaitTimeout):
 			_ = cmd.Process.Kill()
 			<-waitDone
-			t.Fatalf("launch did not exit within %s after SIGTERM", testWaitTimeout)
+			t.Fatalf("launch did not exit within %s after SIGTERM; stderr:\n%s", testWaitTimeout, stderr.String())
 		}
 
 		rf.assertNoBranchesOrWorktrees(t)
@@ -1034,12 +1040,17 @@ func TestRemoteLaunchMiseSetupAndRollback(t *testing.T) {
 		cmd.Dir = rf.workRepo
 		cmd.Env = rf.buildEnv()
 		cmd.Stdin = strings.NewReader("Interrupted during lock wait.\n")
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
 		if err := cmd.Start(); err != nil {
 			t.Fatalf("start launch: %v", err)
 		}
 
 		waitForFile(t, marker)
-		time.Sleep(50 * time.Millisecond)
+		waitForCondition(t, "remote rex session setup before lock wait", func() bool {
+			return strings.Contains(rf.readLog("rex.log"), " new ")
+		})
+		time.Sleep(500 * time.Millisecond)
 		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 			t.Fatalf("send SIGTERM: %v", err)
 		}
@@ -1048,12 +1059,18 @@ func TestRemoteLaunchMiseSetupAndRollback(t *testing.T) {
 		select {
 		case err := <-waitDone:
 			if err == nil {
-				t.Fatalf("expected non-zero exit after SIGTERM during lock wait")
+				t.Fatalf("expected non-zero exit after SIGTERM during lock wait; stderr:\n%s", stderr.String())
+			}
+			if strings.Contains(stderr.String(), "has held") {
+				t.Fatalf("launch failed by lock timeout instead of SIGTERM:\n%s", stderr.String())
+			}
+			if !strings.Contains(stderr.String(), "context canceled") {
+				t.Fatalf("launch did not exit from SIGTERM during lock wait; stderr:\n%s", stderr.String())
 			}
 		case <-time.After(testWaitTimeout):
 			_ = cmd.Process.Kill()
 			<-waitDone
-			t.Fatalf("launch did not exit within %s after SIGTERM during lock wait", testWaitTimeout)
+			t.Fatalf("launch did not exit within %s after SIGTERM during lock wait; stderr:\n%s", testWaitTimeout, stderr.String())
 		}
 
 		rf.assertNoBranchesOrWorktrees(t)
@@ -1093,6 +1110,8 @@ sleep 5
 		cmd.Dir = rf.workRepo
 		cmd.Env = rf.buildEnv()
 		cmd.Stdin = strings.NewReader("Interrupted during push.\n")
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
 		if err := cmd.Start(); err != nil {
 			t.Fatalf("start launch: %v", err)
 		}
@@ -1106,12 +1125,15 @@ sleep 5
 		select {
 		case err := <-waitDone:
 			if err == nil {
-				t.Fatalf("expected non-zero exit after SIGTERM during push")
+				t.Fatalf("expected non-zero exit after SIGTERM during push; stderr:\n%s", stderr.String())
+			}
+			if !strings.Contains(stderr.String(), "signal: killed") && !strings.Contains(stderr.String(), "context canceled") {
+				t.Fatalf("launch did not fail from SIGTERM during push; stderr:\n%s", stderr.String())
 			}
 		case <-time.After(testWaitTimeout):
 			_ = cmd.Process.Kill()
 			<-waitDone
-			t.Fatalf("launch did not exit within %s after SIGTERM during push", testWaitTimeout)
+			t.Fatalf("launch did not exit within %s after SIGTERM during push; stderr:\n%s", testWaitTimeout, stderr.String())
 		}
 
 		rf.assertNoBranchesOrWorktrees(t)

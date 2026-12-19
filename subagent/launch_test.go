@@ -972,7 +972,7 @@ func TestLaunchWorktreeCWDAndHook(t *testing.T) {
 				}
 			}
 		})
-		writeHook(t, f.repoDir, fmt.Sprintf("#!/bin/sh\nsleep 15 &\necho $! > %q\nexit 0\n", pidFile), 0o755)
+		writeHook(t, f.repoDir, fmt.Sprintf("#!/bin/sh\nsleep 120 &\necho $! > %q\nexit 0\n", pidFile), 0o755)
 
 		type result struct {
 			stderr string
@@ -992,6 +992,17 @@ func TestLaunchWorktreeCWDAndHook(t *testing.T) {
 			}
 		case <-time.After(testWaitTimeout):
 			t.Fatalf("launch blocked waiting on hook's background child")
+		}
+		data, err := os.ReadFile(pidFile)
+		if err != nil {
+			t.Fatalf("read hook child pid file: %v", err)
+		}
+		var pid int
+		if _, err := fmt.Sscanf(strings.TrimSpace(string(data)), "%d", &pid); err != nil || pid <= 0 {
+			t.Fatalf("hook child pid file = %q, want positive pid", data)
+		}
+		if !pidAlive(pid) {
+			t.Fatalf("launch returned after hook background child %d exited; launch must not wait for it", pid)
 		}
 	})
 
@@ -1975,12 +1986,14 @@ func TestLaunchSignalWhileWaitingForLock(t *testing.T) {
 	cmd.Dir = f.repoDir
 	cmd.Env = f.buildEnv()
 	cmd.Stdin = strings.NewReader("Wait for launch lock.\n")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start launch: %v", err)
 	}
 
 	waitForFile(t, beforeLock)
-	time.Sleep(50 * time.Millisecond)
+	time.Sleep(500 * time.Millisecond)
 
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatalf("send SIGTERM: %v", err)
@@ -1990,12 +2003,18 @@ func TestLaunchSignalWhileWaitingForLock(t *testing.T) {
 	select {
 	case err := <-waitDone:
 		if err == nil {
-			t.Fatalf("expected non-zero exit after SIGTERM while waiting for lock")
+			t.Fatalf("expected non-zero exit after SIGTERM while waiting for lock; stderr:\n%s", stderr.String())
+		}
+		if strings.Contains(stderr.String(), "has held") {
+			t.Fatalf("launch failed by lock timeout instead of SIGTERM:\n%s", stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "context canceled") {
+			t.Fatalf("launch did not exit from SIGTERM while waiting for lock; stderr:\n%s", stderr.String())
 		}
 	case <-time.After(testWaitTimeout):
 		_ = cmd.Process.Kill()
 		<-waitDone
-		t.Fatalf("launch did not stop within %s on SIGTERM while waiting for lock", testWaitTimeout)
+		t.Fatalf("launch did not stop within %s on SIGTERM while waiting for lock; stderr:\n%s", testWaitTimeout, stderr.String())
 	}
 }
 
