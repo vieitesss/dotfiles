@@ -54,7 +54,10 @@ Usage:
       reason stalled when no file in the Subagent's worktree has changed for
       --stall-seconds (default 1200; 0 turns it off): a tool call that hangs
       prints nothing and writes nothing, and would otherwise be waited on
-      forever.
+      forever. For a remote Subagent the wait asks its Host, polls the remote
+      report at most every 5 seconds while the local report is missing, copies
+      it again before returning, and uses no stall detection. An unreachable
+      Host counts as unknown, like an unreachable Rex.
 
   subagent fetch NAME
       Fetch a remote Subagent's branch from its Host into the local main checkout
@@ -67,7 +70,8 @@ Usage:
       printing every pid and command it stopped. Only that window's own process tree is stopped.
       A remote Subagent closes through rex -S HOST, then its remote worktree and
       branch are removed; removal is refused while the branch has commits not
-      in the local repo. recado://HOST/<name> is accepted for a known remote
+      in the local repo or the worktree has uncommitted changes. It does not
+      copy the report. recado://HOST/<name> is accepted for a known remote
       Host; unknown hosts are rejected.
 
   subagent ls

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"subagent/internal/machines"
+	"subagent/internal/shell"
 	"subagent/internal/ssh"
 )
 
@@ -142,4 +143,50 @@ printf 'ok\n%s\n%s\n' "$repo" "$tip"`)
 		lines = append(lines, "")
 	}
 	return WorktreeInfoResult{Status: lines[0], Repo: lines[1], Tip: lines[2]}, nil
+}
+
+// DirtyWorktree returns the porcelain status lines of a remote worktree.
+func DirtyWorktree(ctx context.Context, host, wt string) ([]string, error) {
+	sshTarget, err := SSHTarget(host)
+	if err != nil {
+		return nil, err
+	}
+	out, err := runRemoteScript(ctx, sshTarget, nil, []string{wt}, `git -C "$1" status --porcelain`)
+	if err != nil {
+		return nil, err
+	}
+	var lines []string
+	for _, line := range strings.Split(strings.TrimSuffix(out, "\n"), "\n") {
+		if line != "" {
+			lines = append(lines, strings.TrimSuffix(line, "\r"))
+		}
+	}
+	return lines, nil
+}
+
+// RemoveWorktree removes a remote worktree and optionally deletes its branch.
+func RemoveWorktree(ctx context.Context, host, repo, wt, branch string, deleteBranch bool) error {
+	sshTarget, err := SSHTarget(host)
+	if err != nil {
+		return err
+	}
+	args := []string{repo, wt}
+	body := `git -C "$1" worktree remove --force "$2"`
+	if deleteBranch {
+		args = append(args, branch)
+		body += ` && git -C "$1" branch -D "$3"`
+	}
+	_, err = runRemoteScript(ctx, sshTarget, nil, args, body)
+	return err
+}
+
+// DiscardCommand returns the exact ssh command that discards uncommitted
+// changes in wt on host.
+func DiscardCommand(host, wt string) (string, error) {
+	sshTarget, err := SSHTarget(host)
+	if err != nil {
+		return "", err
+	}
+	script := buildRemoteScript([]string{wt}, `git -C "$1" reset --hard HEAD && git -C "$1" clean -fd`)
+	return "ssh " + shell.Quote(sshTarget) + " " + shell.Quote(script), nil
 }

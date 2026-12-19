@@ -82,18 +82,19 @@ func TestCloseTargetResolutionAndRefusals(t *testing.T) {
 		assertNotContains(t, f.readLog("rex.log"), "window close")
 	})
 
-	t.Run("non-local host exits non-zero with not built yet", func(t *testing.T) {
+	t.Run("remote record without worktree keeps record and reports missing", func(t *testing.T) {
 		f.writeMachinesTOML("[machines.rpi]\nkind = \"ssh\"\ntarget = \"vieitesrpi\"\n")
+		before := len(f.stateFiles())
 		f.seedRecord("win-rpi.json", stateRecord{Window: "win-rpi", Block: "b-rpi", Name: "subagent-build-remote", Host: "rpi"})
 
 		_, stderr, code := f.run("close", "recado://rpi/subagent-build-remote")
 		if code == 0 {
-			t.Fatalf("expected non-zero exit for remote host")
+			t.Fatalf("expected non-zero exit for remote host without worktree state")
 		}
-		assertContains(t, stderr, "not built yet")
-		assertNotContains(t, f.readLog("rex.log"), "window close")
-		if len(f.stateFiles()) != 3 {
-			t.Fatalf("expected all 3 records kept, got %v", f.stateFiles())
+		assertContains(t, stderr, "remote worktree or branch missing from rpi")
+		assertContains(t, f.readLog("rex.log"), "rpi window close win-rpi")
+		if len(f.stateFiles()) != before+1 {
+			t.Fatalf("expected all records kept, got %v", f.stateFiles())
 		}
 	})
 

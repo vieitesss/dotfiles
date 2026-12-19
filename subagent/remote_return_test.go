@@ -355,3 +355,198 @@ func TestFetchRemoteSubagent(t *testing.T) {
 		}
 	})
 }
+
+func TestCloseRemoteSubagent(t *testing.T) {
+	t.Parallel()
+
+	t.Run("removes window worktree branch and record without copying report", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		resp := launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+
+		_, stderr, code := rf.run("close", rec.Name)
+		if code != 0 {
+			t.Fatalf("close exit = %d, stderr:\n%s", code, stderr)
+		}
+		assertContains(t, stderr, "closed window "+resp.Window+" on rpi")
+		assertContains(t, stderr, "removed remote worktree "+rec.CWD)
+		assertContains(t, rf.readLog("rex.log"), "rpi window close "+resp.Window)
+		if _, err := os.Stat(rf.remoteWorktree(rec.Name)); !os.IsNotExist(err) {
+			t.Fatalf("remote worktree survived close: stat err=%v", err)
+		}
+		if out, err := exec.Command("git", "-C", remoteRepoPath(rf), "show-ref", "--verify", "--quiet", "refs/heads/"+rec.Name).CombinedOutput(); err == nil {
+			t.Fatalf("remote branch survived close: %s", out)
+		}
+		if files := rf.stateFiles(); len(files) != 0 {
+			t.Fatalf("close kept records: %v", files)
+		}
+		if _, err := os.Stat(rec.Report); !os.IsNotExist(err) {
+			t.Fatalf("close should not copy report, stat err=%v", err)
+		}
+	})
+
+	t.Run("resolves recado://HOST/name", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+
+		_, stderr, code := rf.run("close", "recado://rpi/"+rec.Name)
+		if code != 0 {
+			t.Fatalf("close recado://rpi exit = %d, stderr:\n%s", code, stderr)
+		}
+		assertContains(t, stderr, "closed window "+rec.Window+" on rpi")
+		if files := rf.stateFiles(); len(files) != 0 {
+			t.Fatalf("recado://rpi close kept records: %v", files)
+		}
+	})
+
+	t.Run("refuses unfetched commits then succeeds after fetch and close rerun", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		remoteTip := commitRemoteFile(t, rf.remoteWorktree(rec.Name), "remote.txt", "remote work\n")
+
+		_, stderr, code := rf.run("close", rec.Name)
+		if code == 0 {
+			t.Fatalf("expected close to refuse unfetched commits")
+		}
+		assertContains(t, stderr, "closed window "+rec.Window+" on rpi")
+		assertContains(t, stderr, "not in the local repo")
+		assertContains(t, stderr, "subagent fetch "+rec.Name)
+		assertContains(t, stderr, "then `subagent close "+rec.Name)
+		if _, err := os.Stat(rec.Report); !os.IsNotExist(err) {
+			t.Fatalf("refused close should not copy report, stat err=%v", err)
+		}
+		if len(rf.stateFiles()) != 1 {
+			t.Fatalf("refused close dropped record: %v", rf.stateFiles())
+		}
+		if _, err := os.Stat(rf.remoteWorktree(rec.Name)); err != nil {
+			t.Fatalf("refused close removed worktree: %v", err)
+		}
+		if out, err := exec.Command("git", "-C", remoteRepoPath(rf), "rev-parse", "--verify", "refs/heads/"+rec.Name).CombinedOutput(); err != nil {
+			t.Fatalf("refused close removed branch: %v\n%s", err, out)
+		}
+		if err := exec.Command("git", "-C", rf.workRepo, "cat-file", "-e", remoteTip+"^{commit}").Run(); err == nil {
+			t.Fatalf("refused close unexpectedly fetched %s", remoteTip)
+		}
+
+		if _, stderr, code := rf.run("fetch", rec.Name); code != 0 {
+			t.Fatalf("fetch exit = %d, stderr:\n%s", code, stderr)
+		}
+		_, stderr, code = rf.run("close", rec.Name)
+		if code != 0 {
+			t.Fatalf("close after fetch exit = %d, stderr:\n%s", code, stderr)
+		}
+		if _, err := os.Stat(rf.remoteWorktree(rec.Name)); !os.IsNotExist(err) {
+			t.Fatalf("close after fetch left worktree: stat err=%v", err)
+		}
+		if files := rf.stateFiles(); len(files) != 0 {
+			t.Fatalf("close after fetch kept records: %v", files)
+		}
+	})
+
+	t.Run("keeps worktree after refused diverged fetch", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		base := gitOutput(t, rf.workRepo, "rev-parse", "HEAD")
+		gitOutput(t, rf.workRepo, "checkout", "-q", "-b", rec.Name, base)
+		commitRemoteFile(t, rf.workRepo, "local.txt", "local work\n")
+		commitRemoteFile(t, rf.remoteWorktree(rec.Name), "remote.txt", "remote work\n")
+
+		if _, _, code := rf.run("fetch", rec.Name); code == 0 {
+			t.Fatalf("expected diverged fetch to fail")
+		}
+		_, stderr, code := rf.run("close", rec.Name)
+		if code == 0 {
+			t.Fatalf("expected close to refuse after refused fetch")
+		}
+		assertContains(t, stderr, "not in the local repo")
+		if len(rf.stateFiles()) != 1 {
+			t.Fatalf("close kept record = false: %v", rf.stateFiles())
+		}
+		if _, err := os.Stat(rf.remoteWorktree(rec.Name)); err != nil {
+			t.Fatalf("close removed worktree: %v", err)
+		}
+		if out, err := exec.Command("git", "-C", remoteRepoPath(rf), "rev-parse", "--verify", "refs/heads/"+rec.Name).CombinedOutput(); err != nil {
+			t.Fatalf("close removed branch: %v\n%s", err, out)
+		}
+	})
+
+	t.Run("refuses uncommitted changes and prints discard ssh command", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		strayPath := filepath.Join(rf.remoteWorktree(rec.Name), "stray.txt")
+		if err := os.WriteFile(strayPath, []byte("keep me?\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		_, stderr, code := rf.run("close", rec.Name)
+		if code == 0 {
+			t.Fatalf("expected close to refuse uncommitted remote changes")
+		}
+		assertContains(t, stderr, "uncommitted changes")
+		assertContains(t, stderr, "?? stray.txt")
+		assertContains(t, stderr, "ssh vieitesrpi")
+		assertContains(t, stderr, "reset --hard")
+		assertContains(t, stderr, "clean -fd")
+		if len(rf.stateFiles()) != 1 {
+			t.Fatalf("dirty close dropped record: %v", rf.stateFiles())
+		}
+		if _, err := os.Stat(strayPath); err != nil {
+			t.Fatalf("dirty close removed worktree: %v", err)
+		}
+
+		var discardCmd string
+		for _, line := range strings.Split(stderr, "\n") {
+			if idx := strings.Index(line, "ssh vieitesrpi "); idx >= 0 {
+				discardCmd = line[idx:]
+				break
+			}
+		}
+		if discardCmd == "" {
+			t.Fatalf("no discard ssh command in stderr:\n%s", stderr)
+		}
+		cmd := exec.Command("/bin/sh", "-c", discardCmd)
+		cmd.Env = rf.buildEnv()
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("discard command %q failed: %v\n%s", discardCmd, err, out)
+		}
+
+		if _, stderr, code := rf.run("close", rec.Name); code != 0 {
+			t.Fatalf("close after discard exit = %d, stderr:\n%s", code, stderr)
+		}
+		if _, err := os.Stat(rf.remoteWorktree(rec.Name)); !os.IsNotExist(err) {
+			t.Fatalf("close after discard left worktree: stat err=%v", err)
+		}
+		if files := rf.stateFiles(); len(files) != 0 {
+			t.Fatalf("close after discard kept records: %v", files)
+		}
+	})
+
+	t.Run("rex refusal keeps record and removes nothing", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		rf.setRexCloseMode("rpi", "refusal")
+
+		_, stderr, code := rf.run("close", rec.Name)
+		if code == 0 {
+			t.Fatalf("expected rex refusal to fail close")
+		}
+		assertContains(t, stderr, "could not close window")
+		assertContains(t, stderr, "kept record")
+		if len(rf.stateFiles()) != 1 {
+			t.Fatalf("rex refusal dropped record: %v", rf.stateFiles())
+		}
+		if _, err := os.Stat(rf.remoteWorktree(rec.Name)); err != nil {
+			t.Fatalf("rex refusal removed worktree: %v", err)
+		}
+		if out, err := exec.Command("git", "-C", remoteRepoPath(rf), "rev-parse", "--verify", "refs/heads/"+rec.Name).CombinedOutput(); err != nil {
+			t.Fatalf("rex refusal removed branch: %v\n%s", err, out)
+		}
+		assertNotContains(t, rf.readLog("ssh.log"), "worktree remove")
+		rf.setRexCloseMode("rpi", "")
+	})
+}

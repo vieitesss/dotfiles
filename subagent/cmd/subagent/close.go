@@ -33,7 +33,7 @@ func runClose(ctx context.Context, errOut io.Writer, args []string) (int, error)
 	}
 
 	if rec.Host != "local" {
-		return 1, fmt.Errorf("remote close for %s is not built yet", rec.Host)
+		return closeRemote(ctx, errOut, rec, statePath)
 	}
 
 	rexClient, err := rex.Find()
