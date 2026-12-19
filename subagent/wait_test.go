@@ -1096,3 +1096,66 @@ func TestWaitIgnoredSignalsDoNotStopWait(t *testing.T) {
 		})
 	}
 }
+
+func TestWaitRemoteFinalCopyFailureClearsWhenAgentContinues(t *testing.T) {
+	rf := newRemoteFixture(t)
+	rf.setEnv("SUBAGENT_WAIT_POLL_MS", "10")
+	rf.setEnv("SUBAGENT_REMOTE_REPORT_POLL_MS", "20")
+	rf.setEnv("SUBAGENT_REX_TIMEOUT_MS", "100")
+	resp := launchRemoteForReturn(t, rf, "w")
+	rec := rf.onlyRecord()
+	writeRemoteReport(t, rec.RemoteReport, "Done.\n")
+	rf.setRexProcessBlock(resp.Block, `{"last_exit":null}`)
+	rf.writeFixtureFile("recado-agents-rpi.json", fmt.Sprintf(`{"agents":[{"name":%q,"state":"idle"}]}`, rec.Name))
+
+	sshPath := filepath.Join(rf.binDir, "ssh")
+	orig, err := os.ReadFile(sshPath)
+	if err != nil {
+		t.Fatalf("read ssh stub: %v", err)
+	}
+	writeExe(t, sshPath, fmt.Sprintf(`#!/bin/sh
+case "$*" in *'exit 3; fi; cat'*)
+    echo x >>"$FIXTURE_DIR/copies"
+    if [ "$(wc -l <"$FIXTURE_DIR/copies")" -eq 2 ]; then
+        printf '{"agents":[{"name":%q,"state":"busy"}]}\n' >"$FIXTURE_DIR/recado-agents-rpi.json"
+        exit 255
+    fi
+    ;;
+esac
+`, rec.Name)+string(orig))
+
+	done := rf.runAsync("wait", rec.Name, "--idle-seconds", "0")
+
+	copies := func() int {
+		return strings.Count(rf.readLog("copies"), "x\n")
+	}
+	waitForCondition(t, "second copy to fail", func() bool { return copies() >= 2 })
+
+	basePolls := strings.Count(rf.readLog("rex.log"), "rpi block call -b "+resp.Block+" process")
+	waitForCondition(t, "wait to keep polling after the failed final copy", func() bool {
+		select {
+		case res := <-done:
+			t.Fatalf("wait ended after a failed final copy while the agent was working: code=%d stdout=%s stderr=%s",
+				res.code, res.stdout, res.stderr)
+		default:
+		}
+		return strings.Count(rf.readLog("rex.log"), "rpi block call -b "+resp.Block+" process") >= basePolls+15
+	})
+
+	rf.writeFixtureFile("recado-agents-rpi.json", fmt.Sprintf(`{"agents":[{"name":%q,"state":"idle"}]}`, rec.Name))
+	var res runResult
+	select {
+	case res = <-done:
+	case <-time.After(testWaitTimeout):
+		t.Fatal("wait did not finish after the agent became idle")
+	}
+	if res.code != 0 {
+		t.Fatalf("wait exit = %d, stderr:\n%s", res.code, res.stderr)
+	}
+	if got := parseWaitJSON(t, res.stdout); got.Reason != "idle" {
+		t.Fatalf("reason = %q, want idle", got.Reason)
+	}
+	if data, err := os.ReadFile(rec.Report); err != nil || string(data) != "Done.\n" {
+		t.Fatalf("local report = %q, err=%v", data, err)
+	}
+}
