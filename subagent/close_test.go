@@ -21,10 +21,7 @@ func (f *fixture) setRexCloseMode(server, mode string) {
 	if mode == "" {
 		return
 	}
-	path := filepath.Join(f.root, "rex-close-"+mode+"-"+server)
-	if err := os.WriteFile(path, []byte("1"), 0o644); err != nil {
-		f.t.Fatalf("write rex close mode %s: %v", mode, err)
-	}
+	f.writeFixtureFile("rex-close-"+mode+"-"+server, "1")
 }
 
 func (f *fixture) stateFiles() []string {
@@ -209,24 +206,6 @@ func newCloseFixture(t *testing.T) *fixture {
 	f.setEnv("SUBAGENT_REAP_GRACE_MS", "50")
 	f.setEnv("SUBAGENT_REAP_POLL_MS", "20")
 	return f
-}
-
-func (f *fixture) runInDir(dir string, args ...string) (stdout, stderr string, exitCode int) {
-	f.t.Helper()
-	cmd := exec.Command(binaryPath, args...)
-	cmd.Dir = dir
-	cmd.Env = f.buildEnv()
-	var outBuf, errBuf bytes.Buffer
-	cmd.Stdout = &outBuf
-	cmd.Stderr = &errBuf
-	err := cmd.Run()
-	if err != nil {
-		if exitErr, ok := err.(*exec.ExitError); ok {
-			return outBuf.String(), errBuf.String(), exitErr.ExitCode()
-		}
-		f.t.Fatalf("run %v in %s: %v", args, dir, err)
-	}
-	return outBuf.String(), errBuf.String(), 0
 }
 
 func createWorktree(t *testing.T, repoDir, worktreeDir, branch string) {
@@ -497,7 +476,9 @@ func TestCloseFindsRecordFromAnotherRepo(t *testing.T) {
 	leaked := startProcInDir(t, worktree, "sleep", "300")
 	f.useWindowPID("block-1", leaked.pid)
 
-	_, stderr, code := f.runInDir(otherRepo, "close", "win-1")
+	f.setEnv("SUBAGENT_REAP_GRACE_MS", "bad")
+	f.setEnv("SUBAGENT_REAP_POLL_MS", "0")
+	_, stderr, code := f.runInDir(otherRepo, "", "close", "win-1")
 	if code != 0 {
 		t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
 	}
@@ -649,6 +630,8 @@ func TestCloseMalformedAndMissingTrees(t *testing.T) {
 			{"garbage string pid", fmt.Sprintf(`{"child":{"pid":"garbage %d"}}`, kept.pid)},
 			{"trailing newline pid string", fmt.Sprintf(`{"child":{"pid":"%d\n"}}`, kept.pid)},
 			{"null pid", `{"child":{"pid":null}}`},
+			{"bool pid", `{"child":{"pid":true}}`},
+			{"zero pid", `{"child":{"pid":0}}`},
 			{"non-json", "not json"},
 		}
 		for _, tc := range cases {
@@ -757,9 +740,17 @@ while True:
 func TestCloseBackslashAndNewlinePaths(t *testing.T) {
 	f := newCloseFixture(t)
 
-	t.Run("worktree path with backslash", func(t *testing.T) {
+	t.Run("worktree path with backslash matches subdirs not sibling prefix", func(t *testing.T) {
 		worktree := filepath.Join(f.tmpDir, `wt\back`)
+		sub := filepath.Join(worktree, "sub")
+		siblingPrefix := filepath.Join(f.tmpDir, `wt\back2`)
 		createWorktree(t, f.repoDir, worktree, "wt-back")
+		if err := os.MkdirAll(sub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(siblingPrefix, 0o755); err != nil {
+			t.Fatal(err)
+		}
 
 		f.seedRecord("win-1.json", stateRecord{
 			Window: "win-1",
@@ -768,16 +759,40 @@ func TestCloseBackslashAndNewlinePaths(t *testing.T) {
 			CWD:    worktree,
 			Host:   "local",
 		})
-		own := startProcInDir(t, worktree, "sleep", "300")
-		f.useWindowPID("block-1", own.pid)
+		ownPIDFile := filepath.Join(f.tmpDir, "bs-own.pid")
+		sibPIDFile := filepath.Join(f.tmpDir, "bs-sib.pid")
+		pyScript := `import os, subprocess, sys, time
+sub, sib, own_file, sib_file = sys.argv[1:5]
+os.setsid()
+def spawn(cwd, pidfile):
+    mid = os.fork()
+    if mid == 0:
+        os.chdir(cwd)
+        proc = subprocess.Popen(["sleep", "300"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        with open(pidfile, "w") as h:
+            h.write("%d\n" % proc.pid)
+        os._exit(0)
+    os.waitpid(mid, 0)
+spawn(sub, own_file)
+spawn(sib, sib_file)
+time.sleep(300)`
+		root := startProcInDir(t, f.tmpDir, "python3", "-c", pyScript, sub, siblingPrefix, ownPIDFile, sibPIDFile)
+		ownPID := waitForPIDFile(t, ownPIDFile)
+		sibPID := waitForPIDFile(t, sibPIDFile)
+		registerPIDCleanup(t, ownPID)
+		registerPIDCleanup(t, sibPID)
+		f.useWindowPID("block-1", root.pid)
 
 		_, stderr, code := f.run("close", "win-1")
 		if code != 0 {
 			t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
 		}
-		assertContains(t, stderr, fmt.Sprintf("stopped pid %d", own.pid))
-		if !own.waitDead(2 * time.Second) {
-			t.Fatalf("close left pid %d running in backslash worktree", own.pid)
+		assertContains(t, stderr, fmt.Sprintf("stopped pid %d", ownPID))
+		if !waitPIDDead(t, ownPID) {
+			t.Fatalf("close left pid %d running in backslash subdir", ownPID)
+		}
+		if !pidAlive(sibPID) {
+			t.Fatalf("close killed sibling pid %d in %s", sibPID, siblingPrefix)
 		}
 	})
 
@@ -864,7 +879,9 @@ func TestCloseRelativeXDGStateHome(t *testing.T) {
 	leaked := startProcInDir(t, worktree, "sleep", "300")
 	f.useWindowPID("block-1", leaked.pid)
 
-	_, stderr, code := f.runInDir(otherRepo, "close", "win-1")
+	f.setEnv("SUBAGENT_REAP_GRACE_MS", "bad")
+	f.setEnv("SUBAGENT_REAP_POLL_MS", "0")
+	_, stderr, code := f.runInDir(otherRepo, "", "close", "win-1")
 	if code != 0 {
 		t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
 	}

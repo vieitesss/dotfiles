@@ -45,7 +45,7 @@ func runClose(ctx context.Context, errOut io.Writer, args []string) (int, error)
 		return 1, err
 	}
 
-	worktree, boundary, candidates, treeKnown := snapshotWindowWorktree(ctx, rexClient, rec)
+	worktree, boundary, isMain, candidates, treeKnown := snapshotWindowWorktree(ctx, rexClient, rec)
 
 	closeOut, closeCode, closeErr := rexClient.CloseWindow(ctx, "", rec.Window)
 	switch {
@@ -71,7 +71,7 @@ func runClose(ctx context.Context, errOut io.Writer, args []string) (int, error)
 		fmt.Fprintf(errOut, "[subagent] no worktree recorded for %s; nothing to reap\n", rec.Window)
 		return 0, nil
 	}
-	if main := mainRoot(ctx, boundary); main != "" && boundary == main {
+	if isMain {
 		fmt.Fprintf(errOut, "[subagent] %s ran in the main checkout %s; not reaping its processes\n", rec.Window, boundary)
 		return 0, nil
 	}
@@ -87,30 +87,30 @@ func runClose(ctx context.Context, errOut io.Writer, args []string) (int, error)
 	return 0, nil
 }
 
-func snapshotWindowWorktree(ctx context.Context, rexClient *rex.Client, rec state.Record) (worktree, boundary string, candidates []proc.Candidate, treeKnown bool) {
+func snapshotWindowWorktree(ctx context.Context, rexClient *rex.Client, rec state.Record) (worktree, boundary string, isMain bool, candidates []proc.Candidate, treeKnown bool) {
 	if rec.CWD == "" || rec.Block == "" {
-		return "", "", nil, true
+		return "", "", false, nil, true
 	}
 	info, err := os.Stat(rec.CWD)
 	if err != nil || !info.IsDir() {
-		return "", "", nil, true
+		return "", "", false, nil, true
 	}
 	worktree = evalPhysicalDir(rec.CWD)
-	boundary, isMain := worktreeBoundary(ctx, worktree)
+	boundary, isMain = worktreeBoundary(ctx, worktree)
 	if isMain {
-		return worktree, boundary, nil, true
+		return worktree, boundary, true, nil, true
 	}
 
 	rawProc, err := rexClient.BlockProcess(ctx, "", rec.Block)
 	if err != nil {
-		return worktree, boundary, nil, false
+		return worktree, boundary, false, nil, false
 	}
 	rootPID, ok := proc.ParseRexChildPID(rawProc)
 	if !ok {
-		return worktree, boundary, nil, false
+		return worktree, boundary, false, nil, false
 	}
 	candidates, treeKnown = proc.SnapshotTree(ctx, rootPID)
-	return worktree, boundary, candidates, treeKnown
+	return worktree, boundary, false, candidates, treeKnown
 }
 
 func worktreeBoundary(ctx context.Context, dir string) (boundary string, isMain bool) {
@@ -119,54 +119,18 @@ func worktreeBoundary(ctx context.Context, dir string) (boundary string, isMain 
 		lines := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
 		if len(lines) == 2 && lines[0] != "" && lines[1] != "" {
 			boundary = evalPhysicalDir(lines[0])
-			mainCheckout := evalPhysicalDir(filepath.Dir(lines[1]))
-			return boundary, mainCheckout != "" && boundary == mainCheckout
+			main := evalPhysicalDir(filepath.Dir(lines[1]))
+			return boundary, main != "" && boundary == main
 		}
 	}
-	boundary = checkoutRoot(ctx, dir)
-	if boundary == "" {
-		boundary = dir
+	boundary = dir
+	if out, err := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--show-toplevel").Output(); err == nil {
+		if top := strings.TrimSuffix(string(out), "\n"); top != "" {
+			boundary = evalPhysicalDir(top)
+		}
 	}
-	main := mainRoot(ctx, boundary)
+	main := mainCheckout(boundary)
 	return boundary, main != "" && boundary == main
-}
-
-func checkoutRoot(ctx context.Context, dir string) string {
-	out, err := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--show-toplevel").Output()
-	if err != nil {
-		return ""
-	}
-	top := strings.TrimSuffix(string(out), "\n")
-	if top == "" {
-		return ""
-	}
-	return evalPhysicalDir(top)
-}
-
-func mainRoot(ctx context.Context, dir string) string {
-	common := gitCommonDir(ctx, dir)
-	if common == "" {
-		return ""
-	}
-	if !filepath.IsAbs(common) {
-		common = filepath.Join(dir, common)
-	}
-	mainCheckout := filepath.Dir(common)
-	return evalPhysicalDir(mainCheckout)
-}
-
-func gitCommonDir(ctx context.Context, dir string) string {
-	out, err := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
-	if err == nil {
-		if s := strings.TrimSuffix(string(out), "\n"); s != "" {
-			return s
-		}
-	}
-	out, err = exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--git-common-dir").Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSuffix(string(out), "\n")
 }
 
 func evalPhysicalDir(dir string) string {

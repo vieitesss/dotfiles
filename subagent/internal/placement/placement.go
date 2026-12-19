@@ -14,6 +14,7 @@ import (
 	"subagent/internal/placement/decide"
 	"subagent/internal/proc"
 	"subagent/internal/rex"
+	"subagent/internal/shell"
 	"subagent/internal/state"
 )
 
@@ -224,7 +225,7 @@ func runRemoteProbe(ctx context.Context, h machines.Host, blocks []string) ([]by
 	remoteCmd.WriteString(`for d in "$HOME/.local/bin" "$HOME/.local/share/mise/shims"; do if [ -d "$d" ]; then PATH="$d:$PATH"; fi; done; export PATH; sh -s --`)
 	for _, b := range blocks {
 		remoteCmd.WriteByte(' ')
-		remoteCmd.WriteString(shellQuote(b))
+		remoteCmd.WriteString(shell.Quote(b))
 	}
 	cmd := exec.CommandContext(
 		ctx,
@@ -236,10 +237,6 @@ func runRemoteProbe(ctx context.Context, h machines.Host, blocks []string) ([]by
 	)
 	cmd.Stdin = strings.NewReader(probeScript)
 	return cmd.Output()
-}
-
-func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func parseProbeOutput(hostName, raw string) decide.HostMeasurement {

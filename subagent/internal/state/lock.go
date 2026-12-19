@@ -5,13 +5,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 )
 
 const (
 	defaultLockPollInterval = 250 * time.Millisecond
-	defaultLockMaxTries     = 240
+	defaultLockTimeout      = 60 * time.Second
 )
 
 // Lock serializes concurrent Subagent launches with an exclusive flock on one file.
@@ -19,16 +20,22 @@ const (
 type Lock struct {
 	path         string
 	pollInterval time.Duration
-	maxTries     int
+	timeout      time.Duration
 	file         *os.File
 }
 
 // NewLock creates a Lock at stateHome/lock.
 func NewLock(stateHome string) *Lock {
+	poll := defaultLockPollInterval
+	if raw := os.Getenv("SUBAGENT_POLL_MS"); raw != "" {
+		if ms, err := strconv.Atoi(raw); err == nil && ms >= 0 {
+			poll = time.Duration(ms) * time.Millisecond
+		}
+	}
 	return &Lock{
 		path:         filepath.Join(stateHome, "lock"),
-		pollInterval: defaultLockPollInterval,
-		maxTries:     defaultLockMaxTries,
+		pollInterval: poll,
+		timeout:      defaultLockTimeout,
 	}
 }
 
@@ -42,7 +49,8 @@ func (l *Lock) Acquire() error {
 		return err
 	}
 
-	for tries := 0; ; {
+	deadline := time.Now().Add(l.timeout)
+	for {
 		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
 			l.file = f
@@ -55,8 +63,7 @@ func (l *Lock) Acquire() error {
 			_ = f.Close()
 			return err
 		}
-		tries++
-		if tries >= l.maxTries {
+		if time.Now().After(deadline) {
 			_ = f.Close()
 			return fmt.Errorf("another launch has held %s for a minute", l.path)
 		}

@@ -3,6 +3,7 @@ package subagent_test
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -199,7 +200,19 @@ func TestPlaceHelpAndExtraArgs(t *testing.T) {
 
 func TestPlaceMissingRexAndRexBinDir(t *testing.T) {
 	pf := newPlaceFixture(t)
-	pf.setEnv("PATH", pf.binDir+":/usr/bin:/bin")
+	// Avoid /bin and /usr/bin on PATH (on Debian usrmerge /bin -> /usr/bin can expose a real rex).
+	safeBin := filepath.Join(pf.root, "safe-bin")
+	if err := os.MkdirAll(safeBin, 0o755); err != nil {
+		t.Fatalf("mkdir safe-bin: %v", err)
+	}
+	for _, tool := range []string{"sh", "cat"} {
+		if target, err := exec.LookPath(tool); err == nil {
+			if err := os.Symlink(target, filepath.Join(safeBin, tool)); err != nil {
+				t.Fatalf("symlink %s: %v", tool, err)
+			}
+		}
+	}
+	pf.setEnv("PATH", pf.binDir+string(os.PathListSeparator)+safeBin)
 	pf.unsetEnv("REX_BIN_DIR")
 
 	altDir := filepath.Join(pf.root, "alt-rex")

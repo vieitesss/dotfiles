@@ -19,11 +19,7 @@ func cwdPIDs(dir string, pids []int) (map[int]bool, error) {
 	if err != nil {
 		return nil, err
 	}
-	pidArgs := make([]string, len(pids))
-	for i, pid := range pids {
-		pidArgs[i] = strconv.Itoa(pid)
-	}
-	cmd := exec.Command(lsofBin, "-a", "-d", "cwd", "-Fpn", "-p", strings.Join(pidArgs, ","))
+	cmd := exec.Command(lsofBin, "-a", "-d", "cwd", "-Fpn", "-p", joinPIDs(pids))
 	out, err := cmd.Output()
 	// lsof exits 1 when any requested pid has already exited or has no cwd match,
 	// while still emitting matching records for the remaining pids on stdout.

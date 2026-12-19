@@ -25,14 +25,10 @@ type Candidate struct {
 	StartTime string
 }
 
-type pidStatus struct {
+type pidInfo struct {
 	Zombie    bool
 	StartTime string
-}
-
-type reapTarget struct {
-	Candidate
-	Command string
+	Command   string
 }
 
 // ReapTimingsFromEnv returns the reap grace and poll durations from
@@ -145,7 +141,6 @@ func Reap(ctx context.Context, boundary string, candidates []Candidate, grace, p
 			matched = append(matched, c)
 		}
 	}
-
 	if len(matched) == 0 {
 		fmt.Fprintf(errOut, "[subagent] no processes of this window left in %s\n", boundary)
 		return nil
@@ -154,88 +149,84 @@ func Reap(ctx context.Context, boundary string, candidates []Candidate, grace, p
 	reused := make(map[int]bool)
 	left := make(map[int]bool)
 
-	statusBeforeINT, cmds := inspectPIDsWithCommands(candidatePIDs(matched))
-	targets := make([]reapTarget, len(matched))
-	var signalled []reapTarget
-	for i, c := range matched {
-		t := reapTarget{
-			Candidate: c,
-			Command:   cmds[c.PID],
+	statusBeforeINT := inspectPIDs(candidatePIDs(matched))
+	cmds := make(map[int]string, len(matched))
+	var signalled []Candidate
+	for _, c := range matched {
+		cmds[c.PID] = statusBeforeINT[c.PID].Command
+		if checkSameProcess(c, statusBeforeINT, reused, errOut) {
+			_ = syscall.Kill(c.PID, syscall.SIGINT)
+			signalled = append(signalled, c)
 		}
-		targets[i] = t
-		st, ok := statusBeforeINT[t.PID]
-		if !ok || st.Zombie {
-			continue
-		}
-		if st.StartTime != t.StartTime {
-			reused[t.PID] = true
-			fmt.Fprintf(errOut, "[subagent] pid %d start time changed; not signalling it\n", t.PID)
-			continue
-		}
-		_ = syscall.Kill(t.PID, syscall.SIGINT)
-		signalled = append(signalled, t)
 	}
 
 	live := waitExit(ctx, signalled, grace, poll)
-	var here []reapTarget
+	var here []Candidate
 	if len(live) > 0 {
-		stillInside, err := cwdPIDs(boundary, targetPIDs(live))
+		stillInside, err := cwdPIDs(boundary, candidatePIDs(live))
 		if err != nil {
 			return err
 		}
-		statusBeforeTERM := inspectPIDs(targetPIDs(live))
-		for _, t := range live {
-			st, ok := statusBeforeTERM[t.PID]
-			if !ok || st.Zombie {
+		statusBeforeTERM := inspectPIDs(candidatePIDs(live))
+		for _, c := range live {
+			if !checkSameProcess(c, statusBeforeTERM, reused, errOut) {
 				continue
 			}
-			if st.StartTime != t.StartTime {
-				reused[t.PID] = true
-				fmt.Fprintf(errOut, "[subagent] pid %d start time changed; not signalling it\n", t.PID)
-				continue
-			}
-			if stillInside[t.PID] {
-				here = append(here, t)
+			if stillInside[c.PID] {
+				here = append(here, c)
 			} else {
-				left[t.PID] = true
-				fmt.Fprintf(errOut, "[subagent] pid %d left %s; not terminating it\n", t.PID, boundary)
+				left[c.PID] = true
+				fmt.Fprintf(errOut, "[subagent] pid %d left %s; not terminating it\n", c.PID, boundary)
 			}
 		}
 	}
 
 	if len(here) > 0 {
-		for _, t := range here {
-			_ = syscall.Kill(t.PID, syscall.SIGTERM)
+		for _, c := range here {
+			_ = syscall.Kill(c.PID, syscall.SIGTERM)
 		}
 		waitExit(ctx, here, grace, poll)
 	}
 
-	finalStatus := inspectPIDs(targetPIDs(targets))
-	for _, t := range targets {
-		if left[t.PID] || reused[t.PID] {
+	finalStatus := inspectPIDs(candidatePIDs(matched))
+	for _, c := range matched {
+		if left[c.PID] || reused[c.PID] {
 			continue
 		}
-		st, ok := finalStatus[t.PID]
-		if ok && !st.Zombie && st.StartTime == t.StartTime {
-			fmt.Fprintf(errOut, "[subagent] pid %d survived SIGTERM (%s)\n", t.PID, t.Command)
+		st, ok := finalStatus[c.PID]
+		if ok && !st.Zombie && st.StartTime == c.StartTime {
+			fmt.Fprintf(errOut, "[subagent] pid %d survived SIGTERM (%s)\n", c.PID, cmds[c.PID])
 		} else {
-			fmt.Fprintf(errOut, "[subagent] stopped pid %d (%s)\n", t.PID, t.Command)
+			fmt.Fprintf(errOut, "[subagent] stopped pid %d (%s)\n", c.PID, cmds[c.PID])
 		}
 	}
 	return nil
 }
 
-func waitExit(ctx context.Context, targets []reapTarget, grace, poll time.Duration) []reapTarget {
-	if len(targets) == 0 {
+func checkSameProcess(c Candidate, statuses map[int]pidInfo, reused map[int]bool, errOut io.Writer) bool {
+	st, ok := statuses[c.PID]
+	if !ok || st.Zombie {
+		return false
+	}
+	if st.StartTime != c.StartTime {
+		reused[c.PID] = true
+		fmt.Fprintf(errOut, "[subagent] pid %d start time changed; not signalling it\n", c.PID)
+		return false
+	}
+	return true
+}
+
+func waitExit(ctx context.Context, candidates []Candidate, grace, poll time.Duration) []Candidate {
+	if len(candidates) == 0 {
 		return nil
 	}
 	deadline := time.Now().Add(grace)
 	for {
-		status := inspectPIDs(targetPIDs(targets))
-		var live []reapTarget
-		for _, t := range targets {
-			if st, ok := status[t.PID]; ok && !st.Zombie && st.StartTime == t.StartTime {
-				live = append(live, t)
+		status := inspectPIDs(candidatePIDs(candidates))
+		var live []Candidate
+		for _, c := range candidates {
+			if st, ok := status[c.PID]; ok && !st.Zombie && st.StartTime == c.StartTime {
+				live = append(live, c)
 			}
 		}
 		if len(live) == 0 {
@@ -257,46 +248,12 @@ func waitExit(ctx context.Context, targets []reapTarget, grace, poll time.Durati
 	}
 }
 
-func inspectPIDs(pids []int) map[int]pidStatus {
-	result := make(map[int]pidStatus, len(pids))
+func inspectPIDs(pids []int) map[int]pidInfo {
+	infos := make(map[int]pidInfo, len(pids))
 	if len(pids) == 0 {
-		return result
+		return infos
 	}
-	pidArgs := make([]string, len(pids))
-	for i, pid := range pids {
-		pidArgs[i] = strconv.Itoa(pid)
-	}
-	cmd := exec.Command("ps", "-o", "pid=,state=,lstart=", "-p", strings.Join(pidArgs, ","))
-	cmd.Env = envWithLCAllC()
-	out, _ := cmd.Output()
-	for _, line := range strings.Split(string(out), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 3 {
-			continue
-		}
-		pid, err := strconv.Atoi(fields[0])
-		if err != nil || pid <= 0 {
-			continue
-		}
-		result[pid] = pidStatus{
-			Zombie:    strings.HasPrefix(fields[1], "Z"),
-			StartTime: strings.Join(fields[2:], " "),
-		}
-	}
-	return result
-}
-
-func inspectPIDsWithCommands(pids []int) (map[int]pidStatus, map[int]string) {
-	statuses := make(map[int]pidStatus, len(pids))
-	cmds := make(map[int]string, len(pids))
-	if len(pids) == 0 {
-		return statuses, cmds
-	}
-	pidArgs := make([]string, len(pids))
-	for i, pid := range pids {
-		pidArgs[i] = strconv.Itoa(pid)
-	}
-	cmd := exec.Command("ps", "-o", "pid=,state=,lstart=,command=", "-p", strings.Join(pidArgs, ","))
+	cmd := exec.Command("ps", "-o", "pid=,state=,lstart=,command=", "-p", joinPIDs(pids))
 	cmd.Env = envWithLCAllC()
 	out, _ := cmd.Output()
 	for _, line := range strings.Split(strings.TrimRight(string(out), "\r\n"), "\n") {
@@ -304,13 +261,13 @@ func inspectPIDsWithCommands(pids []int) (map[int]pidStatus, map[int]string) {
 		if !ok {
 			continue
 		}
-		statuses[pid] = pidStatus{
+		infos[pid] = pidInfo{
 			Zombie:    strings.HasPrefix(state, "Z"),
 			StartTime: lstart,
+			Command:   cmdStr,
 		}
-		cmds[pid] = cmdStr
 	}
-	return statuses, cmds
+	return infos
 }
 
 func parseInspectLine(line string) (pid int, state, lstart, cmdStr string, ok bool) {
@@ -396,10 +353,10 @@ func candidatePIDs(candidates []Candidate) []int {
 	return pids
 }
 
-func targetPIDs(targets []reapTarget) []int {
-	pids := make([]int, len(targets))
-	for i, t := range targets {
-		pids[i] = t.PID
+func joinPIDs(pids []int) string {
+	parts := make([]string, len(pids))
+	for i, pid := range pids {
+		parts[i] = strconv.Itoa(pid)
 	}
-	return pids
+	return strings.Join(parts, ",")
 }

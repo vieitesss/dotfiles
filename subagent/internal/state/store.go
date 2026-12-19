@@ -121,9 +121,101 @@ func (s *Store) FindByWindow(windowID string) (Record, bool, error) {
 	return rec, true, nil
 }
 
+type storedRecord struct {
+	rec  Record
+	path string
+}
+
+// ParseRecadoTarget parses a recado://HOST/<name> target.
+// It returns ok=false if target is empty or starts with recado:// with an invalid shape.
+func ParseRecadoTarget(target string) (host, name string, isRecado bool, ok bool) {
+	if !strings.HasPrefix(target, "recado://") {
+		return "", target, false, target != ""
+	}
+	rest := strings.TrimPrefix(target, "recado://")
+	h, n, hasSlash := strings.Cut(rest, "/")
+	if !hasSlash || h == "" || n == "" || strings.HasSuffix(n, "/") {
+		return "", "", true, false
+	}
+	return h, n, true, true
+}
+
+// Resolve finds the Record and state file path matching target, which may be an
+// exact window ID, a Subagent name, or a recado://HOST/<name> address.
+// sshHostKnown validates non-local hosts in recado:// addresses.
+func (s *Store) Resolve(target string, sshHostKnown func(host string) bool) (Record, string, bool, error) {
+	host, name, isRecado, ok := ParseRecadoTarget(target)
+	if !ok {
+		return Record{}, "", false, nil
+	}
+
+	explicitHost := ""
+	if isRecado {
+		if host == "local" {
+			explicitHost = "local"
+		} else if sshHostKnown != nil && sshHostKnown(host) {
+			explicitHost = host
+		} else {
+			return Record{}, "", false, nil
+		}
+	} else if rec, found, err := s.FindByWindow(target); err != nil {
+		return Record{}, "", false, err
+	} else if found {
+		return rec, filepath.Join(s.windowsDir, WindowFileName(target)), true, nil
+	}
+
+	items, err := s.listEntries()
+	if err != nil {
+		return Record{}, "", false, err
+	}
+
+	if !isRecado {
+		for _, item := range items {
+			if item.rec.Window == target {
+				return item.rec, item.path, true, nil
+			}
+		}
+	}
+
+	for _, item := range items {
+		if explicitHost != "" && item.rec.Host != explicitHost {
+			continue
+		}
+		if item.rec.Name == name {
+			return item.rec, item.path, true, nil
+		}
+	}
+
+	return Record{}, "", false, nil
+}
+
+// RemoveFile deletes a state record file, ignoring os.ErrNotExist.
+func RemoveFile(path string) error {
+	if path == "" {
+		return nil
+	}
+	err := os.Remove(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
 // List returns every valid JSON state record in the windows directory, ignoring
 // non-record files such as legacy flat files or malformed JSON.
 func (s *Store) List() ([]Record, error) {
+	items, err := s.listEntries()
+	if err != nil {
+		return nil, err
+	}
+	recs := make([]Record, len(items))
+	for i, item := range items {
+		recs[i] = item.rec
+	}
+	return recs, nil
+}
+
+func (s *Store) listEntries() ([]storedRecord, error) {
 	entries, err := os.ReadDir(s.windowsDir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -132,28 +224,30 @@ func (s *Store) List() ([]Record, error) {
 		return nil, err
 	}
 
-	var recs []Record
+	var items []storedRecord
 	for _, entry := range entries {
 		if entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
 			continue
 		}
-		rec, ok := readValidRecord(filepath.Join(s.windowsDir, entry.Name()))
+		path := filepath.Join(s.windowsDir, entry.Name())
+		rec, ok := readValidRecord(path)
 		if !ok {
 			continue
 		}
-		recs = append(recs, rec)
+		items = append(items, storedRecord{rec: rec, path: path})
 	}
 
-	sort.Slice(recs, func(i, j int) bool {
-		if !recs[i].LaunchTime.Equal(recs[j].LaunchTime) {
-			return recs[i].LaunchTime.Before(recs[j].LaunchTime)
+	sort.Slice(items, func(i, j int) bool {
+		a, b := items[i].rec, items[j].rec
+		if !a.LaunchTime.Equal(b.LaunchTime) {
+			return a.LaunchTime.Before(b.LaunchTime)
 		}
-		if recs[i].Window != recs[j].Window {
-			return recs[i].Window < recs[j].Window
+		if a.Window != b.Window {
+			return a.Window < b.Window
 		}
-		return recs[i].Host < recs[j].Host
+		return a.Host < b.Host
 	})
-	return recs, nil
+	return items, nil
 }
 
 func readValidRecord(path string) (Record, bool) {

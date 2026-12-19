@@ -137,12 +137,6 @@ func TestHelpAndUnknownCommands(t *testing.T) {
 			wantCode:   1,
 			wantStderr: "unknown command: cap",
 		},
-		{
-			name:       "unbuilt launch is unknown",
-			args:       []string{"launch"},
-			wantCode:   1,
-			wantStderr: "unknown command: launch",
-		},
 	}
 
 	for _, tc := range cases {

@@ -105,6 +105,14 @@ func main() {
 		if err := catalog.PrintStages(os.Stdout); err != nil {
 			die("%v", err)
 		}
+	case "launch":
+		if err := runLaunch(context.Background(), args, os.Stdin, os.Stdout, os.Stderr); err != nil {
+			die("%v", err)
+		}
+	case "wait":
+		if err := runWait(context.Background(), args, os.Stdout); err != nil {
+			die("%v", err)
+		}
 	case "close":
 		code, err := runClose(context.Background(), os.Stderr, args)
 		if err != nil {
