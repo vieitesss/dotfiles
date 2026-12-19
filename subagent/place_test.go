@@ -184,10 +184,10 @@ func TestPlaceHelpAndExtraArgs(t *testing.T) {
 	assertContains(t, stdout, "subagent place")
 
 	_, stderr, code := pf.run("place", "extra")
-	if code != 2 {
-		t.Fatalf("place extra exit code = %d, want 2; stderr:\n%s", code, stderr)
+	if code != 1 {
+		t.Fatalf("place extra exit code = %d, want 1; stderr:\n%s", code, stderr)
 	}
-	assertContains(t, stderr, "usage: subagent place")
+	assertContains(t, stderr, "[subagent] place takes no arguments")
 
 	// There is no --probe subcommand.
 	_, stderr, code = pf.run("--probe")
