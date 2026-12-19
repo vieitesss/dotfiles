@@ -315,6 +315,15 @@ func (sp *startedProc) alive() bool {
 	}
 }
 
+func (sp *startedProc) waitDead(timeout time.Duration) bool {
+	select {
+	case <-sp.done:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
+}
+
 func waitPIDDead(t *testing.T, pid int) bool {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
@@ -366,7 +375,7 @@ func TestCloseStopsWindowTreeInWorktreeOnly(t *testing.T) {
 	assertContains(t, stderr, "sleep 300")
 	assertContains(t, f.readLog("rex.log"), "local window close win-1")
 
-	if tree.alive() {
+	if !tree.waitDead(2 * time.Second) {
 		t.Fatalf("close left pid %d (window tree in worktree) running", tree.pid)
 	}
 	if !waitPIDDead(t, childPID) {
@@ -463,7 +472,7 @@ func TestCloseEscalatesSIGINTToSIGTERM(t *testing.T) {
 		t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
 	}
 	assertContains(t, stderr, fmt.Sprintf("stopped pid %d", stubborn.pid))
-	if stubborn.alive() {
+	if !stubborn.waitDead(2 * time.Second) {
 		t.Fatalf("close left stubborn pid %d running after SIGTERM escalation", stubborn.pid)
 	}
 }
@@ -493,7 +502,7 @@ func TestCloseFindsRecordFromAnotherRepo(t *testing.T) {
 		t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
 	}
 	assertContains(t, stderr, fmt.Sprintf("stopped pid %d", leaked.pid))
-	if leaked.alive() {
+	if !leaked.waitDead(2 * time.Second) {
 		t.Fatalf("close from another repo left pid %d running", leaked.pid)
 	}
 }
@@ -569,7 +578,7 @@ func TestCloseMainCheckoutAndWorktreeBoundaries(t *testing.T) {
 			t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
 		}
 		assertContains(t, stderr, fmt.Sprintf("stopped pid %d", own.pid))
-		if own.alive() {
+		if !own.waitDead(2 * time.Second) {
 			t.Fatalf("close left pid %d at worktree root running", own.pid)
 		}
 	})
@@ -618,7 +627,7 @@ func TestCloseRexRefusalsKeepRecordAndStopNothing(t *testing.T) {
 		t.Fatalf("retry close exit=%d stderr:\n%s", code, stderr)
 	}
 	assertContains(t, stderr, fmt.Sprintf("stopped pid %d", leaked.pid))
-	if leaked.alive() {
+	if !leaked.waitDead(2 * time.Second) {
 		t.Fatalf("retried close left pid %d running", leaked.pid)
 	}
 	if len(f.stateFiles()) != 0 {
@@ -767,7 +776,7 @@ func TestCloseBackslashAndNewlinePaths(t *testing.T) {
 			t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
 		}
 		assertContains(t, stderr, fmt.Sprintf("stopped pid %d", own.pid))
-		if own.alive() {
+		if !own.waitDead(2 * time.Second) {
 			t.Fatalf("close left pid %d running in backslash worktree", own.pid)
 		}
 	})
@@ -860,7 +869,7 @@ func TestCloseRelativeXDGStateHome(t *testing.T) {
 		t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
 	}
 	assertContains(t, stderr, fmt.Sprintf("stopped pid %d", leaked.pid))
-	if leaked.alive() {
+	if !leaked.waitDead(2 * time.Second) {
 		t.Fatalf("close left pid %d running with relative XDG_STATE_HOME", leaked.pid)
 	}
 	if len(f.stateFiles()) != 0 {
