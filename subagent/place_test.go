@@ -264,6 +264,22 @@ func TestPlaceLoadRuleAndRecentLaunchCharge(t *testing.T) {
 		assertContains(t, hostLine(stdout, "local"), "open=1")
 	})
 
+	t.Run("launch between 2 and 4 minutes old not charged", func(t *testing.T) {
+		pf := newPlaceFixture(t)
+		pf.failSSHTarget("vieitesrpi")
+		pf.setEnv("SYSCTL_LOAD1", "5.2")
+		pf.seedOpenRecord("win-local", "b-local", "local", time.Now().Add(-3*time.Minute), 100)
+		pf.setEnv("PS_STUB_TABLE", "100 1 100 122880")
+
+		stdout, stderr, code := pf.run("place")
+		if code != 0 {
+			t.Fatalf("exit code = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		if !strings.HasPrefix(lastLine(stdout), "local:") {
+			t.Fatalf("expected local chosen, got:\n%s", stdout)
+		}
+	})
+
 	t.Run("recent launch gets +1 charge and fails", func(t *testing.T) {
 		pf := newPlaceFixture(t)
 		pf.failSSHTarget("vieitesrpi")
@@ -420,6 +436,25 @@ func TestPlaceMemoryRuleRpiExamples(t *testing.T) {
 		assertContains(t, lastLine(stdout), "wait:")
 		assertContains(t, lastLine(stdout), "memory")
 	})
+}
+
+func TestPlaceMemoryExactBoundaryAccepted(t *testing.T) {
+	pf := newPlaceFixture(t)
+	pf.failSSHTarget("vieitesrpi")
+	// 10 GiB total (10485760 KiB): 15% reserve is 1572864 KiB; 1048576 KiB budget -> 2621440 KiB = 163840 16 KiB pages.
+	pf.setEnv("SYSCTL_MEMSIZE", "10737418240")
+	pf.setEnv("VM_STAT_PAGE_SIZE", "16384")
+	pf.setEnv("VM_STAT_FREE", "163840")
+	pf.setEnv("VM_STAT_INACTIVE", "0")
+	pf.setEnv("VM_STAT_SPECULATIVE", "0")
+
+	stdout, stderr, code := pf.run("place")
+	if code != 0 {
+		t.Fatalf("expected exact memory boundary to pass, got code %d; stdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	if !strings.HasPrefix(lastLine(stdout), "local:") {
+		t.Fatalf("expected local chosen, got:\n%s", stdout)
+	}
 }
 
 func TestPlaceTemperatureCutoff(t *testing.T) {
