@@ -23,24 +23,14 @@ func (h Host) IsSSH() bool {
 	return h.Kind == "ssh" && h.Target != "" && !strings.HasPrefix(h.Target, "-")
 }
 
-// DefaultPath returns the path to recado's machines.toml.
-func DefaultPath() string {
+// Load reads [machines.<name>] entries from recado's machines.toml in file order.
+// A missing file returns an empty slice and nil error.
+func Load() ([]Host, error) {
 	cfg := os.Getenv("XDG_CONFIG_HOME")
 	if cfg == "" {
 		cfg = filepath.Join(state.ResolveHome(), ".config")
 	}
-	return filepath.Join(cfg, "recado", "machines.toml")
-}
-
-// LoadDefault reads machines.toml from DefaultPath.
-func LoadDefault() ([]Host, error) {
-	return Load(DefaultPath())
-}
-
-// Load reads [machines.<name>] entries from path in file order.
-// A missing file returns an empty slice and nil error.
-func Load(path string) ([]Host, error) {
-	f, err := os.Open(path)
+	f, err := os.Open(filepath.Join(cfg, "recado", "machines.toml"))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil

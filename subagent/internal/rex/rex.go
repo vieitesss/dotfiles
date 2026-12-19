@@ -47,10 +47,10 @@ func Find() (*Client, error) {
 
 // SubagentWindows returns every Rex window on server (empty for local) whose
 // label starts with "subagent-".
-func (c *Client) SubagentWindows(ctx context.Context, server string) ([]Window, error) {
+func (c *Client) SubagentWindows(ctx context.Context, server string) []Window {
 	out, err := c.run(ctx, server, "ls", "-q")
 	if err != nil {
-		return nil, nil
+		return nil
 	}
 	sessions := strings.Fields(string(out))
 	var windows []Window
@@ -74,7 +74,7 @@ func (c *Client) SubagentWindows(ctx context.Context, server string) ([]Window, 
 			}
 		}
 	}
-	return windows, nil
+	return windows
 }
 
 // Alive checks whether block's process is still running on server (empty for local).

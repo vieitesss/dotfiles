@@ -30,7 +30,6 @@ type Record struct {
 	Caller       string    `json:"caller"`
 	CWD          string    `json:"cwd"`
 	Host         string    `json:"host"`
-	Branch       string    `json:"branch,omitempty"`
 	Report       string    `json:"report"`
 	RemoteReport string    `json:"remote_report,omitempty"`
 	LaunchTime   time.Time `json:"launch_time"`
@@ -68,11 +67,6 @@ func DefaultStore() *Store {
 // NewStore returns a Store rooted at windowsDir.
 func NewStore(windowsDir string) *Store {
 	return &Store{windowsDir: windowsDir}
-}
-
-// WindowsDir returns the directory holding per-window JSON files.
-func (s *Store) WindowsDir() string {
-	return s.windowsDir
 }
 
 // WindowFileName maps a window ID to an injective, filesystem-safe filename.

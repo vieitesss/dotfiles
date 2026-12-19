@@ -55,7 +55,6 @@ type stateRecord struct {
 	Caller       string    `json:"caller"`
 	CWD          string    `json:"cwd"`
 	Host         string    `json:"host"`
-	Branch       string    `json:"branch,omitempty"`
 	Report       string    `json:"report"`
 	RemoteReport string    `json:"remote_report,omitempty"`
 	LaunchTime   time.Time `json:"launch_time"`

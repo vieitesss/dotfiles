@@ -70,7 +70,7 @@ func runLS(ctx context.Context, out io.Writer) error {
 		return err
 	}
 
-	allHosts, err := machines.LoadDefault()
+	allHosts, err := machines.Load()
 	if err != nil {
 		return err
 	}
@@ -125,8 +125,7 @@ func runLS(ctx context.Context, out io.Writer) error {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		wins, _ := rexClient.SubagentWindows(ctx, "")
-		localUntracked = wins
+		localUntracked = rexClient.SubagentWindows(ctx, "")
 	}()
 
 	for i, h := range sshHosts {
@@ -137,8 +136,7 @@ func runLS(ctx context.Context, out io.Writer) error {
 				remoteResults[idx] = hostResult{unreachable: true}
 				return
 			}
-			wins, _ := rexClient.SubagentWindows(ctx, host.Name)
-			remoteResults[idx] = hostResult{windows: wins}
+			remoteResults[idx] = hostResult{windows: rexClient.SubagentWindows(ctx, host.Name)}
 		}(i, h)
 	}
 
