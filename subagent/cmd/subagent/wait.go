@@ -16,6 +16,7 @@ import (
 	"subagent/internal/remote"
 	"subagent/internal/rex"
 	"subagent/internal/state"
+	"subagent/internal/util"
 	"subagent/internal/wait"
 )
 
@@ -132,10 +133,10 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 		return fmt.Errorf("incomplete window state for %s", rec.Window)
 	}
 
-	pollInterval := time.Duration(envNonNegInt("SUBAGENT_WAIT_POLL_MS", 2000)) * time.Millisecond
-	stallCheckInterval := time.Duration(envNonNegInt("SUBAGENT_STALL_CHECK_MS", 30000)) * time.Millisecond
-	rexUnreachableTimeout := time.Duration(envNonNegInt("SUBAGENT_REX_TIMEOUT_MS", 60000)) * time.Millisecond
-	remoteReportPoll := time.Duration(envNonNegInt("SUBAGENT_REMOTE_REPORT_POLL_MS", 5000)) * time.Millisecond
+	pollInterval := time.Duration(util.EnvInt("SUBAGENT_WAIT_POLL_MS", 2000, 0)) * time.Millisecond
+	stallCheckInterval := time.Duration(util.EnvInt("SUBAGENT_STALL_CHECK_MS", 30000, 0)) * time.Millisecond
+	rexUnreachableTimeout := time.Duration(util.EnvInt("SUBAGENT_REX_TIMEOUT_MS", 60000, 0)) * time.Millisecond
+	remoteReportPoll := time.Duration(util.EnvInt("SUBAGENT_REMOTE_REPORT_POLL_MS", 5000, 0)) * time.Millisecond
 
 	start := time.Now()
 	st := wait.State{StallSince: start}

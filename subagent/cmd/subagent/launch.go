@@ -14,7 +14,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -27,6 +26,7 @@ import (
 	"subagent/internal/rex"
 	"subagent/internal/shell"
 	"subagent/internal/state"
+	"subagent/internal/util"
 )
 
 const childScript = `
@@ -107,22 +107,10 @@ type launchTimings struct {
 
 func readLaunchTimings() launchTimings {
 	return launchTimings{
-		pollInterval: time.Duration(envNonNegInt("SUBAGENT_POLL_MS", 250)) * time.Millisecond,
-		startupPolls: envNonNegInt("SUBAGENT_STARTUP_POLLS", 12),
-		briefPolls:   envNonNegInt("SUBAGENT_BRIEF_POLLS", 40),
+		pollInterval: time.Duration(util.EnvInt("SUBAGENT_POLL_MS", 250, 0)) * time.Millisecond,
+		startupPolls: util.EnvInt("SUBAGENT_STARTUP_POLLS", 12, 0),
+		briefPolls:   util.EnvInt("SUBAGENT_BRIEF_POLLS", 40, 0),
 	}
-}
-
-func envNonNegInt(name string, def int) int {
-	raw := os.Getenv(name)
-	if raw == "" {
-		return def
-	}
-	v, err := strconv.Atoi(raw)
-	if err != nil || v < 0 {
-		return def
-	}
-	return v
 }
 
 func parseLaunchArgs(args []string) (launchOptions, bool, error) {
@@ -519,11 +507,7 @@ func resolvePhysicalDir(dir string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("cwd is not a directory: %s", target)
 	}
-	phys, err := filepath.EvalSymlinks(abs)
-	if err != nil {
-		return abs, nil
-	}
-	return phys, nil
+	return util.PhysicalDir(abs), nil
 }
 
 func mainCheckout(dir string) string {
@@ -535,11 +519,7 @@ func mainCheckout(dir string) string {
 	if common == "" {
 		return ""
 	}
-	parent := filepath.Dir(filepath.Clean(common))
-	if phys, err := filepath.EvalSymlinks(parent); err == nil {
-		return phys
-	}
-	return parent
+	return util.PhysicalDir(filepath.Dir(filepath.Clean(common)))
 }
 
 func recadoWhoami(ctx context.Context) (string, error) {

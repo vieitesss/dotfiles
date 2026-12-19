@@ -14,6 +14,7 @@ import (
 	"subagent/internal/proc"
 	"subagent/internal/rex"
 	"subagent/internal/state"
+	"subagent/internal/util"
 )
 
 var windowTargetNotFoundRe = regexp.MustCompile(`(?i)window target .*not found`)
@@ -96,7 +97,7 @@ func snapshotWindowWorktree(ctx context.Context, rexClient *rex.Client, rec stat
 	if err != nil || !info.IsDir() {
 		return "", "", false, nil, true
 	}
-	worktree = evalPhysicalDir(rec.CWD)
+	worktree = util.PhysicalDir(rec.CWD)
 	boundary, isMain = worktreeBoundary(ctx, worktree)
 	if isMain {
 		return worktree, boundary, true, nil, true
@@ -119,14 +120,7 @@ func worktreeBoundary(ctx context.Context, dir string) (boundary string, isMain 
 	if len(lines) != 2 || lines[0] == "" || lines[1] == "" {
 		return dir, false
 	}
-	boundary = evalPhysicalDir(lines[0])
-	main := evalPhysicalDir(filepath.Dir(lines[1]))
+	boundary = util.PhysicalDir(lines[0])
+	main := util.PhysicalDir(filepath.Dir(lines[1]))
 	return boundary, main != "" && boundary == main
-}
-
-func evalPhysicalDir(dir string) string {
-	if phys, err := filepath.EvalSymlinks(dir); err == nil {
-		return phys
-	}
-	return filepath.Clean(dir)
 }

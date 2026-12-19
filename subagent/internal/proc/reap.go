@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"subagent/internal/poll"
+	"subagent/internal/util"
 )
 
 const (
@@ -36,21 +37,9 @@ type pidInfo struct {
 // ReapTimingsFromEnv returns the reap grace and poll durations from
 // SUBAGENT_REAP_GRACE_MS (default 3000) and SUBAGENT_REAP_POLL_MS (default 200).
 func ReapTimingsFromEnv() (grace, poll time.Duration) {
-	grace = time.Duration(parseEnvInt("SUBAGENT_REAP_GRACE_MS", defaultReapGraceMS, 0)) * time.Millisecond
-	poll = time.Duration(parseEnvInt("SUBAGENT_REAP_POLL_MS", defaultReapPollMS, 1)) * time.Millisecond
+	grace = time.Duration(util.EnvInt("SUBAGENT_REAP_GRACE_MS", defaultReapGraceMS, 0)) * time.Millisecond
+	poll = time.Duration(util.EnvInt("SUBAGENT_REAP_POLL_MS", defaultReapPollMS, 1)) * time.Millisecond
 	return grace, poll
-}
-
-func parseEnvInt(name string, defVal, minVal int) int {
-	raw := strings.TrimSpace(os.Getenv(name))
-	if raw == "" {
-		return defVal
-	}
-	v, err := strconv.Atoi(raw)
-	if err != nil || v < minVal {
-		return defVal
-	}
-	return v
 }
 
 // SnapshotTree snapshots all processes belonging to rootPID's process tree or

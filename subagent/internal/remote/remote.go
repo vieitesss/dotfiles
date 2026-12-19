@@ -18,6 +18,7 @@ import (
 	"subagent/internal/shell"
 	"subagent/internal/ssh"
 	"subagent/internal/state"
+	"subagent/internal/util"
 )
 
 const remoteHookFailMarker = "__SUBAGENT_HOOK_FAIL__"
@@ -61,7 +62,7 @@ func (r *remoteTarget) ValidateLocal(_ []string) error {
 		return fmt.Errorf("cannot determine base commit of %s", r.localMain)
 	}
 
-	homePhys := evalPhysicalDir(state.ResolveHome())
+	homePhys := util.PhysicalDir(state.ResolveHome())
 	if r.localMain == homePhys {
 		return fmt.Errorf("launch --host %s: repo is HOME (%s), cannot place it relative to ~", r.host, r.localMain)
 	}
@@ -375,7 +376,7 @@ func (r *remoteTarget) AfterBriefRead(ctx context.Context, rec state.Record) err
 	cmd := exec.CommandContext(ctx, "recado", "send", "recado://"+rec.Host+"/"+rec.Name, "ack")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		line := firstNonEmptyLine(string(out))
+		line := util.FirstNonEmptyLine(string(out))
 		if line == "" {
 			line = err.Error()
 		}
@@ -477,14 +478,4 @@ func gitOutput(dir string, args ...string) (string, error) {
 		return "", err
 	}
 	return strings.TrimRight(string(out), "\r\n"), nil
-}
-
-func firstNonEmptyLine(s string) string {
-	for _, line := range strings.Split(s, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed != "" {
-			return trimmed
-		}
-	}
-	return ""
 }
