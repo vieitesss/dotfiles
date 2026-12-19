@@ -297,8 +297,10 @@ func TestFetchRemoteSubagent(t *testing.T) {
 		launchRemoteForReturn(t, rf, "widget")
 		rec := rf.onlyRecord()
 		base := gitOutput(t, rf.workRepo, "rev-parse", "HEAD")
-		gitOutput(t, rf.workRepo, "checkout", "-q", "-b", rec.Name, base)
-		localTip := commitRemoteFile(t, rf.workRepo, "local.txt", "local work\n")
+		localWorktree := filepath.Join(rf.home, "local_diverged")
+		gitOutput(t, rf.workRepo, "worktree", "add", "-q", "-b", rec.Name, localWorktree, base)
+		localTip := commitRemoteFile(t, localWorktree, "local.txt", "local work\n")
+		gitOutput(t, rf.workRepo, "worktree", "remove", localWorktree)
 		commitRemoteFile(t, rf.remoteWorktree(rec.Name), "remote.txt", "remote work\n")
 
 		_, stderr, code := rf.runInDir(rf.workRepo, "", "fetch", rec.Name)
@@ -329,6 +331,61 @@ func TestFetchRemoteSubagent(t *testing.T) {
 		assertContains(t, stderr, "refusing to move it")
 		if got := gitOutput(t, rf.workRepo, "rev-parse", "refs/heads/"+rec.Name); got != base {
 			t.Fatalf("local branch changed to %s, want unchanged %s", got, base)
+		}
+	})
+
+	t.Run("fast-forwards existing local branch", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		base := gitOutput(t, rf.workRepo, "rev-parse", "HEAD")
+		gitOutput(t, rf.workRepo, "branch", rec.Name, base)
+		tip := commitRemoteFile(t, rf.remoteWorktree(rec.Name), "remote.txt", "remote work\n")
+
+		_, stderr, code := rf.runInDir(rf.workRepo, "", "fetch", rec.Name)
+		if code != 0 {
+			t.Fatalf("fetch exit = %d, stderr:\n%s", code, stderr)
+		}
+		assertContains(t, stderr, "fast-forwarded local branch "+rec.Name+" to "+tip)
+		if got := gitOutput(t, rf.workRepo, "rev-parse", "refs/heads/"+rec.Name); got != tip {
+			t.Fatalf("local branch tip = %s, want %s", got, tip)
+		}
+	})
+
+	t.Run("reports local branch that already matches", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		base := gitOutput(t, rf.workRepo, "rev-parse", "HEAD")
+		gitOutput(t, rf.workRepo, "branch", rec.Name, base)
+
+		_, stderr, code := rf.runInDir(rf.workRepo, "", "fetch", rec.Name)
+		if code != 0 {
+			t.Fatalf("fetch exit = %d, stderr:\n%s", code, stderr)
+		}
+		assertContains(t, stderr, "local branch "+rec.Name+" already matches rpi/"+rec.Name)
+		if got := gitOutput(t, rf.workRepo, "rev-parse", "refs/heads/"+rec.Name); got != base {
+			t.Fatalf("local branch tip = %s, want %s", got, base)
+		}
+	})
+
+	t.Run("reports local branch that already contains remote", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		base := gitOutput(t, rf.workRepo, "rev-parse", "HEAD")
+		localWorktree := filepath.Join(rf.home, "local_ahead")
+		gitOutput(t, rf.workRepo, "worktree", "add", "-q", "-b", rec.Name, localWorktree, base)
+		localTip := commitRemoteFile(t, localWorktree, "local.txt", "local work\n")
+		gitOutput(t, rf.workRepo, "worktree", "remove", localWorktree)
+
+		_, stderr, code := rf.runInDir(rf.workRepo, "", "fetch", rec.Name)
+		if code != 0 {
+			t.Fatalf("fetch exit = %d, stderr:\n%s", code, stderr)
+		}
+		assertContains(t, stderr, "local branch "+rec.Name+" already contains rpi/"+rec.Name)
+		if got := gitOutput(t, rf.workRepo, "rev-parse", "refs/heads/"+rec.Name); got != localTip {
+			t.Fatalf("local branch tip = %s, want %s", got, localTip)
 		}
 	})
 
