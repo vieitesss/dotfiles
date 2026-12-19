@@ -862,41 +862,6 @@ printf 'tick\n' >> %q`, ignoredPath, ignoredDirFile, nmFile, gitStamp))
 		}
 	})
 
-	t.Run("tracked file that changes prevents stall", func(t *testing.T) {
-		f := newFixture(t)
-		f.setEnv("SUBAGENT_WAIT_POLL_MS", "50")
-		f.setEnv("SUBAGENT_STALL_CHECK_MS", "0")
-		trackedPath := filepath.Join(f.repoDir, "tracked.txt")
-		if err := os.WriteFile(trackedPath, []byte("init\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if out, err := exec.Command("git", "-C", f.repoDir, "add", "tracked.txt").CombinedOutput(); err != nil {
-			t.Fatalf("git add: %v\n%s", err, out)
-		}
-		if out, err := exec.Command(
-			"git", "-C", f.repoDir,
-			"-c", "user.email=subagent@test",
-			"-c", "user.name=subagent",
-			"commit", "-q", "-m", "add tracked",
-		).CombinedOutput(); err != nil {
-			t.Fatalf("git commit: %v\n%s", err, out)
-		}
-
-		window, block, _, report := seedWaitRecord(t, f, "stalltracked")
-
-		procFile := filepath.Join(f.root, "rex-process-"+block+".json")
-		wrapStallRestartOnSecondPoll(t, f, trackedPath, report, procFile)
-
-		stdout, stderr, code := f.run("wait", window, "--stall-seconds", "1")
-		if code != 0 {
-			t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
-		}
-		resp := parseWaitJSON(t, stdout)
-		if resp.Reason != "exited" {
-			t.Fatalf("reason = %q, want exited", resp.Reason)
-		}
-	})
-
 	t.Run("force-tracked file matching gitignore prevents stall", func(t *testing.T) {
 		f := newFixture(t)
 		f.setEnv("SUBAGENT_WAIT_POLL_MS", "50")
@@ -972,98 +937,46 @@ rm -f %q`, gitFile, nmFile, ephemeralFile, ephemeralFile))
 		}
 	})
 
-	for _, tc := range []struct {
-		name  string
-		setup func(*testing.T, *fixture) string
-	}{
-		{
-			name: "nested repository changes prevent stall",
-			setup: func(t *testing.T, f *fixture) string {
-				nested := filepath.Join(f.repoDir, "nested")
-				if err := os.MkdirAll(nested, 0o755); err != nil {
-					t.Fatal(err)
-				}
-				if out, err := exec.Command("git", "-C", nested, "init", "-q").CombinedOutput(); err != nil {
-					t.Fatalf("init nested repo: %v\n%s", err, out)
-				}
-				work := filepath.Join(nested, "work.txt")
-				if err := os.WriteFile(work, []byte("init\n"), 0o644); err != nil {
-					t.Fatal(err)
-				}
-				return work
-			},
-		},
-		{
-			name: "submodule changes prevent stall",
-			setup: func(t *testing.T, f *fixture) string {
-				sub := filepath.Join(f.root, "subrepo")
-				if err := os.MkdirAll(sub, 0o755); err != nil {
-					t.Fatal(err)
-				}
-				if out, err := exec.Command("git", "-C", sub, "init", "-q").CombinedOutput(); err != nil {
-					t.Fatalf("init submodule source: %v\n%s", err, out)
-				}
-				if out, err := exec.Command(
-					"git", "-C", sub,
-					"-c", "user.email=subagent@test",
-					"-c", "user.name=subagent",
-					"commit", "-q", "--allow-empty", "-m", "sub",
-				).CombinedOutput(); err != nil {
-					t.Fatalf("commit submodule source: %v\n%s", err, out)
-				}
-				if out, err := exec.Command(
-					"git", "-C", f.repoDir,
-					"-c", "user.email=subagent@test",
-					"-c", "user.name=subagent",
-					"-c", "protocol.file.allow=always",
-					"submodule", "--quiet", "add", sub, "mod",
-				).CombinedOutput(); err != nil {
-					t.Fatalf("add submodule: %v\n%s", err, out)
-				}
-				work := filepath.Join(f.repoDir, "mod", "work.txt")
-				if err := os.WriteFile(work, []byte("init\n"), 0o644); err != nil {
-					t.Fatal(err)
-				}
-				return work
-			},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newFixture(t)
-			f.setEnv("SUBAGENT_WAIT_POLL_MS", "50")
-			f.setEnv("SUBAGENT_STALL_CHECK_MS", "0")
-			work := tc.setup(t, f)
-			window, block, _, report := seedWaitRecord(t, f, "stallnested")
-			procFile := filepath.Join(f.root, "rex-process-"+block+".json")
-			wrapStallRestartOnSecondPoll(t, f, work, report, procFile)
-
-			stdout, stderr, code := f.run("wait", window, "--stall-seconds", "1")
-			if code != 0 {
-				t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
-			}
-			if resp := parseWaitJSON(t, stdout); resp.Reason != "exited" {
-				t.Fatalf("reason = %q, want exited", resp.Reason)
-			}
-		})
-	}
-
-	t.Run("change below a future-dated file prevents stall", func(t *testing.T) {
+	t.Run("nested repository and submodule changes prevent stall", func(t *testing.T) {
 		f := newFixture(t)
 		f.setEnv("SUBAGENT_WAIT_POLL_MS", "50")
 		f.setEnv("SUBAGENT_STALL_CHECK_MS", "0")
-		futurePath := filepath.Join(f.repoDir, "from-the-future.txt")
-		if err := os.WriteFile(futurePath, []byte("future\n"), 0o644); err != nil {
+		sub := filepath.Join(f.root, "subrepo")
+		if err := os.MkdirAll(sub, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		future := time.Now().Add(24 * time.Hour)
-		if err := os.Chtimes(futurePath, future, future); err != nil {
+		if out, err := exec.Command("git", "-C", sub, "init", "-q").CombinedOutput(); err != nil {
+			t.Fatalf("init submodule source: %v\n%s", err, out)
+		}
+		if out, err := exec.Command(
+			"git", "-C", sub,
+			"-c", "user.email=subagent@test",
+			"-c", "user.name=subagent",
+			"commit", "-q", "--allow-empty", "-m", "sub",
+		).CombinedOutput(); err != nil {
+			t.Fatalf("commit submodule source: %v\n%s", err, out)
+		}
+		if out, err := exec.Command(
+			"git", "-C", f.repoDir,
+			"-c", "user.email=subagent@test",
+			"-c", "user.name=subagent",
+			"-c", "protocol.file.allow=always",
+			"submodule", "--quiet", "add", sub, "mod",
+		).CombinedOutput(); err != nil {
+			t.Fatalf("add submodule: %v\n%s", err, out)
+		}
+		nested := filepath.Join(f.repoDir, "mod", "nested")
+		if err := os.MkdirAll(nested, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		work := filepath.Join(f.repoDir, "work.txt")
+		if out, err := exec.Command("git", "-C", nested, "init", "-q").CombinedOutput(); err != nil {
+			t.Fatalf("init nested repo: %v\n%s", err, out)
+		}
+		work := filepath.Join(nested, "work.txt")
 		if err := os.WriteFile(work, []byte("init\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		window, block, _, report := seedWaitRecord(t, f, "stallfuture")
+		window, block, _, report := seedWaitRecord(t, f, "stallnested")
 		procFile := filepath.Join(f.root, "rex-process-"+block+".json")
 		wrapStallRestartOnSecondPoll(t, f, work, report, procFile)
 
@@ -1076,10 +989,18 @@ rm -f %q`, gitFile, nmFile, ephemeralFile, ephemeralFile))
 		}
 	})
 
-	t.Run("one file change restarts the stall time", func(t *testing.T) {
+	t.Run("one file change restarts the stall time despite a future-dated file", func(t *testing.T) {
 		f := newFixture(t)
 		f.setEnv("SUBAGENT_WAIT_POLL_MS", "50")
 		f.setEnv("SUBAGENT_STALL_CHECK_MS", "0")
+		futurePath := filepath.Join(f.repoDir, "from-the-future.txt")
+		if err := os.WriteFile(futurePath, []byte("future\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		future := time.Now().Add(24 * time.Hour)
+		if err := os.Chtimes(futurePath, future, future); err != nil {
+			t.Fatal(err)
+		}
 		tracked := filepath.Join(f.repoDir, "tracked.txt")
 		if err := os.WriteFile(tracked, []byte("init\n"), 0o644); err != nil {
 			t.Fatal(err)
