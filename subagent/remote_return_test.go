@@ -1021,6 +1021,100 @@ func TestCloseRemoteSubagent(t *testing.T) {
 		}
 	})
 
+	t.Run("refuses branch moved between check and removal", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		sshPath := filepath.Join(rf.binDir, "ssh")
+		orig, err := os.ReadFile(sshPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		marker := filepath.Join(rf.root, "branch-moved")
+		hook := fmt.Sprintf("case \"$*\" in *'worktree remove'*) if [ ! -f %q ]; then touch %q; git -C %q -c user.email=a@b -c user.name=a commit -q --allow-empty -m moved; fi ;; esac\n",
+			marker, marker, rec.CWD)
+		writeExe(t, sshPath, "#!/bin/sh\n"+hook+strings.TrimPrefix(string(orig), "#!/bin/sh\n"))
+
+		_, stderr, code := rf.run("close", rec.Name)
+		if code == 0 {
+			t.Fatalf("expected close to refuse moved branch")
+		}
+		assertContains(t, stderr, "could not remove remote worktree")
+		assertContains(t, stderr, "kept record")
+		if len(rf.stateFiles()) != 1 {
+			t.Fatalf("moved branch close dropped record: %v", rf.stateFiles())
+		}
+		if _, err := os.Stat(rec.CWD); err != nil {
+			t.Fatalf("moved branch close removed worktree: %v", err)
+		}
+		if out, err := exec.Command("git", "-C", remoteRepoPath(rf), "rev-parse", "--verify", "refs/heads/"+rec.Name).CombinedOutput(); err != nil {
+			t.Fatalf("moved branch close removed branch: %v\n%s", err, out)
+		}
+	})
+
+	t.Run("missing worktree keeps record when branch has unfetched commits", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		tip := commitRemoteFile(t, rec.CWD, "remote.txt", "remote work\n")
+		if err := os.RemoveAll(rec.CWD); err != nil {
+			t.Fatal(err)
+		}
+
+		_, stderr, code := rf.run("close", rec.Name)
+		if code == 0 {
+			t.Fatalf("expected close to refuse when missing worktree branch has unfetched commits")
+		}
+		assertContains(t, stderr, "commits not in the local repo")
+		assertContains(t, stderr, tip)
+		assertContains(t, stderr, "kept record")
+		if len(rf.stateFiles()) != 1 {
+			t.Fatalf("missing worktree close dropped record: %v", rf.stateFiles())
+		}
+
+		if _, stderr, code := rf.runInDir(rf.workRepo, "", "fetch", rec.Name); code != 0 {
+			t.Fatalf("fetch after missing worktree exit = %d, stderr:\n%s", code, stderr)
+		}
+		if got := gitOutput(t, rf.workRepo, "rev-parse", "refs/heads/"+rec.Name); got != tip {
+			t.Fatalf("local branch tip = %s, want %s", got, tip)
+		}
+		if _, stderr, code := rf.run("close", rec.Name); code != 0 {
+			t.Fatalf("close after fetching missing worktree exit = %d, stderr:\n%s", code, stderr)
+		}
+		if files := rf.stateFiles(); len(files) != 0 {
+			t.Fatalf("close after fetching missing worktree kept records: %v", files)
+		}
+	})
+
+	t.Run("refuses detached HEAD commits when branch is gone", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		gitOutput(t, rec.CWD, "checkout", "-q", "--detach")
+		gitOutput(t, remoteRepoPath(rf), "branch", "-D", rec.Name)
+		tip := commitRemoteFile(t, rec.CWD, "detached.txt", "detached work\n")
+
+		_, stderr, code := rf.run("close", rec.Name)
+		if code == 0 {
+			t.Fatalf("expected close to refuse detached HEAD without branch")
+		}
+		assertContains(t, stderr, "HEAD")
+		assertContains(t, stderr, tip)
+		assertContains(t, stderr, "not in the local repo")
+		if len(rf.stateFiles()) != 1 {
+			t.Fatalf("branchless detached close dropped record: %v", rf.stateFiles())
+		}
+		if _, stderr, code := rf.runInDir(rf.workRepo, "", "fetch", rec.Name); code != 0 {
+			t.Fatalf("fetch branchless detached HEAD exit = %d, stderr:\n%s", code, stderr)
+		}
+		if got := gitOutput(t, rf.workRepo, "rev-parse", "refs/heads/"+rec.Name); got != tip {
+			t.Fatalf("local branch tip = %s, want %s", got, tip)
+		}
+		if _, stderr, code := rf.run("close", rec.Name); code != 0 {
+			t.Fatalf("close after fetching branchless detached HEAD exit = %d, stderr:\n%s", code, stderr)
+		}
+	})
+
 	t.Run("refuses untracked files hidden by status.showUntrackedFiles=no", func(t *testing.T) {
 		rf := newRemoteFixture(t)
 		launchRemoteForReturn(t, rf, "widget")
