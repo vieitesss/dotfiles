@@ -3,13 +3,14 @@
 
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SKILLS_DIR = REPO_ROOT / "agents/skills"
 ALLOWLIST = REPO_ROOT / "scripts/check-skills.allowlist"
-SUBAGENT = REPO_ROOT / "agents/skills/subagents/scripts/subagent"
+SUBAGENT_DIR = REPO_ROOT / "subagent"
 MANIFESTS = (REPO_ROOT / "MAC.manifest", REPO_ROOT / "LINUX.manifest")
 INSTALLED_ROOTS = (
     "~/.agents/skills",
@@ -173,16 +174,30 @@ def read_allowlist():
 
 def stage_skill_names():
     try:
-        text = SUBAGENT.read_text()
+        result = subprocess.run(
+            ["go", "run", "./cmd/subagent", "stages"],
+            cwd=SUBAGENT_DIR,
+            capture_output=True,
+            text=True,
+        )
     except OSError as exc:
-        fail("cannot read %s: %s" % (SUBAGENT.relative_to(REPO_ROOT), exc))
+        fail("cannot run subagent stages: %s" % exc)
+        return []
+    if result.returncode != 0:
+        detail = result.stderr.strip() or "exit %d" % result.returncode
+        fail("subagent stages failed: %s" % detail)
         return []
     names = []
-    pattern = re.compile(r"\bskill_names=(?:\"([^\"]*)\"|'([^']*)'|([^\s;#]*))")
-    for line in text.splitlines():
-        for match in pattern.finditer(line):
-            value = next(g for g in match.groups() if g is not None)
-            names.extend(value.split())
+    for line in result.stdout.splitlines():
+        match = re.search(r"(?:^|\s)skills\s+(.+?)\s*$", line)
+        if not match:
+            continue
+        for name in match.group(1).split(","):
+            name = name.strip()
+            if name:
+                names.append(name)
+    if not names:
+        fail("subagent stages reported no skills")
     return names
 
 
