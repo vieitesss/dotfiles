@@ -823,6 +823,14 @@ func TestLaunchWorktreeCWDAndHook(t *testing.T) {
 			t.Fatalf("ls failed")
 		}
 		assertContains(t, lsOut, wtDir)
+
+		rec := f.onlyRecord()
+		if rec.Main != f.repoDir {
+			t.Errorf("record Main = %q, want %q", rec.Main, f.repoDir)
+		}
+		if rec.CWD != wtDir {
+			t.Errorf("record CWD = %q, want %q", rec.CWD, wtDir)
+		}
 	})
 
 	t.Run("hook precedence prefers launch worktree over main checkout", func(t *testing.T) {

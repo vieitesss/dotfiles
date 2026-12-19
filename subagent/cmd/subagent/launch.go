@@ -199,6 +199,7 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	if mainDir == "" {
 		mainDir = rec.CWD
 	}
+	rec.Main = mainDir
 
 	skillsText, err := resolveSkills(stageEntry.Skills, rec.CWD, mainDir)
 	if err != nil {

@@ -18,19 +18,21 @@ const schemaVersion = 1
 
 // Record represents one Subagent's persisted state.
 type Record struct {
-	Version    int       `json:"version"`
-	Window     string    `json:"window"`
-	Block      string    `json:"block"`
-	Name       string    `json:"name"`
-	Stage      string    `json:"stage"`
-	Axis       string    `json:"axis,omitempty"`
-	Item       string    `json:"item"`
-	Caller     string    `json:"caller"`
-	CWD        string    `json:"cwd"`
-	Host       string    `json:"host"`
-	Report     string    `json:"report"`
-	LaunchTime time.Time `json:"launch_time"`
-	BriefRead  bool      `json:"brief_read"`
+	Version      int       `json:"version"`
+	Window       string    `json:"window"`
+	Block        string    `json:"block"`
+	Name         string    `json:"name"`
+	Stage        string    `json:"stage"`
+	Axis         string    `json:"axis,omitempty"`
+	Item         string    `json:"item"`
+	Caller       string    `json:"caller"`
+	CWD          string    `json:"cwd"`
+	Host         string    `json:"host"`
+	Report       string    `json:"report"`
+	RemoteReport string    `json:"remote_report,omitempty"`
+	Main         string    `json:"main,omitempty"`
+	LaunchTime   time.Time `json:"launch_time"`
+	BriefRead    bool      `json:"brief_read"`
 }
 
 // Store reads and writes per-window state files under an XDG state directory.

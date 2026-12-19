@@ -105,19 +105,21 @@ type fixture struct {
 }
 
 type stateRecord struct {
-	Version    int       `json:"version"`
-	Window     string    `json:"window"`
-	Block      string    `json:"block"`
-	Name       string    `json:"name"`
-	Stage      string    `json:"stage"`
-	Axis       string    `json:"axis,omitempty"`
-	Item       string    `json:"item"`
-	Caller     string    `json:"caller"`
-	CWD        string    `json:"cwd"`
-	Host       string    `json:"host"`
-	Report     string    `json:"report"`
-	LaunchTime time.Time `json:"launch_time"`
-	BriefRead  bool      `json:"brief_read"`
+	Version      int       `json:"version"`
+	Window       string    `json:"window"`
+	Block        string    `json:"block"`
+	Name         string    `json:"name"`
+	Stage        string    `json:"stage"`
+	Axis         string    `json:"axis,omitempty"`
+	Item         string    `json:"item"`
+	Caller       string    `json:"caller"`
+	CWD          string    `json:"cwd"`
+	Host         string    `json:"host"`
+	Report       string    `json:"report"`
+	RemoteReport string    `json:"remote_report,omitempty"`
+	Main         string    `json:"main,omitempty"`
+	LaunchTime   time.Time `json:"launch_time"`
+	BriefRead    bool      `json:"brief_read"`
 }
 
 type stubWindow struct {
@@ -766,6 +768,45 @@ func (f *fixture) windowsDir() string {
 		return filepath.Join(xdg, "subagent", "windows")
 	}
 	return filepath.Join(f.home, ".local", "state", "subagent", "windows")
+}
+
+func (f *fixture) readRecords() map[string]stateRecord {
+	f.t.Helper()
+	entries, err := os.ReadDir(f.windowsDir())
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		f.t.Fatalf("readdir windows: %v", err)
+	}
+	byWindow := make(map[string]stateRecord, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() || filepath.Ext(entry.Name()) != ".json" {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(f.windowsDir(), entry.Name()))
+		if err != nil {
+			f.t.Fatalf("read state %s: %v", entry.Name(), err)
+		}
+		var rec stateRecord
+		if err := json.Unmarshal(data, &rec); err != nil {
+			f.t.Fatalf("unmarshal state %s: %v", entry.Name(), err)
+		}
+		byWindow[rec.Window] = rec
+	}
+	return byWindow
+}
+
+func (f *fixture) onlyRecord() stateRecord {
+	f.t.Helper()
+	recs := f.readRecords()
+	if len(recs) != 1 {
+		f.t.Fatalf("expected 1 state record, got %d: %+v", len(recs), recs)
+	}
+	for _, rec := range recs {
+		return rec
+	}
+	panic("unreachable")
 }
 
 func (f *fixture) seedRecord(fileName string, rec stateRecord) {
