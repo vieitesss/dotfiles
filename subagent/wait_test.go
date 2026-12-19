@@ -1046,7 +1046,7 @@ func TestWaitStallDetectionGitignoreAndTrackedFiles(t *testing.T) {
 func TestWaitRemoteHostAndValidation(t *testing.T) {
 	t.Parallel()
 
-	t.Run("remote host record exits non-zero with not built yet", func(t *testing.T) {
+	t.Run("remote host record without report exits with exited error", func(t *testing.T) {
 		f := newFixture(t)
 		f.seedRecord("", stateRecord{
 			Window: "win-rpi-1",
@@ -1059,11 +1059,12 @@ func TestWaitRemoteHostAndValidation(t *testing.T) {
 			Host:   "rpi",
 			Report: filepath.Join(f.repoDir, ".agents", "reports", "remote-build.md"),
 		})
+		f.setRexProcessBlock("blk-rpi-1", `{"last_exit":0}`)
 		_, stderr, code := f.run("wait", "win-rpi-1")
 		if code == 0 {
 			t.Fatalf("expected non-zero exit for remote wait")
 		}
-		assertContains(t, stderr, "not built yet")
+		assertContains(t, stderr, "exited without writing report")
 		lines := strings.Split(strings.TrimSpace(stderr), "\n")
 		if len(lines) != 1 {
 			t.Fatalf("expected one-line error, got:\n%s", stderr)
@@ -1139,11 +1140,18 @@ func TestWaitRemoteHostAndValidation(t *testing.T) {
 			Host:   "rpi",
 			Report: filepath.Join(f.repoDir, ".agents", "reports", "remote.md"),
 		})
-		_, stderr, code = f.run("wait", "recado://rpi/subagent-build-remote")
-		if code == 0 {
-			t.Fatalf("expected non-zero exit for recado://rpi wait")
+		remoteReportPath := filepath.Join(f.repoDir, ".agents", "reports", "remote.md")
+		if err := os.WriteFile(remoteReportPath, []byte("Remote report.\n"), 0o644); err != nil {
+			t.Fatal(err)
 		}
-		assertContains(t, stderr, "not built yet")
+		f.setRexProcessBlock("blk-rpi", `{"last_exit":0}`)
+		stdout, stderr, code = f.run("wait", "recado://rpi/subagent-build-remote")
+		if code != 0 {
+			t.Fatalf("wait recado://rpi exit=%d stderr:\n%s", code, stderr)
+		}
+		if resp := parseWaitJSON(t, stdout); resp.Name != "subagent-build-remote" || resp.Reason != "exited" {
+			t.Fatalf("unexpected wait response: %+v", resp)
+		}
 
 		for _, bad := range []string{"recado://other-machine/" + name, "recado://local/" + name + "/", "recado://local"} {
 			_, stderr, code = f.run("wait", bad)

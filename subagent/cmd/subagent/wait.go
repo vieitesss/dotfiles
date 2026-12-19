@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"subagent/internal/remote"
 	"subagent/internal/rex"
 	"subagent/internal/state"
 	"subagent/internal/wait"
@@ -113,24 +114,27 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 		return fmt.Errorf("unknown window or Subagent name: %s", opts.target)
 	}
 	if rec.Host != "local" {
-		return fmt.Errorf("remote host wait (--host %s) is not built yet", rec.Host)
-	}
-	if rec.Block == "" || rec.Name == "" || rec.Caller == "" || rec.Report == "" {
+		if rec.Block == "" || rec.Name == "" || rec.Caller == "" || rec.Report == "" {
+			return fmt.Errorf("incomplete window state for %s", rec.Window)
+		}
+	} else if rec.Block == "" || rec.Name == "" || rec.Caller == "" || rec.Report == "" {
 		return fmt.Errorf("incomplete window state for %s", rec.Window)
 	}
 
 	pollInterval := time.Duration(envNonNegInt("SUBAGENT_WAIT_POLL_MS", 2000)) * time.Millisecond
 	stallCheckInterval := time.Duration(envNonNegInt("SUBAGENT_STALL_CHECK_MS", 30000)) * time.Millisecond
 	rexUnreachableTimeout := time.Duration(envNonNegInt("SUBAGENT_REX_TIMEOUT_MS", 60000)) * time.Millisecond
+	remoteReportPoll := time.Duration(envNonNegInt("SUBAGENT_REMOTE_REPORT_POLL_MS", 5000)) * time.Millisecond
 
 	hasWorktree := false
-	if opts.stallSeconds > 0 && rec.CWD != "" {
+	if rec.Host == "local" && opts.stallSeconds > 0 && rec.CWD != "" {
 		if info, statErr := os.Stat(rec.CWD); statErr == nil && info.IsDir() {
 			hasWorktree = true
 		}
 	}
 
 	start := time.Now()
+	lastRemotePoll := time.Time{}
 	var lastWorktreeChange time.Time
 	lastStallWalk := start
 	if hasWorktree {
@@ -153,6 +157,11 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 
 	for {
 		now := time.Now()
+		if rec.Host != "local" && rec.RemoteReport != "" && !reportNonEmpty(rec.Report) &&
+			(lastRemotePoll.IsZero() || now.Sub(lastRemotePoll) >= remoteReportPoll) {
+			lastRemotePoll = now
+			_, _ = remote.CopyReport(ctx, rec.Host, rec.RemoteReport, rec.Report)
+		}
 		// Check Rex liveness before statting the report so a Subagent that writes
 		// its report just before exiting is never observed as exited without one.
 		process, _ := rexClient.Alive(ctx, rec.Host, rec.Block)
@@ -175,7 +184,15 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 			}
 		}
 
-		dec, nextState := wait.Decide(now, obs, st, cfg)
+		prevState := st
+		dec, nextState := wait.Decide(now, obs, prevState, cfg)
+		if dec.Done && rec.Host != "local" && rec.RemoteReport != "" {
+			_, _ = remote.CopyReport(ctx, rec.Host, rec.RemoteReport, rec.Report)
+			if !obs.ReportPresent && reportNonEmpty(rec.Report) {
+				obs.ReportPresent = true
+				dec, nextState = wait.Decide(now, obs, prevState, cfg)
+			}
+		}
 		st = nextState
 		if dec.Done {
 			if dec.Err != nil {

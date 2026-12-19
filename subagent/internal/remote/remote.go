@@ -14,7 +14,6 @@ import (
 	"syscall"
 	"time"
 
-	"subagent/internal/machines"
 	"subagent/internal/rex"
 	"subagent/internal/shell"
 	"subagent/internal/ssh"
@@ -41,32 +40,11 @@ type remoteTarget struct {
 }
 
 func (r *remoteTarget) ValidateLocal(_ []string) error {
-	if _, err := exec.LookPath("ssh"); err != nil {
-		return fmt.Errorf("ssh is not on PATH; %s needs ssh", r.host)
-	}
-	hosts, err := machines.Load()
+	target, err := SSHTarget(r.host)
 	if err != nil {
 		return err
 	}
-	h, ok := machines.Find(hosts, r.host)
-	if !ok {
-		return fmt.Errorf("unknown host: %s (not a recado ssh machine in machines.toml)", r.host)
-	}
-	if h.Kind != "ssh" {
-		kind := h.Kind
-		if kind == "" {
-			kind = "unset"
-		}
-		return fmt.Errorf("host %s is not an ssh machine in recado machines.toml (kind: %s)", r.host, kind)
-	}
-	if h.Target == "" || strings.HasPrefix(h.Target, "-") {
-		target := h.Target
-		if target == "" {
-			target = "<empty>"
-		}
-		return fmt.Errorf("host %s has an unusable ssh target: %s", r.host, target)
-	}
-	r.sshTarget = h.Target
+	r.sshTarget = target
 
 	if r.localMain == "" {
 		return fmt.Errorf("launch --host %s needs --cwd in a git repository: %s", r.host, r.localCWD)
@@ -456,6 +434,10 @@ func (r *remoteTarget) Cleanup() {
 // runScript is the single boundary where values reach remote shells, always
 // quoted via shell.Quote into positional parameters (`set -- ...`).
 func (r *remoteTarget) runScript(ctx context.Context, stdin io.Reader, args []string, body string) (string, error) {
+	return runRemoteScript(ctx, r.sshTarget, stdin, args, body)
+}
+
+func buildRemoteScript(args []string, body string) string {
 	var script strings.Builder
 	script.WriteString(`PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"; export PATH; `)
 	if len(args) > 0 {
@@ -467,8 +449,12 @@ func (r *remoteTarget) runScript(ctx context.Context, stdin io.Reader, args []st
 		script.WriteString("; ")
 	}
 	script.WriteString(body)
+	return script.String()
+}
 
-	cmd, err := ssh.Command(ctx, r.sshTarget, script.String())
+func runRemoteScript(ctx context.Context, sshTarget string, stdin io.Reader, args []string, body string) (string, error) {
+	script := buildRemoteScript(args, body)
+	cmd, err := ssh.Command(ctx, sshTarget, script)
 	if err != nil {
 		return "", err
 	}
