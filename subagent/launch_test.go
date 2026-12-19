@@ -2147,6 +2147,53 @@ func TestLaunchRelativeXDGStateHomeWritesUnderHome(t *testing.T) {
 	assertContains(t, lsOut, resp.Name)
 }
 
+func TestLaunchSIGPIPEStderrLeavesNoPromptFile(t *testing.T) {
+	f := newFixture(t)
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+	if err := r.Close(); err != nil {
+		t.Fatalf("close pipe reader: %v", err)
+	}
+	t.Cleanup(func() { _ = w.Close() })
+
+	cmd := exec.Command(binaryPath, "launch", "--host", "local", "--stage", "build", "--item", "sigpipe")
+	cmd.Dir = f.repoDir
+	cmd.Env = f.buildEnv()
+	cmd.Stdin = strings.NewReader("No stderr reader.\n")
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = w
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start launch: %v", err)
+	}
+	_ = w.Close()
+	waitDone := make(chan error, 1)
+	go func() { waitDone <- cmd.Wait() }()
+	select {
+	case err := <-waitDone:
+		if err == nil {
+			t.Fatalf("expected non-zero exit when stderr pipe is closed")
+		}
+	case <-time.After(testWaitTimeout):
+		_ = cmd.Process.Kill()
+		<-waitDone
+		t.Fatalf("launch did not exit when stderr pipe is closed")
+	}
+	assertContains(t, f.readLog("rex.log"), "whoami")
+	tmpEntries, err := os.ReadDir(f.tmpDir)
+	if err != nil {
+		t.Fatalf("readdir tmpdir: %v", err)
+	}
+	if len(tmpEntries) > 0 {
+		t.Fatalf("stderr SIGPIPE left prompt files in TMPDIR: %v", tmpEntries)
+	}
+	if recs := f.readRecords(); len(recs) != 0 {
+		t.Fatalf("expected no state records, got %+v", recs)
+	}
+}
+
 func TestLaunchSignalWhileReadingStdin(t *testing.T) {
 	f := newFixture(t)
 	r, w, err := os.Pipe()
