@@ -62,6 +62,7 @@ func TestMain(m *testing.M) {
 		os.RemoveAll(tmpDir)
 		os.Exit(1)
 	}
+	_ = os.RemoveAll(filepath.Join(templateRepoDir, ".git", "hooks"))
 
 	templateBinDir = filepath.Join(tmpDir, "bin-template")
 	if err := os.MkdirAll(templateBinDir, 0o755); err != nil {
@@ -154,7 +155,7 @@ func newFixture(t *testing.T) *fixture {
 			"SHELL":                  filepath.Join(binDir, "shell"),
 			"REX_BLOCK":              "block:test",
 			"SUBAGENT_POLL_MS":       "2",
-			"SUBAGENT_STARTUP_POLLS": "1",
+			"SUBAGENT_STARTUP_POLLS": "0",
 			"SUBAGENT_BRIEF_POLLS":   "10",
 			"CLAUDECODE":             "1",
 			"PATH":                   binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
@@ -564,6 +565,13 @@ func writeTemplateExe(path, content string) {
 	if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
 		fmt.Fprintf(os.Stderr, "write stub %s: %v\n", path, err)
 		os.Exit(1)
+	}
+}
+
+func writeExe(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
+		t.Fatalf("write stub %s: %v", path, err)
 	}
 }
 

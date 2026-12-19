@@ -237,12 +237,6 @@ func TestLaunchHelpAndValidationBeforeWindow(t *testing.T) {
 			wantStderr: "cwd is not a directory",
 		},
 		{
-			name:       "no host placement not built",
-			stdin:      "Do work.\n",
-			args:       []string{"launch", "--stage", "build", "--item", "w"},
-			wantStderr: "not built yet",
-		},
-		{
 			name:       "remote host not built",
 			stdin:      "Do work.\n",
 			args:       []string{"launch", "--host", "rpi", "--stage", "build", "--item", "w"},
@@ -258,7 +252,7 @@ func TestLaunchHelpAndValidationBeforeWindow(t *testing.T) {
 				t.Fatalf("expected non-zero exit code, got 0")
 			}
 			assertContains(t, stderr, tc.wantStderr)
-			if tc.name == "no host placement not built" || tc.name == "remote host not built" {
+			if tc.name == "remote host not built" {
 				lines := strings.Split(strings.TrimSuffix(stderr, "\n"), "\n")
 				if len(lines) != 1 {
 					t.Fatalf("expected 1-line stderr for %s, got %d lines:\n%s", tc.name, len(lines), stderr)
@@ -272,6 +266,7 @@ func TestLaunchHelpAndValidationBeforeWindow(t *testing.T) {
 }
 
 func TestLaunchMissingSkillsFailBeforeLaunch(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name         string
 		missingSkill string
@@ -314,6 +309,7 @@ func TestLaunchMissingSkillsFailBeforeLaunch(t *testing.T) {
 }
 
 func TestLaunchStagesAxesSkillsAndSharedRules(t *testing.T) {
+	t.Parallel()
 	t.Run("review axes", func(t *testing.T) {
 		f := newFixture(t)
 		_, stderr, code := f.runWithStdin("Find what this change breaks.\n",
@@ -441,6 +437,7 @@ func TestLaunchStagesAxesSkillsAndSharedRules(t *testing.T) {
 }
 
 func TestLaunchHarnessesEnvOverridesAndAdhoc(t *testing.T) {
+	t.Parallel()
 	t.Run("agy child env and workspace trust", func(t *testing.T) {
 		f := newFixture(t)
 		_, stderr, code := f.runWithStdin("Write the changelog.\n",
@@ -557,10 +554,22 @@ func TestLaunchHarnessesEnvOverridesAndAdhoc(t *testing.T) {
 		if resp.Window != "win-1" || resp.Block != "blk-1" || resp.Report != wantReport {
 			t.Fatalf("unexpected launch response: %+v, want report %q", resp, wantReport)
 		}
+		assertContains(t, f.readLog("prompt.md"), "--meta 'report="+wantReport+"'")
+	})
+
+	t.Run("shell quoting single-quotes newlines in item", func(t *testing.T) {
+		f := newFixture(t)
+		_, stderr, code := f.runWithStdin("Quoted item.\n",
+			"launch", "--host", "local", "--stage", "build", "--item", "line1\nline2")
+		if code != 0 {
+			t.Fatalf("exit = %d, stderr:\n%s", code, stderr)
+		}
+		assertContains(t, f.readLog("prompt.md"), "--meta 'item=line1\nline2'")
 	})
 }
 
 func TestLaunchClaudeNoTrustPreflight(t *testing.T) {
+	t.Parallel()
 	t.Run("empty projects", func(t *testing.T) {
 		f := newFixture(t)
 		if err := os.WriteFile(filepath.Join(f.home, ".claude.json"), []byte(`{"projects":{}}`+"\n"), 0o644); err != nil {
@@ -588,6 +597,7 @@ func TestLaunchClaudeNoTrustPreflight(t *testing.T) {
 }
 
 func TestLaunchPreflightAndFallback(t *testing.T) {
+	t.Parallel()
 	exhaustedGemini := "Gemini Models\tWeekly Limit Remaining\t0%\t2026-12-12T21:54:19Z\nGemini Models\tFive Hour Limit Remaining\tdisabled\t\nClaude and GPT models\tWeekly Limit Remaining\t100%\t1970-01-01T00:00:00Z\n"
 	exhaustedOtherFamily := "Gemini Models\tWeekly Limit Remaining\t100%\t1970-01-01T00:00:00Z\nClaude and GPT models\tWeekly Limit Remaining\t0%\t2026-12-12T21:54:19Z\n"
 
@@ -719,6 +729,7 @@ func TestLaunchPreflightAndFallback(t *testing.T) {
 }
 
 func TestLaunchRexAndRecadoPrechecks(t *testing.T) {
+	t.Parallel()
 	t.Run("missing REX_BLOCK", func(t *testing.T) {
 		f := newFixture(t)
 		f.unsetEnv("REX_BLOCK")
@@ -788,6 +799,7 @@ func TestLaunchRexAndRecadoPrechecks(t *testing.T) {
 }
 
 func TestLaunchWorktreeCWDAndHook(t *testing.T) {
+	t.Parallel()
 	createWorktree := func(t *testing.T, f *fixture) string {
 		t.Helper()
 		wtDir := filepath.Join(f.root, "wt")
@@ -963,6 +975,7 @@ func TestLaunchSkillLookupPrecedence(t *testing.T) {
 }
 
 func TestLaunchStartupDeathAndTimings(t *testing.T) {
+	t.Parallel()
 	t.Run("immediate startup crash prints capture tail", func(t *testing.T) {
 		f := newFixture(t)
 		f.setRexProcessServer("local", `{"last_exit":1}`)
@@ -1099,12 +1112,8 @@ func TestLaunchConcurrentDistinctReports(t *testing.T) {
 			t.Fatalf("duplicate window %q", r.Window)
 		}
 		windows[r.Window] = true
-		info, err := os.Stat(r.Report)
-		if err != nil {
-			t.Fatalf("reserved report %s missing: %v", r.Report, err)
-		}
-		if info.Size() != 0 {
-			t.Fatalf("reserved report %s size = %d, want 0 bytes", r.Report, info.Size())
+		if _, err := os.Stat(r.Report); !os.IsNotExist(err) {
+			t.Fatalf("report %s should not be pre-created on disk (err=%v)", r.Report, err)
 		}
 	}
 	sort.Strings(gotReports)
@@ -1114,6 +1123,109 @@ func TestLaunchConcurrentDistinctReports(t *testing.T) {
 			t.Fatalf("reports = %v, want %v", gotReports, wantReports)
 		}
 	}
+}
+
+func TestLaunchFailedWindowLeavesNoReportOrRecord(t *testing.T) {
+	f := newFixture(t)
+	f.writeFixtureFile("rex-window-new-fail", "simulated rex failure\n")
+	_, stderr, code := f.runWithStdin("Fail window new.\n",
+		"launch", "--host", "local", "--stage", "build", "--item", "widget")
+	if code == 0 {
+		t.Fatalf("expected non-zero exit")
+	}
+	assertContains(t, stderr, "rex window new failed")
+	reportPath := filepath.Join(f.repoDir, ".agents", "reports", "widget-build.md")
+	if _, err := os.Stat(reportPath); !os.IsNotExist(err) {
+		t.Fatalf("failed launch left report file %s", reportPath)
+	}
+	if _, err := os.Stat(f.windowsDir()); !os.IsNotExist(err) {
+		entries, _ := os.ReadDir(f.windowsDir())
+		if len(entries) > 0 {
+			t.Fatalf("failed launch left state records: %v", entries)
+		}
+	}
+}
+
+func TestLaunchPlacement(t *testing.T) {
+	t.Parallel()
+	t.Run("placement wait refuses launch before opening window", func(t *testing.T) {
+		pf := newPlaceFixture(t)
+		pf.setEnv("SYSCTL_LOAD1", "12.00")
+		pf.failSSHTarget("vieitesrpi")
+
+		_, stderr, code := pf.runWithStdin("Build it.\n",
+			"launch", "--stage", "build", "--item", "widget")
+		if code == 0 {
+			t.Fatalf("expected non-zero exit")
+		}
+		assertContains(t, stderr, "wait:")
+		assertNotContains(t, pf.readLog("rex.log"), "window")
+		if _, err := os.Stat(pf.windowsDir()); !os.IsNotExist(err) {
+			t.Fatalf("placement refusal must not create state dir %s", pf.windowsDir())
+		}
+	})
+
+	t.Run("placement error exits non-zero and opens no window", func(t *testing.T) {
+		pf := newPlaceFixture(t)
+		if err := os.Remove(filepath.Join(pf.binDir, "rex")); err != nil {
+			t.Fatalf("remove rex: %v", err)
+		}
+		pf.setEnv("PATH", pf.binDir)
+
+		_, stderr, code := pf.runWithStdin("Build it.\n",
+			"launch", "--stage", "build", "--item", "widget")
+		if code == 0 {
+			t.Fatalf("expected non-zero exit")
+		}
+		assertContains(t, stderr, "rex not found")
+	})
+
+	t.Run("placement chooses local and launches here", func(t *testing.T) {
+		pf := newPlaceFixture(t)
+		pf.failSSHTarget("vieitesrpi")
+
+		stdout, stderr, code := pf.runWithStdin("Build via placement.\n",
+			"launch", "--stage", "build", "--item", "placed-local")
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		resp := parseLaunchJSON(t, stdout)
+		if resp.Window != "win-1" || resp.Block != "blk-1" {
+			t.Fatalf("unexpected launch response: %+v", resp)
+		}
+		assertContains(t, pf.readLog("ssh.log"), "vieitesrpi")
+	})
+
+	t.Run("placement chooses remote host and exits with not built yet", func(t *testing.T) {
+		pf := newPlaceFixture(t)
+		pf.setEnv("SYSCTL_LOAD1", "12.00")
+
+		_, stderr, code := pf.runWithStdin("Build on rpi.\n",
+			"launch", "--stage", "build", "--item", "placed-rpi")
+		if code == 0 {
+			t.Fatalf("expected non-zero exit")
+		}
+		assertContains(t, stderr, "remote host launch (--host rpi) is not built yet")
+		assertNotContains(t, pf.readLog("rex.log"), "window")
+	})
+
+	t.Run("explicit --host local skips placement", func(t *testing.T) {
+		pf := newPlaceFixture(t)
+		pf.setEnv("SYSCTL_LOAD1", "12.00")
+
+		stdout, stderr, code := pf.runWithStdin("Build locally despite overload.\n",
+			"launch", "--host", "local", "--stage", "build", "--item", "explicit-local")
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		resp := parseLaunchJSON(t, stdout)
+		if resp.Window != "win-1" {
+			t.Fatalf("unexpected launch response: %+v", resp)
+		}
+		if pf.readLog("ssh.log") != "" {
+			t.Fatalf("explicit --host local should not run placement ssh probe; log:\n%s", pf.readLog("ssh.log"))
+		}
+	})
 }
 
 func TestLaunchRecoversKilledLockHolder(t *testing.T) {

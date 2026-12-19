@@ -15,7 +15,9 @@ import (
 	"time"
 
 	"subagent/internal/catalog"
+	"subagent/internal/placement"
 	"subagent/internal/rex"
+	"subagent/internal/shell"
 	"subagent/internal/state"
 )
 
@@ -35,6 +37,34 @@ type launchOptions struct {
 	effortSet       bool
 	host            string
 	hostSet         bool
+}
+
+type launchProfile struct {
+	skills  []string
+	role    string
+	rules   string
+	profile catalog.Profile
+	harness string
+	model   string
+	effort  string
+	chosen  bool
+}
+
+type openParams struct {
+	name       string
+	tag        string
+	stage      string
+	axis       string
+	stageLabel string
+	item       string
+	manager    string
+	cwd        string
+	mainDir    string
+	reportName string
+	skillsText string
+	brief      string
+	rexSession string
+	profile    launchProfile
 }
 
 type launchResult struct {
@@ -146,7 +176,6 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		_, err := io.WriteString(stdout, usageText)
 		return err
 	}
-
 	if opts.item == "" {
 		return errors.New("launch needs --item")
 	}
@@ -154,68 +183,9 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		return errors.New("launch: --host needs a host")
 	}
 
-	stageEntry, err := catalog.LookupStage(opts.stage, opts.axis, opts.axisSet)
+	lp, err := resolveProfile(opts)
 	if err != nil {
 		return err
-	}
-
-	var role, rules string
-	var profile catalog.Profile
-	if opts.stage != "" {
-		role = stageEntry.Role
-		rules = catalog.StageRules
-		profile, _ = catalog.LookupProfile(stageEntry.ModelRole)
-	} else {
-		role = catalog.AdhocRole
-		rules = catalog.AdhocRules
-		profile, _ = catalog.LookupProfile("builder")
-	}
-
-	harness := profile.Harness
-	model := profile.Model
-	effort := profile.Effort
-	overrideModelRole := false
-
-	if opts.modelSet {
-		if p, ok := catalog.LookupProfile(opts.overrideModel); ok {
-			profile = p
-			harness = p.Harness
-			model = p.Model
-			effort = p.Effort
-			overrideModelRole = true
-		} else if catalog.ValidModelValue(opts.overrideModel) {
-			model = opts.overrideModel
-		} else {
-			bad := opts.overrideModel
-			if bad == "" {
-				bad = "an empty value"
-			}
-			return fmt.Errorf("--model takes a role (builder, writer, critic) or a non-empty model id without whitespace, not %s", bad)
-		}
-	}
-
-	if opts.harnessSet {
-		if catalog.KnownHarness(opts.overrideHarness) {
-			harness = opts.overrideHarness
-		} else {
-			bad := opts.overrideHarness
-			if bad == "" {
-				bad = "an empty value"
-			}
-			return fmt.Errorf("--harness takes pi, agy, claude, or opencode, not %s", bad)
-		}
-	}
-
-	if opts.effortSet {
-		if catalog.KnownEffort(opts.overrideEffort) {
-			effort = opts.overrideEffort
-		} else {
-			bad := opts.overrideEffort
-			if bad == "" {
-				bad = "an empty value"
-			}
-			return fmt.Errorf("--effort takes off, minimal, low, medium, high, xhigh, or max, not %s", bad)
-		}
 	}
 
 	rawBrief, err := io.ReadAll(stdin)
@@ -227,11 +197,12 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		return errors.New("the brief on stdin is empty; pass it with < brief.md")
 	}
 
-	if !opts.hostSet {
-		return errors.New("placement is not built yet; pass --host local")
+	host, err := resolveTargetHost(ctx, opts)
+	if err != nil {
+		return err
 	}
-	if opts.host != "local" {
-		return fmt.Errorf("remote host launch (--host %s) is not built yet", opts.host)
+	if host != "local" {
+		return fmt.Errorf("remote host launch (--host %s) is not built yet", host)
 	}
 
 	cwd, err := resolvePhysicalDir(opts.cwd)
@@ -243,35 +214,14 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		mainDir = cwd
 	}
 
-	skillsText, err := resolveSkills(stageEntry.Skills, cwd, mainDir)
+	skillsText, err := resolveSkills(lp.skills, cwd, mainDir)
 	if err != nil {
 		return err
 	}
 
-	chosen := opts.harnessSet || (opts.modelSet && !overrideModelRole)
-	var fallback *fallbackRecord
-	preflightReason := harnessPreflight(ctx, harness, model)
-	if preflightReason != "" && !chosen && profile.Fallback != nil {
-		from := fmt.Sprintf("%s/%s/%s", harness, model, effort)
-		harness = profile.Fallback.Harness
-		model = profile.Fallback.Model
-		if !opts.effortSet {
-			effort = profile.Fallback.Effort
-		}
-		to := fmt.Sprintf("%s/%s/%s", harness, model, effort)
-		fallback = &fallbackRecord{
-			From:   from,
-			To:     to,
-			Reason: preflightReason,
-		}
-		fmt.Fprintf(stderr, "[subagent] %s; falling back to %s\n", preflightReason, to)
-		preflightReason = harnessPreflight(ctx, harness, model)
-	}
-	if preflightReason != "" {
-		if chosen && profile.Fallback != nil {
-			preflightReason += " (chosen on the command line, not replaced by the fallback)"
-		}
-		return fmt.Errorf("harness preflight failed: %s", preflightReason)
+	fallback, err := preflightWithFallback(ctx, stderr, &lp, opts.effortSet)
+	if err != nil {
+		return err
 	}
 
 	if err := runWorktreeSetup(ctx, cwd, mainDir); err != nil {
@@ -297,106 +247,251 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		return err
 	}
 
-	var name, tag, reportName, stageLabel string
-	if opts.stage != "" {
-		stageLabel = opts.stage
-		if opts.axis != "" {
-			stageLabel = opts.stage + " " + opts.axis
-		}
-		name = fmt.Sprintf("subagent-%s-%d", opts.stage, os.Getpid())
-		tag = fmt.Sprintf("%s · %s · %s", name, opts.item, stageLabel)
-		reportName = opts.item + "-" + opts.stage
-		if opts.axis != "" {
-			reportName += "-" + opts.axis
-		}
-	} else {
-		stageLabel = "-"
-		name = fmt.Sprintf("subagent-adhoc-%d", os.Getpid())
-		tag = fmt.Sprintf("%s · %s", name, opts.item)
-		reportName = opts.item
-	}
+	name, tag, reportName, stageLabel := launchIdentity(opts.stage, opts.axis, opts.item)
 
+	store := state.DefaultStore()
 	lock := state.NewLock(state.SubagentHome())
-	if err := lock.Acquire(); err != nil {
-		return err
-	}
-	reportPath, err := reserveReportPath(filepath.Join(mainDir, ".agents", "reports"), reportName)
-	_ = lock.Release()
+	windowID, blockID, reportPath, promptPath, err := openAndRecord(ctx, rexClient, store, lock, stderr, openParams{
+		name:       name,
+		tag:        tag,
+		stage:      opts.stage,
+		axis:       opts.axis,
+		stageLabel: stageLabel,
+		item:       opts.item,
+		manager:    manager,
+		cwd:        cwd,
+		mainDir:    mainDir,
+		reportName: reportName,
+		skillsText: skillsText,
+		brief:      brief,
+		rexSession: rexSession,
+		profile:    lp,
+	})
 	if err != nil {
 		return err
 	}
 
-	windowOpened := false
-	defer func() {
-		if !windowOpened {
-			removeIfEmpty(reportPath)
+	if err := confirmStart(ctx, rexClient, store, stderr, name, windowID, blockID, promptPath, readLaunchTimings()); err != nil {
+		return err
+	}
+
+	return writeJSONLine(stdout, launchResult{
+		Name:     name,
+		Window:   windowID,
+		Block:    blockID,
+		Report:   reportPath,
+		Fallback: fallback,
+	})
+}
+
+func resolveProfile(opts launchOptions) (launchProfile, error) {
+	stageEntry, err := catalog.LookupStage(opts.stage, opts.axis, opts.axisSet)
+	if err != nil {
+		return launchProfile{}, err
+	}
+
+	var lp launchProfile
+	if opts.stage != "" {
+		lp.skills = stageEntry.Skills
+		lp.role = stageEntry.Role
+		lp.rules = catalog.StageRules
+		lp.profile, _ = catalog.LookupProfile(stageEntry.ModelRole)
+	} else {
+		lp.role = catalog.AdhocRole
+		lp.rules = catalog.AdhocRules
+		lp.profile, _ = catalog.LookupProfile("builder")
+	}
+
+	lp.harness = lp.profile.Harness
+	lp.model = lp.profile.Model
+	lp.effort = lp.profile.Effort
+	overrideModelRole := false
+
+	if opts.modelSet {
+		if p, ok := catalog.LookupProfile(opts.overrideModel); ok {
+			lp.profile = p
+			lp.harness = p.Harness
+			lp.model = p.Model
+			lp.effort = p.Effort
+			overrideModelRole = true
+		} else if catalog.ValidModelValue(opts.overrideModel) {
+			lp.model = opts.overrideModel
+		} else {
+			bad := opts.overrideModel
+			if bad == "" {
+				bad = "an empty value"
+			}
+			return launchProfile{}, fmt.Errorf("--model takes a role (builder, writer, critic) or a non-empty model id without whitespace, not %s", bad)
 		}
-	}()
-
-	prompt := buildPrompt(role, tag, skillsText, reportPath, manager, opts.item, opts.stage, opts.axis, rules, brief)
-	promptFile, err := os.CreateTemp("", name+".*")
-	if err != nil {
-		return fmt.Errorf("create prompt file: %w", err)
 	}
-	promptPath := promptFile.Name()
+
+	if opts.harnessSet {
+		if catalog.KnownHarness(opts.overrideHarness) {
+			lp.harness = opts.overrideHarness
+		} else {
+			bad := opts.overrideHarness
+			if bad == "" {
+				bad = "an empty value"
+			}
+			return launchProfile{}, fmt.Errorf("--harness takes pi, agy, claude, or opencode, not %s", bad)
+		}
+	}
+
+	if opts.effortSet {
+		if catalog.KnownEffort(opts.overrideEffort) {
+			lp.effort = opts.overrideEffort
+		} else {
+			bad := opts.overrideEffort
+			if bad == "" {
+				bad = "an empty value"
+			}
+			return launchProfile{}, fmt.Errorf("--effort takes off, minimal, low, medium, high, xhigh, or max, not %s", bad)
+		}
+	}
+
+	lp.chosen = opts.harnessSet || (opts.modelSet && !overrideModelRole)
+	return lp, nil
+}
+
+func resolveTargetHost(ctx context.Context, opts launchOptions) (string, error) {
+	if opts.hostSet {
+		return opts.host, nil
+	}
+	res, err := placement.Place(ctx)
+	if err != nil {
+		return "", err
+	}
+	if res.Host == "" {
+		if res.Reason == "" {
+			return "", errors.New("placement failed")
+		}
+		return "", errors.New(res.Reason)
+	}
+	return res.Host, nil
+}
+
+func preflightWithFallback(ctx context.Context, stderr io.Writer, lp *launchProfile, effortOverride bool) (*fallbackRecord, error) {
+	var fallback *fallbackRecord
+	reason := harnessPreflight(ctx, lp.harness, lp.model)
+	if reason != "" && !lp.chosen && lp.profile.Fallback != nil {
+		from := fmt.Sprintf("%s/%s/%s", lp.harness, lp.model, lp.effort)
+		lp.harness = lp.profile.Fallback.Harness
+		lp.model = lp.profile.Fallback.Model
+		if !effortOverride {
+			lp.effort = lp.profile.Fallback.Effort
+		}
+		to := fmt.Sprintf("%s/%s/%s", lp.harness, lp.model, lp.effort)
+		fallback = &fallbackRecord{
+			From:   from,
+			To:     to,
+			Reason: reason,
+		}
+		fmt.Fprintf(stderr, "[subagent] %s; falling back to %s\n", reason, to)
+		reason = harnessPreflight(ctx, lp.harness, lp.model)
+	}
+	if reason != "" {
+		if lp.chosen && lp.profile.Fallback != nil {
+			reason += " (chosen on the command line, not replaced by the fallback)"
+		}
+		return nil, fmt.Errorf("harness preflight failed: %s", reason)
+	}
+	return fallback, nil
+}
+
+func launchIdentity(stage, axis, item string) (name, tag, reportName, stageLabel string) {
+	if stage != "" {
+		stageLabel = stage
+		if axis != "" {
+			stageLabel = stage + " " + axis
+		}
+		name = fmt.Sprintf("subagent-%s-%d", stage, os.Getpid())
+		tag = fmt.Sprintf("%s · %s · %s", name, item, stageLabel)
+		reportName = item + "-" + stage
+		if axis != "" {
+			reportName += "-" + axis
+		}
+		return name, tag, reportName, stageLabel
+	}
+	stageLabel = "-"
+	name = fmt.Sprintf("subagent-adhoc-%d", os.Getpid())
+	tag = fmt.Sprintf("%s · %s", name, item)
+	reportName = item
+	return name, tag, reportName, stageLabel
+}
+
+func openAndRecord(ctx context.Context, rexClient *rex.Client, store *state.Store, lock *state.Lock, stderr io.Writer, p openParams) (windowID, blockID, reportPath, promptPath string, err error) {
+	if err := lock.Acquire(); err != nil {
+		return "", "", "", "", err
+	}
+	defer func() { _ = lock.Release() }()
+
+	reportPath, err = pickReportPath(store, filepath.Join(p.mainDir, ".agents", "reports"), p.reportName)
+	if err != nil {
+		return "", "", "", "", err
+	}
+
+	prompt := buildPrompt(p.profile.role, p.tag, p.skillsText, reportPath, p.manager, p.item, p.stage, p.axis, p.profile.rules, p.brief)
+	promptFile, err := os.CreateTemp("", p.name+".*")
+	if err != nil {
+		return "", "", "", "", fmt.Errorf("create prompt file: %w", err)
+	}
+	promptPath = promptFile.Name()
 	if _, err := io.WriteString(promptFile, prompt+"\n"); err != nil {
 		_ = promptFile.Close()
 		_ = os.Remove(promptPath)
-		return fmt.Errorf("write prompt file: %w", err)
+		return "", "", "", "", fmt.Errorf("write prompt file: %w", err)
 	}
 	if err := promptFile.Close(); err != nil {
 		_ = os.Remove(promptPath)
-		return fmt.Errorf("close prompt file: %w", err)
+		return "", "", "", "", fmt.Errorf("close prompt file: %w", err)
 	}
+
+	windowOpened := false
 	defer func() {
 		if !windowOpened {
 			_ = os.Remove(promptPath)
 		}
 	}()
 
-	agentCmd, err := buildAgentCmd(harness, role, model, effort, cwd)
+	agentCmd, err := buildAgentCmd(p.profile.harness, p.profile.role, p.profile.model, p.profile.effort, p.cwd)
 	if err != nil {
-		return err
+		return "", "", "", "", err
 	}
 	shellBin := os.Getenv("SHELL")
 	if shellBin == "" {
 		shellBin = "/bin/sh"
 	}
 	launchCmd := make([]string, 0, 6+len(agentCmd))
-	launchCmd = append(launchCmd, shellBin, "-lc", childScript, name, promptPath, manager)
+	launchCmd = append(launchCmd, shellBin, "-lc", childScript, p.name, promptPath, p.manager)
 	launchCmd = append(launchCmd, agentCmd...)
 
-	fmt.Fprintf(stderr, "[subagent] %s harness %s model %s effort %s\n", name, harness, model, effort)
-	windowID, blockID, err := rexClient.WindowNew(ctx, "", rexSession, name, cwd, launchCmd)
+	fmt.Fprintf(stderr, "[subagent] %s harness %s model %s effort %s\n", p.name, p.profile.harness, p.profile.model, p.profile.effort)
+	windowID, blockID, err = rexClient.WindowNew(ctx, "", p.rexSession, p.name, p.cwd, launchCmd)
 	if err != nil {
-		return err
+		return "", "", "", "", err
 	}
 	windowOpened = true
-	fmt.Fprintf(stderr, "[subagent] %s window %s block %s\n", name, windowID, blockID)
+	fmt.Fprintf(stderr, "[subagent] %s window %s block %s\n", p.name, windowID, blockID)
 
-	store := state.DefaultStore()
-	if err := lock.Acquire(); err != nil {
+	if writeErr := store.Write(state.Record{
+		Window: windowID,
+		Block:  blockID,
+		Name:   p.name,
+		Stage:  p.stageLabel,
+		Axis:   p.axis,
+		Item:   p.item,
+		Caller: p.manager,
+		CWD:    p.cwd,
+		Host:   "local",
+		Report: reportPath,
+	}); writeErr != nil {
 		fmt.Fprintf(stderr, "[subagent] cannot record %s; close cannot reap it\n", windowID)
-	} else {
-		writeErr := store.Write(state.Record{
-			Window: windowID,
-			Block:  blockID,
-			Name:   name,
-			Stage:  stageLabel,
-			Axis:   opts.axis,
-			Item:   opts.item,
-			Caller: manager,
-			CWD:    cwd,
-			Host:   "local",
-			Report: reportPath,
-		})
-		_ = lock.Release()
-		if writeErr != nil {
-			fmt.Fprintf(stderr, "[subagent] cannot record %s; close cannot reap it\n", windowID)
-		}
 	}
 
-	timings := readLaunchTimings()
+	return windowID, blockID, reportPath, promptPath, nil
+}
+
+func confirmStart(ctx context.Context, rexClient *rex.Client, store *state.Store, stderr io.Writer, name, windowID, blockID, promptPath string, timings launchTimings) error {
 	alive := true
 	for poll := 0; poll < timings.startupPolls; poll++ {
 		if rexClient.Alive(ctx, "", blockID) != rex.StatusRunning {
@@ -427,14 +522,7 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	}
 
 	_ = store.MarkBriefRead(windowID)
-
-	return writeJSONLine(stdout, launchResult{
-		Name:     name,
-		Window:   windowID,
-		Block:    blockID,
-		Report:   reportPath,
-		Fallback: fallback,
-	})
+	return nil
 }
 
 func resolvePhysicalDir(dir string) (string, error) {
@@ -604,7 +692,17 @@ func recadoWhoami(ctx context.Context) (string, error) {
 	return manager, nil
 }
 
-func reserveReportPath(reportDir, reportName string) (string, error) {
+func pickReportPath(store *state.Store, reportDir, reportName string) (string, error) {
+	records, err := store.List()
+	if err != nil {
+		return "", err
+	}
+	used := make(map[string]bool, len(records))
+	for _, rec := range records {
+		if rec.Report != "" {
+			used[rec.Report] = true
+		}
+	}
 	if err := os.MkdirAll(reportDir, 0o755); err != nil {
 		return "", err
 	}
@@ -614,21 +712,15 @@ func reserveReportPath(reportDir, reportName string) (string, error) {
 			name = fmt.Sprintf("%s-r%d.md", reportName, round)
 		}
 		candidate := filepath.Join(reportDir, name)
-		f, err := os.OpenFile(candidate, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-		if err == nil {
-			_ = f.Close()
-			return candidate, nil
+		if used[candidate] {
+			continue
 		}
-		if !errors.Is(err, os.ErrExist) {
+		if _, err := os.Stat(candidate); err == nil {
+			continue
+		} else if !errors.Is(err, os.ErrNotExist) {
 			return "", err
 		}
-	}
-}
-
-func removeIfEmpty(path string) {
-	info, err := os.Stat(path)
-	if err == nil && info.Size() == 0 {
-		_ = os.Remove(path)
+		return candidate, nil
 	}
 }
 
@@ -636,17 +728,17 @@ func buildPrompt(role, tag, skills, report, manager, item, stage, axis, rules, b
 	var sendCmd strings.Builder
 	sendCmd.WriteString(`recado send "$RECADO_MANAGER" --kind complete`)
 	sendCmd.WriteString(" --meta ")
-	sendCmd.WriteString(shellQuote("item=" + item))
+	sendCmd.WriteString(shell.Quote("item=" + item))
 	if stage != "" {
 		sendCmd.WriteString(" --meta ")
-		sendCmd.WriteString(shellQuote("stage=" + stage))
+		sendCmd.WriteString(shell.Quote("stage=" + stage))
 	}
 	if axis != "" {
 		sendCmd.WriteString(" --meta ")
-		sendCmd.WriteString(shellQuote("axis=" + axis))
+		sendCmd.WriteString(shell.Quote("axis=" + axis))
 	}
 	sendCmd.WriteString(" --meta ")
-	sendCmd.WriteString(shellQuote("report=" + report))
+	sendCmd.WriteString(shell.Quote("report=" + report))
 
 	escapedTag := doubleQuoteEscape(tag)
 
@@ -721,36 +813,6 @@ func writeJSONLine(w io.Writer, v any) error {
 	}
 	_, err = fmt.Fprintln(w, s)
 	return err
-}
-
-func shellQuote(s string) string {
-	if s == "" {
-		return "''"
-	}
-	safe := true
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-			c == '_' || c == '.' || c == '/' || c == '=' || c == ':' || c == '@' || c == '+' || c == ',' || c == '%' || c == '-') {
-			safe = false
-			break
-		}
-	}
-	if safe {
-		return s
-	}
-	var b strings.Builder
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-			c == '_' || c == '.' || c == '/' || c == '=' || c == ':' || c == '@' || c == '+' || c == ',' || c == '%' || c == '-' {
-			b.WriteByte(c)
-		} else {
-			b.WriteByte('\\')
-			b.WriteByte(c)
-		}
-	}
-	return b.String()
 }
 
 var dqReplacer = strings.NewReplacer(
