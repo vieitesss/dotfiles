@@ -9,9 +9,11 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"subagent/internal/catalog"
@@ -431,6 +433,15 @@ func openAndRecord(ctx context.Context, rexClient *rex.Client, store *state.Stor
 	}
 
 	prompt := buildPrompt(p.profile.role, p.tag, p.skillsText, reportPath, p.manager, p.item, p.stage, p.axis, p.profile.rules, p.brief)
+
+	// Catch termination signals only while this function owns an unrecorded
+	// prompt file so stdin reads and lock waits keep OS default signal exit.
+	sigCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer stop()
+	if err := sigCtx.Err(); err != nil {
+		return "", "", "", "", err
+	}
+
 	promptFile, err := os.CreateTemp("", p.name+".*")
 	if err != nil {
 		return "", "", "", "", fmt.Errorf("create prompt file: %w", err)
@@ -463,11 +474,11 @@ func openAndRecord(ctx context.Context, rexClient *rex.Client, store *state.Stor
 	launchCmd = append(launchCmd, shellBin, "-lc", childScript, p.name, promptPath, p.manager)
 	launchCmd = append(launchCmd, agentCmd...)
 
-	if err := ctx.Err(); err != nil {
+	if err := sigCtx.Err(); err != nil {
 		return "", "", "", "", err
 	}
 	fmt.Fprintf(stderr, "[subagent] %s harness %s model %s effort %s\n", p.name, p.profile.harness, p.profile.model, p.profile.effort)
-	windowID, blockID, err := rexClient.WindowNew(ctx, "local", p.rexSession, p.name, p.cwd, launchCmd)
+	windowID, blockID, err := rexClient.WindowNew(sigCtx, "local", p.rexSession, p.name, p.cwd, launchCmd)
 	if err != nil {
 		if errors.Is(err, rex.ErrWindowNewOutput) {
 			keepPrompt = true
@@ -500,21 +511,13 @@ func confirmStart(ctx context.Context, rexClient *rex.Client, store *state.Store
 	alive := true
 	for poll := 0; poll < timings.startupPolls; poll++ {
 		if st, _ := rexClient.Alive(ctx, "local", blockID); st != rex.StatusRunning {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
 			alive = false
 			break
 		}
-		if err := sleepContext(ctx, timings.pollInterval); err != nil {
-			return err
-		}
+		time.Sleep(timings.pollInterval)
 	}
 	if alive {
 		if st, _ := rexClient.Alive(ctx, "local", blockID); st != rex.StatusRunning {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
 			alive = false
 		}
 	}
@@ -533,24 +536,11 @@ func confirmStart(ctx context.Context, rexClient *rex.Client, store *state.Store
 		if poll >= timings.briefPolls {
 			return fmt.Errorf("cannot confirm that %s read its brief; window %s is left open", name, windowID)
 		}
-		if err := sleepContext(ctx, timings.pollInterval); err != nil {
-			return err
-		}
+		time.Sleep(timings.pollInterval)
 	}
 
 	_ = store.MarkBriefRead(windowID)
 	return nil
-}
-
-func sleepContext(ctx context.Context, d time.Duration) error {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-t.C:
-		return nil
-	}
 }
 
 func resolvePhysicalDir(dir string) (string, error) {

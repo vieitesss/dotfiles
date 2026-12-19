@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/signal"
-	"syscall"
 
 	"subagent/internal/catalog"
 )
@@ -100,9 +98,6 @@ func main() {
 	cmd := os.Args[1]
 	args := os.Args[2:]
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
-	defer stop()
-
 	switch cmd {
 	case "stages":
 		if len(args) != 0 {
@@ -112,15 +107,15 @@ func main() {
 			die("%v", err)
 		}
 	case "launch":
-		if err := runLaunch(ctx, args, os.Stdin, os.Stdout, os.Stderr); err != nil {
+		if err := runLaunch(context.Background(), args, os.Stdin, os.Stdout, os.Stderr); err != nil {
 			die("%v", err)
 		}
 	case "wait":
-		if err := runWait(ctx, args, os.Stdout); err != nil {
+		if err := runWait(context.Background(), args, os.Stdout); err != nil {
 			die("%v", err)
 		}
 	case "close":
-		code, err := runClose(ctx, os.Stderr, args)
+		code, err := runClose(context.Background(), os.Stderr, args)
 		if err != nil {
 			die("%v", err)
 		}
@@ -131,14 +126,14 @@ func main() {
 		if len(args) != 0 {
 			die("ls takes no arguments")
 		}
-		if err := runLS(ctx, os.Stdout); err != nil {
+		if err := runLS(context.Background(), os.Stdout); err != nil {
 			die("%v", err)
 		}
 	case "place":
 		if len(args) != 0 {
 			die("place takes no arguments")
 		}
-		code, err := runPlace(ctx, os.Stdout)
+		code, err := runPlace(context.Background(), os.Stdout)
 		if err != nil {
 			die("%v", err)
 		}
