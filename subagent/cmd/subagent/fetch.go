@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"syscall"
+	"time"
 
 	"subagent/internal/remote"
 	"subagent/internal/ssh"
@@ -139,6 +140,14 @@ func gitFetch(ctx context.Context, sshTarget, remoteRepo, localMain string, args
 	cmdArgs := append([]string{"-C", localMain, "fetch", sshTarget + ":" + remoteRepo}, args...)
 	cmd := exec.CommandContext(ctx, "git", cmdArgs...)
 	cmd.Env = ssh.GitEnv()
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.WaitDelay = 200 * time.Millisecond
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
 	return cmd.CombinedOutput()
 }
 
