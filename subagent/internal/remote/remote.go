@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"subagent/internal/machines"
@@ -158,16 +159,17 @@ func (r *remoteTarget) Prepare(ctx context.Context, rexClient *rex.Client, name 
 }
 
 func (r *remoteTarget) prepareRepoAndWorktree(ctx context.Context, branch string) error {
-	args := make([]string, 0, 2+len(r.baseCommits))
-	args = append(args, r.remoteRepo, r.remoteWT)
+	args := make([]string, 0, 3+len(r.baseCommits))
+	args = append(args, r.remoteRepo, r.remoteWT, "refs/heads/"+branch)
 	args = append(args, r.baseCommits...)
 
-	const inspectScript = `repo="$1"; wt="$2"; shift 2; ` +
+	const inspectScript = `repo="$1"; wt="$2"; ref="$3"; shift 3; ` +
 		`if [ -e "$wt" ] || [ -L "$wt" ]; then printf 'wt-exists\n'; exit 0; fi; ` +
 		`if [ ! -e "$repo" ] && [ ! -L "$repo" ]; then printf 'repo-missing\n'; exit 0; fi; ` +
 		`if [ ! -d "$repo" ] || ! git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then printf 'repo-not-git\n'; exit 0; fi; ` +
 		`ready=0; for base in "$@"; do if git -C "$repo" cat-file -e "$base^{commit}" >/dev/null 2>&1; then ready=1; break; fi; done; ` +
 		`if [ "$ready" -ne 1 ]; then printf 'repo-lacks-base\n'; exit 0; fi; ` +
+		`if git -C "$repo" show-ref --verify --quiet "$ref"; then printf 'branch-exists\n'; exit 0; fi; ` +
 		`printf 'repo-ready\n'`
 
 	stateOut, err := r.runScript(ctx, nil, args, inspectScript)
@@ -181,6 +183,8 @@ func (r *remoteTarget) prepareRepoAndWorktree(ctx context.Context, branch string
 		return fmt.Errorf("remote path on %s is not a git repo: %s; refusing to overwrite", r.host, r.remoteRepo)
 	case "repo-lacks-base":
 		return fmt.Errorf("remote repo on %s lacks base commit (looked for roots %s): %s; refusing to overwrite", r.host, strings.Join(r.baseCommits, " "), r.remoteRepo)
+	case "branch-exists":
+		return fmt.Errorf("remote branch already exists on %s: %s; refusing to overwrite", r.host, branch)
 	case "repo-missing":
 		if _, err := r.runScript(ctx, nil, []string{r.remoteRepo}, `mkdir -p "$(dirname "$1")" && git init -q "$1"`); err != nil {
 			return fmt.Errorf("cannot initialize remote repo on %s: %s", r.host, r.remoteRepo)
@@ -190,27 +194,28 @@ func (r *remoteTarget) prepareRepoAndWorktree(ctx context.Context, branch string
 		return fmt.Errorf("ssh %s returned unexpected state %q for %s", r.host, strings.TrimSpace(stateOut), r.remoteRepo)
 	}
 
+	r.createdBranch = true
 	if err := r.gitPush(ctx, branch); err != nil {
 		return err
 	}
-	r.createdBranch = true
 
 	personalDir := path.Join(r.remoteHome, "personal")
+	r.createdWorktree = true
 	if _, err := r.runScript(ctx, nil, []string{personalDir, r.remoteRepo, r.remoteWT, branch},
 		`mkdir -p "$1" && git -C "$2" worktree add "$3" "$4"`); err != nil {
 		return fmt.Errorf("cannot create remote worktree %s on %s", r.remoteWT, r.host)
 	}
-	r.createdWorktree = true
 	return nil
 }
 
 func (r *remoteTarget) gitPush(ctx context.Context, branch string) error {
 	cmd := exec.CommandContext(ctx, "git", "-C", r.localMain, "push", r.sshTarget+":"+r.repoRel, r.headCommit+":refs/heads/"+branch)
-	env := setEnvVar(os.Environ(), "GIT_TERMINAL_PROMPT", "0")
+	env := append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	if os.Getenv("GIT_SSH_COMMAND") == "" {
-		env = setEnvVar(env, "GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=10")
+		env = append(env, "GIT_SSH_COMMAND=ssh -o BatchMode=yes -o ConnectTimeout=10")
 	}
 	cmd.Env = env
+	configureGroupCancel(cmd)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		msg := strings.TrimSpace(string(out))
 		if msg != "" {
@@ -351,6 +356,18 @@ func (r *remoteTarget) PickReport(ctx context.Context, store *state.Store, _, re
 }
 
 func (r *remoteTarget) WritePrompt(ctx context.Context, _ string, promptText string) (string, func(), error) {
+	payload := promptText + "\n"
+	localCmd := exec.CommandContext(ctx, "cksum")
+	localCmd.Stdin = strings.NewReader(payload)
+	localOut, err := localCmd.Output()
+	if err != nil {
+		return "", nil, fmt.Errorf("cannot checksum prompt locally: %w", err)
+	}
+	wantFields := strings.Fields(string(localOut))
+	if len(wantFields) < 2 {
+		return "", nil, fmt.Errorf("unexpected local cksum output: %q", string(localOut))
+	}
+
 	out, err := r.runScript(ctx, nil, nil, `mktemp "${TMPDIR:-/tmp}/subagent-prompt.XXXXXX"`)
 	if err != nil {
 		return "", nil, fmt.Errorf("cannot create a prompt file on %s", r.host)
@@ -365,15 +382,13 @@ func (r *remoteTarget) WritePrompt(ctx context.Context, _ string, promptText str
 		_, _ = r.runScript(bgCtx, nil, []string{promptPath}, `rm -f "$1"`)
 	}
 
-	payload := promptText + "\n"
 	sumOut, err := r.runScript(ctx, strings.NewReader(payload), []string{promptPath}, `cat > "$1" && cksum < "$1"`)
 	if err != nil {
 		remove()
 		return "", nil, fmt.Errorf("cannot copy the prompt to %s", r.host)
 	}
-	wantCRC, wantLen := posixCksum([]byte(payload))
-	fields := strings.Fields(sumOut)
-	if len(fields) < 2 || fields[0] != strconv.FormatUint(uint64(wantCRC), 10) || fields[1] != strconv.Itoa(wantLen) {
+	gotFields := strings.Fields(sumOut)
+	if len(gotFields) < 2 || gotFields[0] != wantFields[0] || gotFields[1] != wantFields[1] {
 		remove()
 		return "", nil, fmt.Errorf("the prompt reached %s damaged; launch again", r.host)
 	}
@@ -414,6 +429,10 @@ func (r *remoteTarget) AfterBriefRead(ctx context.Context, rec state.Record) err
 		return fmt.Errorf("relay ack failed: %s; remote window %s (%s) on %s is open", line, rec.Window, rec.Block, rec.Host)
 	}
 	return nil
+}
+
+func (r *remoteTarget) KeptPromptNote(promptPath string) string {
+	return fmt.Sprintf("prompt file kept on %s at %s", r.host, promptPath)
 }
 
 func (r *remoteTarget) Cleanup() {
@@ -459,6 +478,7 @@ func (r *remoteTarget) runScript(ctx context.Context, stdin io.Reader, args []st
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
+	configureGroupCancel(cmd)
 	if err := cmd.Run(); err != nil {
 		msg := strings.TrimSpace(errBuf.String())
 		if msg != "" {
@@ -469,6 +489,17 @@ func (r *remoteTarget) runScript(ctx context.Context, stdin io.Reader, args []st
 	return outBuf.String(), nil
 }
 
+func configureGroupCancel(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.WaitDelay = 200 * time.Millisecond
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+}
+
 func gitOutput(dir string, args ...string) (string, error) {
 	fullArgs := append([]string{"-C", dir}, args...)
 	out, err := exec.Command("git", fullArgs...).Output()
@@ -476,26 +507,6 @@ func gitOutput(dir string, args ...string) (string, error) {
 		return "", err
 	}
 	return strings.TrimRight(string(out), "\r\n"), nil
-}
-
-func setEnvVar(env []string, key, val string) []string {
-	prefix := key + "="
-	out := make([]string, 0, len(env)+1)
-	replaced := false
-	for _, entry := range env {
-		if strings.HasPrefix(entry, prefix) {
-			if !replaced {
-				out = append(out, prefix+val)
-				replaced = true
-			}
-			continue
-		}
-		out = append(out, entry)
-	}
-	if !replaced {
-		out = append(out, prefix+val)
-	}
-	return out
 }
 
 func firstNonEmptyLine(s string) string {

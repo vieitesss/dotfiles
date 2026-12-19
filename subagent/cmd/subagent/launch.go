@@ -226,9 +226,16 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		}
 	}()
 
-	prepCtx, stopPrep := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
-	prep, err := target.Prepare(prepCtx, rexClient, rec.Name, stageEntry.Skills)
-	stopPrep()
+	// Catch termination signals from workspace setup until the window is open
+	// so remote resources and unrecorded prompt files are cleaned up on abort,
+	// while stdin brief reads retain OS default signal termination.
+	sigCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer stop()
+	if err := sigCtx.Err(); err != nil {
+		return err
+	}
+
+	prep, err := target.Prepare(sigCtx, rexClient, rec.Name, stageEntry.Skills)
 	if err != nil {
 		return err
 	}
@@ -236,11 +243,12 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	rec.Main = prep.Main
 
 	store := state.Open()
-	promptPath, removePrompt, opened, err := openAndRecord(ctx, rexClient, store, stderr, target, &rec, profile, stageEntry.Role, prep.Skills, brief, prep.Session)
+	promptPath, removePrompt, opened, err := openAndRecord(sigCtx, rexClient, store, stderr, target, &rec, profile, stageEntry.Role, prep.Skills, brief, prep.Session)
 	windowOpened = opened
 	if err != nil {
 		return err
 	}
+	stop()
 
 	if err := confirmStart(ctx, rexClient, store, stderr, target, rec, promptPath, removePrompt, readLaunchTimings()); err != nil {
 		return err
@@ -366,8 +374,8 @@ func reportBaseName(rec state.Record) string {
 	return name
 }
 
-func openAndRecord(ctx context.Context, rexClient *rex.Client, store *state.Store, stderr io.Writer, target remote.Target, rec *state.Record, profile catalog.Profile, role, skillsText, brief, rexSession string) (string, func(), bool, error) {
-	release, err := state.LockLaunches()
+func openAndRecord(sigCtx context.Context, rexClient *rex.Client, store *state.Store, stderr io.Writer, target remote.Target, rec *state.Record, profile catalog.Profile, role, skillsText, brief, rexSession string) (string, func(), bool, error) {
+	release, err := state.LockLaunches(sigCtx)
 	if err != nil {
 		return "", nil, false, err
 	}
@@ -379,10 +387,6 @@ func openAndRecord(ctx context.Context, rexClient *rex.Client, store *state.Stor
 		return "", nil, false, err
 	}
 
-	// Catch termination signals only while this function owns unrecorded remote
-	// or prompt resources so stdin reads and lock waits keep OS default signal exit.
-	sigCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
-	defer stop()
 	if err := sigCtx.Err(); err != nil {
 		return "", nil, false, err
 	}
@@ -420,7 +424,7 @@ func openAndRecord(ctx context.Context, rexClient *rex.Client, store *state.Stor
 	if err != nil {
 		if errors.Is(err, rex.ErrWindowNewOutput) {
 			keepPrompt = true
-			return "", nil, true, fmt.Errorf("%w (prompt file kept at %s)", err, promptPath)
+			return "", nil, true, fmt.Errorf("%w (%s)", err, target.KeptPromptNote(promptPath))
 		}
 		return "", nil, false, err
 	}
@@ -571,7 +575,7 @@ func buildPrompt(rec state.Record, role, skills, reportPath, brief string) strin
 	if rec.Axis != "" {
 		meta = append(meta, "axis="+rec.Axis)
 	}
-	meta = append(meta, "report="+reportPath)
+	meta = append(meta, "report="+rec.Report)
 
 	sendCmd := `recado send "$RECADO_MANAGER" --kind complete`
 	for _, m := range meta {

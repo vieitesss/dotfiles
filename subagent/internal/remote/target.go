@@ -36,6 +36,7 @@ type Target interface {
 	ChildCommand(name, promptPath, caller, childScript string, agentCmd []string) []string
 	WaitPromptRead(ctx context.Context, promptPath string, pollInterval time.Duration, maxPolls int) bool
 	AfterBriefRead(ctx context.Context, rec state.Record) error
+	KeptPromptNote(promptPath string) string
 	Cleanup()
 }
 
@@ -155,6 +156,10 @@ func (l *localTarget) WaitPromptRead(ctx context.Context, promptPath string, pol
 
 func (l *localTarget) AfterBriefRead(_ context.Context, _ state.Record) error {
 	return nil
+}
+
+func (l *localTarget) KeptPromptNote(promptPath string) string {
+	return fmt.Sprintf("prompt file kept at %s", promptPath)
 }
 
 func (l *localTarget) Cleanup() {}

@@ -1,6 +1,7 @@
 package state
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -16,9 +17,10 @@ const (
 )
 
 // LockLaunches acquires an exclusive flock on the launch lock file, waiting up
-// to one minute, and returns a release function that unlocks and closes it.
-// The kernel frees the lock automatically if the holder process dies.
-func LockLaunches() (func(), error) {
+// to one minute or until ctx is canceled, and returns a release function that
+// unlocks and closes it. The kernel frees the lock automatically if the holder
+// process dies.
+func LockLaunches(ctx context.Context) (func(), error) {
 	poll := defaultLockPollInterval
 	if raw := os.Getenv("SUBAGENT_POLL_MS"); raw != "" {
 		if ms, err := strconv.Atoi(raw); err == nil && ms >= 0 {
@@ -36,6 +38,10 @@ func LockLaunches() (func(), error) {
 
 	deadline := time.Now().Add(defaultLockTimeout)
 	for {
+		if err := ctx.Err(); err != nil {
+			_ = f.Close()
+			return nil, err
+		}
 		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
 			return func() {
@@ -54,6 +60,11 @@ func LockLaunches() (func(), error) {
 			_ = f.Close()
 			return nil, fmt.Errorf("another launch has held %s for a minute", lockPath)
 		}
-		time.Sleep(poll)
+		select {
+		case <-ctx.Done():
+			_ = f.Close()
+			return nil, ctx.Err()
+		case <-time.After(poll):
+		}
 	}
 }
