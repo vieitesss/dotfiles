@@ -16,6 +16,9 @@ import (
 
 var blockNotFoundPattern = regexp.MustCompile(`(?i)block target .*not found`)
 
+// ErrWindowNewOutput indicates rex window new exited 0 but its JSON output could not be parsed.
+var ErrWindowNewOutput = errors.New("cannot read rex window new output")
+
 // Window identifies one subagent-* Rex window.
 type Window struct {
 	Label string
@@ -195,7 +198,7 @@ func (c *Client) WindowNew(ctx context.Context, server, session, name, cwd strin
 		BlockIDs []string `json:"block_ids"`
 	}
 	if err := json.Unmarshal([]byte(raw), &payload); err != nil || payload.WindowID == "" || len(payload.BlockIDs) == 0 || payload.BlockIDs[0] == "" {
-		return "", "", fmt.Errorf("cannot read rex window new output: %s", raw)
+		return "", "", fmt.Errorf("%w: %s", ErrWindowNewOutput, raw)
 	}
 	return payload.WindowID, payload.BlockIDs[0], nil
 }

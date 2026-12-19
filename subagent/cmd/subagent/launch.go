@@ -415,14 +415,14 @@ func launchIdentity(stage, axis, item string) (name, tag, reportName string) {
 	return name, tag, reportName
 }
 
-func openAndRecord(ctx context.Context, rexClient *rex.Client, store *state.Store, stderr io.Writer, p openParams) (windowID, blockID, reportPath, promptPath string, err error) {
+func openAndRecord(ctx context.Context, rexClient *rex.Client, store *state.Store, stderr io.Writer, p openParams) (string, string, string, string, error) {
 	release, err := state.LockLaunches()
 	if err != nil {
 		return "", "", "", "", err
 	}
 	defer release()
 
-	reportPath, err = pickReportPath(store, filepath.Join(p.mainDir, ".agents", "reports"), p.reportName)
+	reportPath, err := pickReportPath(store, filepath.Join(p.mainDir, ".agents", "reports"), p.reportName)
 	if err != nil {
 		return "", "", "", "", err
 	}
@@ -432,23 +432,21 @@ func openAndRecord(ctx context.Context, rexClient *rex.Client, store *state.Stor
 	if err != nil {
 		return "", "", "", "", fmt.Errorf("create prompt file: %w", err)
 	}
-	promptPath = promptFile.Name()
-	if _, err := io.WriteString(promptFile, prompt+"\n"); err != nil {
-		_ = promptFile.Close()
-		_ = os.Remove(promptPath)
-		return "", "", "", "", fmt.Errorf("write prompt file: %w", err)
-	}
-	if err := promptFile.Close(); err != nil {
-		_ = os.Remove(promptPath)
-		return "", "", "", "", fmt.Errorf("close prompt file: %w", err)
-	}
-
-	windowOpened := false
+	promptPath := promptFile.Name()
+	keepPrompt := false
 	defer func() {
-		if !windowOpened {
+		if !keepPrompt {
 			_ = os.Remove(promptPath)
 		}
 	}()
+
+	if _, err := io.WriteString(promptFile, prompt+"\n"); err != nil {
+		_ = promptFile.Close()
+		return "", "", "", "", fmt.Errorf("write prompt file: %w", err)
+	}
+	if err := promptFile.Close(); err != nil {
+		return "", "", "", "", fmt.Errorf("close prompt file: %w", err)
+	}
 
 	agentCmd, err := buildAgentCmd(p.profile.harness, p.profile.role, p.profile.model, p.profile.effort, p.cwd)
 	if err != nil {
@@ -463,11 +461,15 @@ func openAndRecord(ctx context.Context, rexClient *rex.Client, store *state.Stor
 	launchCmd = append(launchCmd, agentCmd...)
 
 	fmt.Fprintf(stderr, "[subagent] %s harness %s model %s effort %s\n", p.name, p.profile.harness, p.profile.model, p.profile.effort)
-	windowID, blockID, err = rexClient.WindowNew(ctx, "", p.rexSession, p.name, p.cwd, launchCmd)
+	windowID, blockID, err := rexClient.WindowNew(ctx, "", p.rexSession, p.name, p.cwd, launchCmd)
 	if err != nil {
+		if errors.Is(err, rex.ErrWindowNewOutput) {
+			keepPrompt = true
+			return "", "", "", "", fmt.Errorf("%w (prompt file kept at %s)", err, promptPath)
+		}
 		return "", "", "", "", err
 	}
-	windowOpened = true
+	keepPrompt = true
 	fmt.Fprintf(stderr, "[subagent] %s window %s block %s\n", p.name, windowID, blockID)
 
 	if writeErr := store.Write(state.Record{
