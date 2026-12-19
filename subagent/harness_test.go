@@ -238,7 +238,34 @@ func linkTree(t *testing.T, srcRoot, dstRoot string) {
 
 func initGitRepo(t *testing.T, dir string) {
 	t.Helper()
-	linkTree(t, templateRepoDir, dir)
+	if err := copyTree(templateRepoDir, dir); err != nil {
+		t.Fatalf("copy git repo template %s -> %s: %v", templateRepoDir, dir, err)
+	}
+}
+
+func copyTree(srcRoot, dstRoot string) error {
+	return filepath.WalkDir(srcRoot, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(srcRoot, path)
+		if err != nil {
+			return err
+		}
+		dst := filepath.Join(dstRoot, rel)
+		if d.IsDir() {
+			return os.MkdirAll(dst, 0o755)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(dst, data, info.Mode())
+	})
 }
 
 func installStubs(t *testing.T, binDir string) {
