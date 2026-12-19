@@ -1,5 +1,5 @@
-// Package wait implements pure wait-loop decision logic and local worktree,
-// screen, report, and recado inspection for `subagent wait`.
+// Package wait implements wait-loop decisions and local worktree, screen, and
+// report inspection for `subagent wait`.
 package wait
 
 import (

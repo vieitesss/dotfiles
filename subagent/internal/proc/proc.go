@@ -1,4 +1,4 @@
-// Package proc provides pure process-table parsing and process-tree selection.
+// Package proc parses process tables, selects process trees, and reaps leftover processes.
 package proc
 
 import (
