@@ -1147,6 +1147,56 @@ func TestLaunchFailedWindowLeavesNoReportOrRecord(t *testing.T) {
 			t.Fatalf("failed launch left state records: %v", entries)
 		}
 	}
+	tmpEntries, err := os.ReadDir(f.tmpDir)
+	if err != nil {
+		t.Fatalf("readdir tmpdir: %v", err)
+	}
+	if len(tmpEntries) > 0 {
+		t.Fatalf("failed launch left prompt files in TMPDIR: %v", tmpEntries)
+	}
+}
+
+func TestLaunchUnreadableWindowOutputKeepsPromptAndReportsPath(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		output string
+	}{
+		{name: "non-json", output: "not json\n"},
+		{name: "missing block_ids", output: `{"window_id":"win-1"}` + "\n"},
+		{name: "empty block_ids", output: `{"window_id":"win-1","block_ids":[]}` + "\n"},
+		{name: "empty block_id entry", output: `{"window_id":"win-1","block_ids":[""]}` + "\n"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.writeFixtureFile("rex-window-new-bad", tc.output)
+			_, stderr, code := f.runWithStdin("Bad window output.\n",
+				"launch", "--host", "local", "--stage", "build", "--item", "widget")
+			if code == 0 {
+				t.Fatalf("expected non-zero exit for %s", tc.name)
+			}
+			assertContains(t, stderr, "cannot read rex window new output")
+
+			tmpEntries, err := os.ReadDir(f.tmpDir)
+			if err != nil {
+				t.Fatalf("readdir tmpdir: %v", err)
+			}
+			if len(tmpEntries) != 1 {
+				t.Fatalf("expected 1 kept prompt file in TMPDIR, got %d: %v", len(tmpEntries), tmpEntries)
+			}
+			keptPath := filepath.Join(f.tmpDir, tmpEntries[0].Name())
+			assertContains(t, stderr, keptPath)
+
+			if _, err := os.Stat(f.windowsDir()); !os.IsNotExist(err) {
+				entries, _ := os.ReadDir(f.windowsDir())
+				if len(entries) > 0 {
+					t.Fatalf("unreadable window output left state records: %v", entries)
+				}
+			}
+		})
+	}
 }
 
 func TestLaunchPlacement(t *testing.T) {
