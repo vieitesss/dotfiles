@@ -948,6 +948,93 @@ func TestLaunchWorktreeCWDAndHook(t *testing.T) {
 			t.Fatalf("launch exit = %d, want 0", c)
 		}
 	})
+
+	t.Run("hook runs after rex and recado checks", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			setup func(f *fixture)
+		}{
+			{name: "missing REX_BLOCK", setup: func(f *fixture) { f.unsetEnv("REX_BLOCK") }},
+			{name: "rex whoami fails", setup: func(f *fixture) { f.writeFixtureFile("rex-whoami-fail", "1") }},
+			{name: "recado whoami fails", setup: func(f *fixture) { f.writeFixtureFile("recado-whoami-fail", "1") }},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f := newFixture(t)
+				marker := filepath.Join(f.root, "hook-ran")
+				writeHook(t, f.repoDir, fmt.Sprintf("#!/bin/sh\nprintf 'ran\\n' > %q\n", marker), 0o755)
+				tc.setup(f)
+
+				_, _, code := f.runWithStdin("Precheck fails first.\n",
+					"launch", "--host", "local", "--stage", "build", "--item", "hook-precheck")
+				if code == 0 {
+					t.Fatalf("expected non-zero exit")
+				}
+				if f.readLog("hook-ran") != "" {
+					t.Fatalf("hook ran despite %s", tc.name)
+				}
+			})
+		}
+	})
+
+	t.Run("hook with background child returns when hook exits", func(t *testing.T) {
+		f := newFixture(t)
+		pidFile := filepath.Join(f.root, "bg.pid")
+		t.Cleanup(func() {
+			data, err := os.ReadFile(pidFile)
+			if err == nil {
+				var pid int
+				if _, err := fmt.Sscanf(strings.TrimSpace(string(data)), "%d", &pid); err == nil && pid > 0 {
+					_ = syscall.Kill(pid, syscall.SIGTERM)
+				}
+			}
+		})
+		writeHook(t, f.repoDir, fmt.Sprintf("#!/bin/sh\nsleep 15 &\necho $! > %q\nexit 0\n", pidFile), 0o755)
+
+		type result struct {
+			stderr string
+			code   int
+		}
+		done := make(chan result, 1)
+		go func() {
+			_, stderr, code := f.runWithStdin("Background child in hook.\n",
+				"launch", "--host", "local", "--stage", "build", "--item", "hook-bg")
+			done <- result{stderr: stderr, code: code}
+		}()
+
+		select {
+		case res := <-done:
+			if res.code != 0 {
+				t.Fatalf("launch exit = %d, want 0; stderr:\n%s", res.code, res.stderr)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("launch blocked waiting on hook's background child")
+		}
+	})
+
+	t.Run("hook that cannot start reports reason instead of exit 1", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			body       string
+			wantReason string
+		}{
+			{name: "no shebang", body: "echo ok\n", wantReason: "exec format error"},
+			{name: "missing interpreter", body: "#!/no/such/interpreter\n", wantReason: "no such file or directory"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f := newFixture(t)
+				hookPath := writeHook(t, f.repoDir, tc.body, 0o755)
+
+				_, stderr, code := f.runWithStdin("Unstartable hook.\n",
+					"launch", "--host", "local", "--stage", "build", "--item", "hook-unstartable")
+				if code == 0 {
+					t.Fatalf("expected non-zero exit")
+				}
+				assertContains(t, stderr, "worktree setup failed ("+hookPath+")")
+				assertContains(t, stderr, tc.wantReason)
+				assertNotContains(t, stderr, "(exit 1)")
+			})
+		}
+	})
 }
 
 func TestLaunchSkillLookupPrecedence(t *testing.T) {
