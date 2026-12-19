@@ -75,7 +75,7 @@ values ask for different actions:
   the JSON, then read the report and accept it or send a follow-up. No follow-up
   is possible after `exited`. After a follow-up, only a fresh `TASK COMPLETE`
   means done; on `idle` without one, inspect the window with
-  `rex capture -b BLOCK`.
+  `rex [-S HOST] capture -b BLOCK`.
 - `harness-error`, only before the first report. The harness hit a quota, rate,
   provider, or network error, or Claude's folder-trust prompt. Read `"line"` in
   the JSON. For a folder-trust prompt, ask the user to approve it in the window
