@@ -13,10 +13,13 @@ import (
 	"subagent/internal/machines"
 	"subagent/internal/proc"
 	"subagent/internal/rex"
+	"subagent/internal/ssh"
 	"subagent/internal/state"
 )
 
 const probeScript = `set -eu
+LC_ALL=C
+export LC_ALL
 probe_os=$(uname -s 2>/dev/null || true)
 probe_root=${SUBAGENT_PLACE_ROOT:-}
 probe_proc="$probe_root/proc"
@@ -85,29 +88,22 @@ func Place(ctx context.Context) (Result, error) {
 		return Result{}, err
 	}
 
-	allHosts, err := machines.Load()
+	sshHosts, err := machines.SSHHosts()
 	if err != nil {
 		return Result{}, err
 	}
 
 	targets := []machines.Host{{Name: "local", Kind: "local", Target: "local"}}
-	for _, h := range allHosts {
-		if h.Name == "local" {
-			continue
-		}
-		if looked, ok := machines.Lookup(allHosts, h.Name); ok && looked.Kind == "ssh" {
-			targets = append(targets, looked)
+	for _, h := range sshHosts {
+		if h.Name != "local" {
+			targets = append(targets, h)
 		}
 	}
 
 	open := make([]bool, len(records))
 	recordsByHost := make(map[string][]int)
 	for i, rec := range records {
-		host := rec.Host
-		if host == "" {
-			host = "local"
-		}
-		recordsByHost[host] = append(recordsByHost[host], i)
+		recordsByHost[rec.Host] = append(recordsByHost[rec.Host], i)
 	}
 
 	measurements := make([]hostMeasurement, len(targets))
@@ -123,15 +119,11 @@ func Place(ctx context.Context) (Result, error) {
 			pids := make([]int, len(recIndices))
 			if len(recIndices) > 0 {
 				var aliveWG sync.WaitGroup
-				server := ""
-				if h.Name != "local" {
-					server = h.Name
-				}
 				for j, recIdx := range recIndices {
 					aliveWG.Add(1)
 					go func(pos, rIdx int) {
 						defer aliveWG.Done()
-						statuses[pos], pids[pos] = rexClient.AlivePID(ctx, server, records[rIdx].Block)
+						statuses[pos], pids[pos] = rexClient.Alive(ctx, h.Name, records[rIdx].Block)
 					}(j, recIdx)
 				}
 				aliveWG.Wait()
@@ -199,21 +191,14 @@ func runLocalProbe(ctx context.Context, needPS bool) ([]byte, error) {
 }
 
 func runRemoteProbe(ctx context.Context, h machines.Host, needPS bool) ([]byte, error) {
-	if !h.IsSSH() {
-		return nil, exec.ErrNotFound
-	}
 	remoteCmd := `for d in "$HOME/.local/bin" "$HOME/.local/share/mise/shims"; do if [ -d "$d" ]; then PATH="$d:$PATH"; fi; done; export PATH; sh -s`
 	if needPS {
 		remoteCmd += ` -- ps`
 	}
-	cmd := exec.CommandContext(
-		ctx,
-		"ssh",
-		"-o", "BatchMode=yes",
-		"-o", "ConnectTimeout=10",
-		h.Target,
-		remoteCmd,
-	)
+	cmd, err := ssh.Command(ctx, h.Target, remoteCmd)
+	if err != nil {
+		return nil, err
+	}
 	cmd.Stdin = strings.NewReader(probeScript)
 	return cmd.Output()
 }
@@ -276,12 +261,9 @@ func parseProbeOutput(hostName, raw string, blockPIDs map[string]int) hostMeasur
 		if !ok {
 			return unreachable
 		}
-		tempRaw := strings.TrimSpace(sections["temp"])
-		if isDigits(tempRaw) {
-			if v, err := strconv.Atoi(tempRaw); err == nil {
-				hasTemp = true
-				tempMC = v
-			}
+		if v, err := strconv.Atoi(strings.TrimSpace(sections["temp"])); err == nil && v >= 0 {
+			hasTemp = true
+			tempMC = v
 		}
 	case "Darwin":
 		totalBytes, err = strconv.ParseInt(strings.TrimSpace(scalars["total_bytes"]), 10, 64)
@@ -331,9 +313,6 @@ func parseLoad1(osName, raw string) (string, float64, bool) {
 		return "", 0, false
 	}
 	tok := fields[0]
-	if !isDecimalNumber(tok) {
-		return "", 0, false
-	}
 	v, err := strconv.ParseFloat(tok, 64)
 	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
 		return "", 0, false
@@ -409,39 +388,4 @@ func parseVMStat(raw string) (availBytes int64, ok bool) {
 		return 0, false
 	}
 	return pages * pageSize, true
-}
-
-func isDigits(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
-}
-
-func isDecimalNumber(s string) bool {
-	if s == "" {
-		return false
-	}
-	dots := 0
-	digits := 0
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case c >= '0' && c <= '9':
-			digits++
-		case c == '.':
-			dots++
-			if dots > 1 {
-				return false
-			}
-		default:
-			return false
-		}
-	}
-	return digits > 0
 }

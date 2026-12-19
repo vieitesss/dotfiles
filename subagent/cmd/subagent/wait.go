@@ -111,7 +111,7 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 	if !ok {
 		return fmt.Errorf("unknown window or Subagent name: %s", opts.target)
 	}
-	if rec.Host != "" && rec.Host != "local" {
+	if rec.Host != "local" {
 		return fmt.Errorf("remote host wait (--host %s) is not built yet", rec.Host)
 	}
 	if rec.Block == "" || rec.Name == "" || rec.Caller == "" || rec.Report == "" {
@@ -154,13 +154,13 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 		now := time.Now()
 		// Check Rex liveness before statting the report so a Subagent that writes
 		// its report just before exiting is never observed as exited without one.
-		process := rexClient.Alive(ctx, "", rec.Block)
+		process, _ := rexClient.Alive(ctx, rec.Host, rec.Block)
 		obs := wait.Observation{
 			Process:       process,
 			ReportPresent: reportNonEmpty(rec.Report),
 		}
 		if !obs.ReportPresent {
-			obs.ErrorLine = wait.HarnessErrorLine(rexClient.CaptureTail(ctx, "", rec.Block, wait.HarnessErrorLines))
+			obs.ErrorLine = wait.HarnessErrorLine(rexClient.CaptureTail(ctx, rec.Host, rec.Block, wait.HarnessErrorLines))
 			if hasWorktree && now.Sub(lastStallWalk) >= stallCheckInterval {
 				lastWorktreeChange = wait.LatestWorktreeChange(ctx, rec.CWD)
 				lastStallWalk = now

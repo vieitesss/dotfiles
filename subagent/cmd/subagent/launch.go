@@ -467,7 +467,7 @@ func openAndRecord(ctx context.Context, rexClient *rex.Client, store *state.Stor
 		return "", "", "", "", err
 	}
 	fmt.Fprintf(stderr, "[subagent] %s harness %s model %s effort %s\n", p.name, p.profile.harness, p.profile.model, p.profile.effort)
-	windowID, blockID, err := rexClient.WindowNew(ctx, "", p.rexSession, p.name, p.cwd, launchCmd)
+	windowID, blockID, err := rexClient.WindowNew(ctx, "local", p.rexSession, p.name, p.cwd, launchCmd)
 	if err != nil {
 		if errors.Is(err, rex.ErrWindowNewOutput) {
 			keepPrompt = true
@@ -499,7 +499,7 @@ func openAndRecord(ctx context.Context, rexClient *rex.Client, store *state.Stor
 func confirmStart(ctx context.Context, rexClient *rex.Client, store *state.Store, stderr io.Writer, name, windowID, blockID, promptPath string, timings launchTimings) error {
 	alive := true
 	for poll := 0; poll < timings.startupPolls; poll++ {
-		if rexClient.Alive(ctx, "", blockID) != rex.StatusRunning {
+		if st, _ := rexClient.Alive(ctx, "local", blockID); st != rex.StatusRunning {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -510,15 +510,17 @@ func confirmStart(ctx context.Context, rexClient *rex.Client, store *state.Store
 			return err
 		}
 	}
-	if alive && rexClient.Alive(ctx, "", blockID) != rex.StatusRunning {
-		if ctx.Err() != nil {
-			return ctx.Err()
+	if alive {
+		if st, _ := rexClient.Alive(ctx, "local", blockID); st != rex.StatusRunning {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			alive = false
 		}
-		alive = false
 	}
 	if !alive {
 		_ = os.Remove(promptPath)
-		if tail := rexClient.CaptureTail(ctx, "", blockID, 15); tail != "" {
+		if tail := rexClient.CaptureTail(ctx, "local", blockID, 15); tail != "" {
 			fmt.Fprintln(stderr, tail)
 		}
 		return fmt.Errorf("agent start failed for %s; window %s is left open", name, windowID)

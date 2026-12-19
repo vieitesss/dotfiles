@@ -61,11 +61,7 @@ func decide(now time.Time, hosts []hostMeasurement, records []state.Record, open
 		var recentLaunches int
 
 		for i, rec := range records {
-			host := rec.Host
-			if host == "" {
-				host = "local"
-			}
-			if host != h.name {
+			if rec.Host != h.name {
 				continue
 			}
 			if open[i] {

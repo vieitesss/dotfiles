@@ -18,9 +18,19 @@ type Host struct {
 	Target string
 }
 
-// IsSSH reports whether the host is an SSH target safe to pass to ssh.
-func (h Host) IsSSH() bool {
-	return h.Kind == "ssh" && h.Target != "" && !strings.HasPrefix(h.Target, "-")
+// SSHHosts returns every configured ssh host with a non-empty target in file order.
+func SSHHosts() ([]Host, error) {
+	allHosts, err := Load()
+	if err != nil {
+		return nil, err
+	}
+	var sshHosts []Host
+	for _, h := range allHosts {
+		if h.Kind == "ssh" && h.Target != "" {
+			sshHosts = append(sshHosts, h)
+		}
+	}
+	return sshHosts, nil
 }
 
 // Load reads [machines.<name>] entries from recado's machines.toml in file order.
