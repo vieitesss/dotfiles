@@ -1021,6 +1021,30 @@ func TestCloseRemoteSubagent(t *testing.T) {
 		}
 	})
 
+	t.Run("refuses untracked files hidden by status.showUntrackedFiles=no", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		gitOutput(t, remoteRepoPath(rf), "config", "status.showUntrackedFiles", "no")
+		strayPath := filepath.Join(rec.CWD, "new_module.go")
+		if err := os.WriteFile(strayPath, []byte("package x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		_, stderr, code := rf.run("close", rec.Name)
+		if code == 0 {
+			t.Fatalf("expected close to refuse hidden untracked file")
+		}
+		assertContains(t, stderr, "uncommitted changes")
+		assertContains(t, stderr, "?? new_module.go")
+		if len(rf.stateFiles()) != 1 {
+			t.Fatalf("hidden untracked close dropped record: %v", rf.stateFiles())
+		}
+		if _, err := os.Stat(strayPath); err != nil {
+			t.Fatalf("hidden untracked close removed file: %v", err)
+		}
+	})
+
 	t.Run("refuses uncommitted changes and prints discard ssh command", func(t *testing.T) {
 		rf := newRemoteFixture(t)
 		launchRemoteForReturn(t, rf, "widget")
