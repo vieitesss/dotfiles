@@ -12,52 +12,6 @@ import (
 	"subagent/internal/state"
 )
 
-type hostProbe struct {
-	hostsByName map[string]machines.Host
-	mu          sync.Mutex
-	calls       map[string]*reachCall
-}
-
-type reachCall struct {
-	done chan struct{}
-	ok   bool
-}
-
-func newHostProbe(hosts []machines.Host) *hostProbe {
-	byName := make(map[string]machines.Host, len(hosts))
-	for _, h := range hosts {
-		if _, exists := machines.Lookup(hosts, h.Name); exists {
-			byName[h.Name] = h
-		}
-	}
-	return &hostProbe{
-		hostsByName: byName,
-		calls:       make(map[string]*reachCall),
-	}
-}
-
-func (p *hostProbe) reachable(ctx context.Context, name string) bool {
-	h, ok := p.hostsByName[name]
-	if !ok || !h.IsSSH() {
-		return false
-	}
-
-	p.mu.Lock()
-	call, exists := p.calls[name]
-	if !exists {
-		call = &reachCall{done: make(chan struct{})}
-		p.calls[name] = call
-		p.mu.Unlock()
-		call.ok = ssh.Reachable(ctx, h.Target)
-		close(call.done)
-		return call.ok
-	}
-	p.mu.Unlock()
-
-	<-call.done
-	return call.ok
-}
-
 func runLS(ctx context.Context, out io.Writer) error {
 	rexClient, err := rex.Find()
 	if err != nil {
@@ -82,8 +36,6 @@ func runLS(ctx context.Context, out io.Writer) error {
 		}
 	}
 
-	probe := newHostProbe(allHosts)
-
 	tracked := make(map[string]map[string]bool)
 	for _, rec := range records {
 		if tracked[rec.Host] == nil {
@@ -92,7 +44,7 @@ func runLS(ctx context.Context, out io.Writer) error {
 		tracked[rec.Host][rec.Window] = true
 	}
 
-	alive := make([]bool, len(records))
+	statuses := make([]rex.AliveStatus, len(records))
 	var localUntracked []rex.Window
 	type hostResult struct {
 		unreachable bool
@@ -110,15 +62,7 @@ func runLS(ctx context.Context, out io.Writer) error {
 			if r.Host != "local" {
 				server = r.Host
 			}
-			status := rexClient.Alive(ctx, server, r.Block)
-			switch status {
-			case rex.StatusRunning:
-				alive[idx] = true
-			case rex.StatusUnknown:
-				if r.Host != "local" && !probe.reachable(ctx, r.Host) {
-					alive[idx] = true
-				}
-			}
+			statuses[idx] = rexClient.Alive(ctx, server, r.Block)
 		}(i, rec)
 	}
 
@@ -132,7 +76,7 @@ func runLS(ctx context.Context, out io.Writer) error {
 		wg.Add(1)
 		go func(idx int, host machines.Host) {
 			defer wg.Done()
-			if !probe.reachable(ctx, host.Name) {
+			if !host.IsSSH() || !ssh.Reachable(ctx, host.Target) {
 				remoteResults[idx] = hostResult{unreachable: true}
 				return
 			}
@@ -142,8 +86,15 @@ func runLS(ctx context.Context, out io.Writer) error {
 
 	wg.Wait()
 
+	reachable := make(map[string]bool, len(sshHosts))
+	for i, h := range sshHosts {
+		reachable[h.Name] = !remoteResults[i].unreachable
+	}
+
 	for i, rec := range records {
-		if !alive[i] {
+		alive := statuses[i] == rex.StatusRunning ||
+			(statuses[i] == rex.StatusUnknown && rec.Host != "local" && !reachable[rec.Host])
+		if !alive {
 			continue
 		}
 		note := ""
