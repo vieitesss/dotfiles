@@ -191,6 +191,9 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	if err != nil {
 		return fmt.Errorf("read brief: %w", err)
 	}
+	if bytes.IndexByte(rawBrief, 0) >= 0 {
+		return errors.New("the brief on stdin contains a NUL byte")
+	}
 	brief := strings.TrimRight(string(rawBrief), "\n")
 	if strings.TrimSpace(brief) == "" {
 		return errors.New("the brief on stdin is empty; pass it with < brief.md")
