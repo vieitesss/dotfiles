@@ -13,7 +13,9 @@ check:
     ./tests/install.test.sh
     ./tests/tmux-sandbox.test.sh
     ./tests/system-appearance.test.sh
-    ./tests/subagent.test.sh
+    cd subagent && test -z "$(gofmt -l .)" || { echo "gofmt needed in subagent/" >&2; exit 1; }
+    cd subagent && go vet ./...
+    cd subagent && go test ./...
     ./tests/doctor.test.sh
     ./tests/rex-db.test.sh
     node --test tests/compact-tools.test.mjs
