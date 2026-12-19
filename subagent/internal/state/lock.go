@@ -25,7 +25,7 @@ func LockLaunches() (func(), error) {
 			poll = time.Duration(ms) * time.Millisecond
 		}
 	}
-	lockPath := filepath.Join(subagentHome(), "lock")
+	lockPath := filepath.Join(subagentHome(), "launch.lock")
 	if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
 		return nil, err
 	}

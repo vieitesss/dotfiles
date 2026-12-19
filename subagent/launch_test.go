@@ -912,7 +912,7 @@ func TestLaunchWorktreeCWDAndHook(t *testing.T) {
 		}
 
 		// Now verify hook executes even while the launch lock is held externally.
-		lockPath := filepath.Join(f.stateDir, "subagent", "lock")
+		lockPath := filepath.Join(f.stateDir, "subagent", "launch.lock")
 		if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
 			t.Fatalf("mkdir lock dir: %v", err)
 		}
@@ -1243,7 +1243,7 @@ func TestLaunchRecoversKilledLockHolder(t *testing.T) {
 	}
 
 	f := newFixture(t)
-	lockPath := filepath.Join(f.stateDir, "subagent", "lock")
+	lockPath := filepath.Join(f.stateDir, "subagent", "launch.lock")
 	if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
 		t.Fatalf("mkdir lock dir: %v", err)
 	}
