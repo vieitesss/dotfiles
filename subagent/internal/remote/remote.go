@@ -412,22 +412,31 @@ func (r *remoteTarget) KeptPromptNote(promptPath string) string {
 	return fmt.Sprintf("prompt file kept on %s at %s; kept remote worktree %s and branch %s", r.host, promptPath, r.remoteWT, r.branch)
 }
 
-func (r *remoteTarget) Cleanup() {
+func (r *remoteTarget) Cleanup() error {
 	if !r.createdWorktree && !r.createdBranch {
-		return
+		return nil
 	}
 	bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	failed := false
 	if r.createdWorktree {
-		_, _ = r.runScript(bgCtx, nil, []string{r.remoteRepo, r.remoteWT},
-			`git -C "$1" worktree remove --force "$2" >/dev/null 2>&1 || { rm -rf "$2" && git -C "$1" worktree prune >/dev/null 2>&1; }`)
+		if _, err := r.runScript(bgCtx, nil, []string{r.remoteRepo, r.remoteWT},
+			`git -C "$1" worktree remove --force "$2" >/dev/null 2>&1 || { rm -rf "$2" && git -C "$1" worktree prune >/dev/null 2>&1; }`); err != nil {
+			failed = true
+		}
 		r.createdWorktree = false
 	}
 	if r.createdBranch {
-		_, _ = r.runScript(bgCtx, nil, []string{r.remoteRepo, r.branch},
-			`git -C "$1" branch -D "$2" >/dev/null 2>&1`)
+		if _, err := r.runScript(bgCtx, nil, []string{r.remoteRepo, r.branch},
+			`git -C "$1" branch -D "$2" >/dev/null 2>&1 || ! git -C "$1" show-ref --verify --quiet "refs/heads/$2"`); err != nil {
+			failed = true
+		}
 		r.createdBranch = false
 	}
+	if failed {
+		return fmt.Errorf("cleanup failed on %s; remote worktree %s and branch %s may be left", r.host, r.remoteWT, r.branch)
+	}
+	return nil
 }
 
 // runScript is the single boundary where values reach remote shells, always

@@ -38,7 +38,7 @@ type Target interface {
 	WaitPromptRead(ctx context.Context, promptPath string, pollInterval time.Duration, maxPolls int) bool
 	AfterBriefRead(ctx context.Context, rec state.Record) error
 	KeptPromptNote(promptPath string) string
-	Cleanup()
+	Cleanup() error
 }
 
 // Open returns a Target for host ("local" or a configured SSH Host name).
@@ -161,7 +161,7 @@ func (l *localTarget) KeptPromptNote(promptPath string) string {
 	return fmt.Sprintf("prompt file kept at %s", promptPath)
 }
 
-func (l *localTarget) Cleanup() {}
+func (l *localTarget) Cleanup() error { return nil }
 
 func resolveLocalSkills(names []string, cwd, mainDir string) (string, error) {
 	if len(names) == 0 {

@@ -223,7 +223,9 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	windowOpened := false
 	defer func() {
 		if !windowOpened {
-			target.Cleanup()
+			if err := target.Cleanup(); err != nil {
+				fmt.Fprintf(stderr, "[subagent] %v\n", err)
+			}
 		}
 	}()
 
