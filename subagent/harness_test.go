@@ -147,18 +147,20 @@ func newFixture(t *testing.T) *fixture {
 		binDir:   binDir,
 		repoDir:  repoDir,
 		env: map[string]string{
-			"HOME":                   home,
-			"XDG_STATE_HOME":         stateDir,
-			"TMPDIR":                 tmpDir,
-			"FIXTURE_DIR":            root,
-			"STUB_BIN":               binDir,
-			"SHELL":                  filepath.Join(binDir, "shell"),
-			"REX_BLOCK":              "block:test",
-			"SUBAGENT_POLL_MS":       "2",
-			"SUBAGENT_STARTUP_POLLS": "0",
-			"SUBAGENT_BRIEF_POLLS":   "10",
-			"CLAUDECODE":             "1",
-			"PATH":                   binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+			"HOME":                    home,
+			"XDG_STATE_HOME":          stateDir,
+			"TMPDIR":                  tmpDir,
+			"FIXTURE_DIR":             root,
+			"STUB_BIN":                binDir,
+			"SHELL":                   filepath.Join(binDir, "shell"),
+			"REX_BLOCK":               "block:test",
+			"SUBAGENT_POLL_MS":        "2",
+			"SUBAGENT_WAIT_POLL_MS":   "5",
+			"SUBAGENT_STALL_CHECK_MS": "10",
+			"SUBAGENT_STARTUP_POLLS":  "0",
+			"SUBAGENT_BRIEF_POLLS":    "10",
+			"CLAUDECODE":              "1",
+			"PATH":                    binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 		},
 	}
 }
@@ -333,6 +335,15 @@ case "$sub" in
             fi
             prev="$arg"
         done
+        if [ -f "$FIXTURE_DIR/rex-block-fail-once" ]; then
+            rm -f "$FIXTURE_DIR/rex-block-fail-once"
+            printf 'Error: rex daemon unreachable\n' >&2
+            exit 1
+        fi
+        if [ -n "$block" ] && [ -f "$FIXTURE_DIR/rex-block-err-$block" ]; then
+            cat "$FIXTURE_DIR/rex-block-err-$block" >&2
+            exit 3
+        fi
         if [ -f "$FIXTURE_DIR/rex-alive-polls" ]; then
             max_polls=$(cat "$FIXTURE_DIR/rex-alive-polls")
             calls=1
@@ -391,6 +402,26 @@ case "${1:-}" in
             cat "$FIXTURE_DIR/recado-whoami"
         else
             printf 'recado://local/manager\n'
+        fi
+        ;;
+    inbox)
+        if [ -f "$FIXTURE_DIR/recado-inbox-fail" ]; then
+            exit 1
+        fi
+        if [ -f "$FIXTURE_DIR/recado-inbox.json" ]; then
+            cat "$FIXTURE_DIR/recado-inbox.json"
+        else
+            printf '{"messages":[]}\n'
+        fi
+        ;;
+    agents)
+        if [ -f "$FIXTURE_DIR/recado-agents-fail" ]; then
+            exit 1
+        fi
+        if [ -f "$FIXTURE_DIR/recado-agents.json" ]; then
+            cat "$FIXTURE_DIR/recado-agents.json"
+        else
+            printf '{"agents":[]}\n'
         fi
         ;;
 esac

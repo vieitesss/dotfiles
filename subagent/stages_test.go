@@ -137,12 +137,6 @@ func TestHelpAndUnknownCommands(t *testing.T) {
 			wantCode:   1,
 			wantStderr: "unknown command: cap",
 		},
-		{
-			name:       "unbuilt wait is unknown",
-			args:       []string{"wait"},
-			wantCode:   1,
-			wantStderr: "unknown command: wait",
-		},
 	}
 
 	for _, tc := range cases {
