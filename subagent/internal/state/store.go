@@ -121,6 +121,31 @@ func (s *Store) FindByWindow(windowID string) (Record, bool, error) {
 	return rec, true, nil
 }
 
+// Resolve looks up a state record by window ID or Subagent name.
+func (s *Store) Resolve(target string) (Record, bool, error) {
+	if target == "" {
+		return Record{}, false, nil
+	}
+	if rec, ok, err := s.FindByWindow(target); err != nil || ok {
+		return rec, ok, err
+	}
+	recs, err := s.List()
+	if err != nil {
+		return Record{}, false, err
+	}
+	for _, rec := range recs {
+		if rec.Window == target {
+			return rec, true, nil
+		}
+	}
+	for _, rec := range recs {
+		if rec.Name == target {
+			return rec, true, nil
+		}
+	}
+	return Record{}, false, nil
+}
+
 // List returns every valid JSON state record in the windows directory, ignoring
 // non-record files such as legacy flat files or malformed JSON.
 func (s *Store) List() ([]Record, error) {

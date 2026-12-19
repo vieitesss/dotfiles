@@ -10,8 +10,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
+
+var blockNotFoundPattern = regexp.MustCompile(`(?i)block target .*not found`)
 
 // Window identifies one subagent-* Rex window.
 type Window struct {
@@ -81,8 +84,14 @@ func (c *Client) SubagentWindows(ctx context.Context, server string) []Window {
 
 // Alive checks whether block's process is still running on server (empty for local).
 func (c *Client) Alive(ctx context.Context, server, block string) AliveStatus {
-	raw, err := c.run(ctx, server, "block", "call", "-b", block, "process")
-	if err != nil || len(strings.TrimSpace(string(raw))) == 0 {
+	raw, stderr, err := c.runWithStderr(ctx, server, "block", "call", "-b", block, "process")
+	if err != nil {
+		if blockNotFoundPattern.MatchString(stderr) || blockNotFoundPattern.MatchString(string(raw)) {
+			return StatusExited
+		}
+		return StatusUnknown
+	}
+	if len(strings.TrimSpace(string(raw))) == 0 {
 		return StatusUnknown
 	}
 	var payload struct {
@@ -173,6 +182,11 @@ func (c *Client) CaptureTail(ctx context.Context, server, block string, n int) s
 }
 
 func (c *Client) run(ctx context.Context, server string, args ...string) ([]byte, error) {
+	stdout, _, err := c.runWithStderr(ctx, server, args...)
+	return stdout, err
+}
+
+func (c *Client) runWithStderr(ctx context.Context, server string, args ...string) ([]byte, string, error) {
 	cmdArgs := make([]string, 0, len(args)+3)
 	if server != "" && server != "local" {
 		cmdArgs = append(cmdArgs, "-S", server)
@@ -180,5 +194,9 @@ func (c *Client) run(ctx context.Context, server string, args ...string) ([]byte
 	cmdArgs = append(cmdArgs, "--autostart=false")
 	cmdArgs = append(cmdArgs, args...)
 	cmd := exec.CommandContext(ctx, c.BinPath, cmdArgs...)
-	return cmd.Output()
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	err := cmd.Run()
+	return outBuf.Bytes(), errBuf.String(), err
 }
