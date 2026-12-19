@@ -907,6 +907,7 @@ func TestFetchRemoteSubagent(t *testing.T) {
 		}
 		assertContains(t, stderr, "local branch "+rec.Name+" has diverged from rpi/"+rec.Name)
 		assertContains(t, stderr, "refusing to force-update it")
+		assertContains(t, stderr, "rename it with `git branch -m "+rec.Name+" "+rec.Name+"-old`, then run `subagent fetch "+rec.Name+"` again")
 		if got := gitOutput(t, rf.workRepo, "rev-parse", "refs/heads/"+rec.Name); got != localTip {
 			t.Fatalf("local branch changed to %s, want %s", got, localTip)
 		}
@@ -927,6 +928,7 @@ func TestFetchRemoteSubagent(t *testing.T) {
 		}
 		assertContains(t, stderr, "local branch "+rec.Name+" is checked out in worktree "+linked)
 		assertContains(t, stderr, "refusing to move it")
+		assertContains(t, stderr, "switch that worktree to another branch first")
 		if got := gitOutput(t, rf.workRepo, "rev-parse", "refs/heads/"+rec.Name); got != base {
 			t.Fatalf("local branch changed to %s, want unchanged %s", got, base)
 		}
@@ -948,10 +950,77 @@ func TestFetchRemoteSubagent(t *testing.T) {
 		}
 		assertContains(t, stderr, "local branch "+rec.Name+" has diverged from rpi/"+rec.Name)
 		assertContains(t, stderr, "refusing to force-update it")
+		assertContains(t, stderr, "rename it with `git branch -m "+rec.Name+" "+rec.Name+"-old`, then run `subagent fetch "+rec.Name+"` again")
 		assertNotContains(t, stderr, "checked out in worktree")
 		if got := gitOutput(t, rf.workRepo, "rev-parse", "refs/heads/"+rec.Name); got != localTip {
 			t.Fatalf("local branch changed to %s, want %s", got, localTip)
 		}
+	})
+
+	t.Run("refuses diverged local head branch with rename guidance", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		repo := remoteRepoPath(rf)
+		base := gitOutput(t, repo, "rev-parse", "refs/heads/"+rec.Name)
+
+		headBranch := rec.Name + "-head"
+		localHeadWT := filepath.Join(rf.home, "local_head_diverged")
+		gitOutput(t, rf.workRepo, "worktree", "add", "-q", "-b", headBranch, localHeadWT, base)
+		localHeadTip := commitRemoteFile(t, localHeadWT, "local-head.txt", "local head\n")
+		gitOutput(t, rf.workRepo, "worktree", "remove", localHeadWT)
+
+		gitOutput(t, rec.CWD, "checkout", "-q", "--detach")
+		commitRemoteFile(t, rec.CWD, "detached.txt", "detached work\n")
+		branchWT := filepath.Join(rf.home, "branch_moved_head")
+		gitOutput(t, repo, "worktree", "add", "-q", "--detach", branchWT, base)
+		branchTip := commitRemoteFile(t, branchWT, "branch.txt", "branch work\n")
+		gitOutput(t, repo, "worktree", "remove", branchWT)
+		gitOutput(t, repo, "update-ref", "refs/heads/"+rec.Name, branchTip)
+
+		_, stderr, code := rf.runInDir(rf.workRepo, "", "fetch", rec.Name)
+		if code == 0 {
+			t.Fatalf("expected diverged head branch fetch to fail")
+		}
+		assertContains(t, stderr, "local branch "+headBranch+" has diverged from rpi/"+headBranch)
+		assertContains(t, stderr, "refusing to force-update it")
+		assertContains(t, stderr, "rename it with `git branch -m "+headBranch+" "+headBranch+"-old`, then run `subagent fetch "+rec.Name+"` again")
+		if got := gitOutput(t, rf.workRepo, "rev-parse", "refs/heads/"+headBranch); got != localHeadTip {
+			t.Fatalf("local head branch changed to %s, want %s", got, localHeadTip)
+		}
+		assertNoPrivateRefs(t, rf)
+	})
+
+	t.Run("refuses to move head branch checked out in a worktree", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		repo := remoteRepoPath(rf)
+		base := gitOutput(t, repo, "rev-parse", "refs/heads/"+rec.Name)
+
+		headBranch := rec.Name + "-head"
+		linked := filepath.Join(rf.home, "linked_head")
+		gitOutput(t, rf.workRepo, "worktree", "add", "-q", "-b", headBranch, linked, base)
+
+		gitOutput(t, rec.CWD, "checkout", "-q", "--detach")
+		commitRemoteFile(t, rec.CWD, "detached.txt", "detached work\n")
+		branchWT := filepath.Join(rf.home, "branch_moved_head_checked_out")
+		gitOutput(t, repo, "worktree", "add", "-q", "--detach", branchWT, base)
+		branchTip := commitRemoteFile(t, branchWT, "branch.txt", "branch work\n")
+		gitOutput(t, repo, "worktree", "remove", branchWT)
+		gitOutput(t, repo, "update-ref", "refs/heads/"+rec.Name, branchTip)
+
+		_, stderr, code := rf.runInDir(rf.workRepo, "", "fetch", rec.Name)
+		if code == 0 {
+			t.Fatalf("expected checked-out head branch fetch to fail")
+		}
+		assertContains(t, stderr, "local branch "+headBranch+" is checked out in worktree "+linked)
+		assertContains(t, stderr, "refusing to move it")
+		assertContains(t, stderr, "switch that worktree to another branch first")
+		if got := gitOutput(t, rf.workRepo, "rev-parse", "refs/heads/"+headBranch); got != base {
+			t.Fatalf("local head branch changed to %s, want unchanged %s", got, base)
+		}
+		assertNoPrivateRefs(t, rf)
 	})
 
 	t.Run("forces C locale for git fetch", func(t *testing.T) {
