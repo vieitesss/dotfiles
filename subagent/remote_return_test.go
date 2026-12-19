@@ -647,8 +647,10 @@ func TestCloseRemoteSubagent(t *testing.T) {
 		launchRemoteForReturn(t, rf, "widget")
 		rec := rf.onlyRecord()
 		base := gitOutput(t, rf.workRepo, "rev-parse", "HEAD")
-		gitOutput(t, rf.workRepo, "checkout", "-q", "-b", rec.Name, base)
-		commitRemoteFile(t, rf.workRepo, "local.txt", "local work\n")
+		localWorktree := filepath.Join(rf.home, "local_diverged")
+		gitOutput(t, rf.workRepo, "worktree", "add", "-q", "-b", rec.Name, localWorktree, base)
+		commitRemoteFile(t, localWorktree, "local.txt", "local work\n")
+		gitOutput(t, rf.workRepo, "worktree", "remove", localWorktree)
 		commitRemoteFile(t, rf.remoteWorktree(rec.Name), "remote.txt", "remote work\n")
 
 		if _, _, code := rf.run("fetch", rec.Name); code == 0 {
@@ -719,6 +721,54 @@ func TestCloseRemoteSubagent(t *testing.T) {
 		}
 		if files := rf.stateFiles(); len(files) != 0 {
 			t.Fatalf("close after discard kept records: %v", files)
+		}
+	})
+
+	t.Run("empty main checkout keeps everything", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		rec.Main = ""
+		rf.seedRecord("", rec)
+
+		_, stderr, code := rf.run("close", rec.Name)
+		if code == 0 {
+			t.Fatalf("expected close to refuse with empty recorded main")
+		}
+		assertContains(t, stderr, "no local main checkout recorded")
+		assertContains(t, stderr, "kept remote worktree")
+		if len(rf.stateFiles()) != 1 {
+			t.Fatalf("close with empty main dropped record: %v", rf.stateFiles())
+		}
+		if _, err := os.Stat(rf.remoteWorktree(rec.Name)); err != nil {
+			t.Fatalf("close with empty main removed worktree: %v", err)
+		}
+		if out, err := exec.Command("git", "-C", remoteRepoPath(rf), "rev-parse", "--verify", "refs/heads/"+rec.Name).CombinedOutput(); err != nil {
+			t.Fatalf("close with empty main removed branch: %v\n%s", err, out)
+		}
+	})
+
+	t.Run("missing main checkout keeps everything", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		rec.Main = filepath.Join(rf.home, "missing-main")
+		rf.seedRecord("", rec)
+
+		_, stderr, code := rf.run("close", rec.Name)
+		if code == 0 {
+			t.Fatalf("expected close to refuse with missing recorded main")
+		}
+		assertContains(t, stderr, "local main checkout "+rec.Main+" is missing")
+		assertContains(t, stderr, "kept remote worktree")
+		if len(rf.stateFiles()) != 1 {
+			t.Fatalf("close with missing main dropped record: %v", rf.stateFiles())
+		}
+		if _, err := os.Stat(rf.remoteWorktree(rec.Name)); err != nil {
+			t.Fatalf("close with missing main removed worktree: %v", err)
+		}
+		if out, err := exec.Command("git", "-C", remoteRepoPath(rf), "rev-parse", "--verify", "refs/heads/"+rec.Name).CombinedOutput(); err != nil {
+			t.Fatalf("close with missing main removed branch: %v\n%s", err, out)
 		}
 	})
 

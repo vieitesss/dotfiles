@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 
 	"subagent/internal/remote"
@@ -70,13 +69,17 @@ func closeRemote(ctx context.Context, errOut io.Writer, rec state.Record, stateP
 
 	refused := false
 	if info.Status == "ok" {
-		localMain := localMainForClose(rec)
-		if localMain == "" {
-			fmt.Fprintf(errOut, "[subagent] cannot find the local repo to check remote branch %s; kept remote worktree %s, branch %s and record %s\n",
+		if rec.Main == "" {
+			fmt.Fprintf(errOut, "[subagent] no local main checkout recorded for remote branch %s; kept remote worktree %s, branch %s and record %s\n",
 				rec.Name, rec.CWD, rec.Name, statePath)
 			return 1, nil
 		}
-		if !localContainsCommit(ctx, localMain, info.Tip) {
+		if info, err := os.Stat(rec.Main); err != nil || !info.IsDir() {
+			fmt.Fprintf(errOut, "[subagent] local main checkout %s is missing; kept remote worktree %s, branch %s and record %s\n",
+				rec.Main, rec.CWD, rec.Name, statePath)
+			return 1, nil
+		}
+		if !localContainsCommit(ctx, rec.Main, info.Tip) {
 			fmt.Fprintf(errOut, "[subagent] remote branch %s on %s has commits not in the local repo (%s); kept remote worktree %s, branch %s and record %s\n",
 				rec.Name, rec.Host, info.Tip, rec.CWD, rec.Name, statePath)
 			fmt.Fprintf(errOut, "[subagent] run `subagent fetch %s`, then `subagent close %s`\n", rec.Name, rec.Name)
@@ -117,23 +120,6 @@ func closeRemote(ctx context.Context, errOut io.Writer, rec state.Record, stateP
 		fmt.Fprintf(errOut, "[subagent] removed remote worktree %s on %s (branch %s was already gone)\n", rec.CWD, rec.Host, rec.Name)
 	}
 	return 0, nil
-}
-
-func localMainForClose(rec state.Record) string {
-	if rec.Main != "" {
-		if info, err := os.Stat(rec.Main); err == nil && info.IsDir() {
-			return rec.Main
-		}
-	}
-	if rec.Report != "" {
-		dir := filepath.Dir(rec.Report)
-		if info, err := os.Stat(dir); err == nil && info.IsDir() {
-			if main := mainCheckout(dir); main != "" {
-				return main
-			}
-		}
-	}
-	return ""
 }
 
 func localContainsCommit(ctx context.Context, localMain, commit string) bool {
