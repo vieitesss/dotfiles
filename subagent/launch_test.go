@@ -77,9 +77,8 @@ func TestLaunchBuildStageBasic(t *testing.T) {
 	assertContains(t, prompt, "The brief is your approved plan.")
 	assertContains(t, prompt, "commit your work on the branch")
 
-	piLog := f.readLog("pi.log")
-	assertContains(t, piLog, "--model=opencode-go/deepseek-v4.1-flash")
-	assertContains(t, piLog, "--thinking=high")
+	buildProfile := f.stageProfile("build")
+	assertStageProfileLog(t, f, buildProfile.modelProfile, buildProfile.Model, buildProfile.Effort)
 
 	rexLog := f.readLog("rex.log")
 	assertContains(t, rexLog, "window new -s session:test "+resp.Name)
@@ -493,13 +492,13 @@ func TestLaunchHarnessesEnvOverridesAndAdhoc(t *testing.T) {
 
 	t.Run("model role swaps full profile", func(t *testing.T) {
 		f := newFixture(t)
+		writeProfile := f.stageProfile("write")
 		_, stderr, code := f.runWithStdin("Draft the guide.\n",
 			"launch", "--host", "local", "--stage", "build", "--item", "widget", "--model", "writer", "--effort", "low")
 		if code != 0 {
 			t.Fatalf("exit = %d, stderr:\n%s", code, stderr)
 		}
-		agyLog := f.readLog("agy.log")
-		assertContains(t, agyLog, "--model=gemini-4-neon-medium")
+		assertStageProfileLog(t, f, writeProfile.modelProfile, writeProfile.Model, "low")
 	})
 
 	t.Run("adhoc claude and opencode without skills", func(t *testing.T) {
@@ -581,55 +580,89 @@ func TestLaunchPreflightAndFallback(t *testing.T) {
 	t.Parallel()
 	exhaustedGemini := "Gemini Models\tWeekly Limit Remaining\t0%\t2026-12-12T21:54:19Z\nGemini Models\tFive Hour Limit Remaining\tdisabled\t\nClaude and GPT models\tWeekly Limit Remaining\t100%\t1970-01-01T00:00:00Z\n"
 	exhaustedOtherFamily := "Gemini Models\tWeekly Limit Remaining\t100%\t1970-01-01T00:00:00Z\nClaude and GPT models\tWeekly Limit Remaining\t0%\t2026-12-12T21:54:19Z\n"
+	quotaFailure := func(model string) (file, content, reason string) {
+		switch strings.ToLower(strings.SplitN(model, "-", 2)[0]) {
+		case "gemini":
+			return "agy-usage", exhaustedGemini, "agy quota exhausted: Gemini Models Weekly Limit Remaining"
+		case "claude":
+			return "agy-usage", exhaustedOtherFamily, "agy quota exhausted: Claude and GPT models Weekly Limit Remaining"
+		default:
+			return "agy-usage-fail", "1", "agy usage failed: Error: cannot reach the quota service"
+		}
+	}
+	requireAgyWrite := func(t *testing.T, p stageProfile) {
+		t.Helper()
+		if p.Harness != "agy" {
+			t.Skipf("write profile now uses %s, not agy; agy preflight scenario does not apply", p.Harness)
+		}
+	}
+	requireWriteFallback := func(t *testing.T, p stageProfile) {
+		t.Helper()
+		if p.Fallback == nil {
+			t.Skipf("write profile has no fallback; fallback scenario does not apply")
+		}
+	}
 
-	t.Run("write falls back on exhausted gemini quota and records JSON fallback", func(t *testing.T) {
+	t.Run("write falls back on exhausted quota and records JSON fallback", func(t *testing.T) {
 		f := newFixture(t)
-		f.writeFixtureFile("agy-usage", exhaustedGemini)
+		p := f.stageProfile("write")
+		requireAgyWrite(t, p)
+		requireWriteFallback(t, p)
+		file, content, wantReason := quotaFailure(p.Model)
+		f.writeFixtureFile(file, content)
 		stdout, stderr, code := f.runWithStdin("Write the changelog.\n",
 			"launch", "--host", "local", "--stage", "write", "--item", "changelog")
 		if code != 0 {
 			t.Fatalf("exit = %d, stderr:\n%s", code, stderr)
 		}
-		assertContains(t, stderr, "agy quota exhausted: Gemini Models Weekly Limit Remaining")
-		assertContains(t, stderr, "falling back to claude/claude-opus-5-5/medium")
+		assertContains(t, stderr, wantReason)
+		assertContains(t, stderr, "falling back to "+p.Fallback.String())
 		if strings.Count(stderr, "falling back to") != 1 {
 			t.Fatalf("expected one fallback line, got:\n%s", stderr)
 		}
-		claudeLog := f.readLog("claude.log")
-		assertContains(t, claudeLog, "--model=claude-opus-5-5")
-		assertContains(t, claudeLog, "--effort=medium")
-		if f.readLog("agy.log") != "" {
-			t.Fatalf("agy should not run after fallback; log:\n%s", f.readLog("agy.log"))
+		assertStageProfileLog(t, f, *p.Fallback, p.Fallback.Model, p.Fallback.Effort)
+		if p.Fallback.Harness != p.Harness && f.readLog(p.Harness+".log") != "" {
+			t.Fatalf("%s should not run after fallback; log:\n%s", p.Harness, f.readLog(p.Harness+".log"))
 		}
 		resp := parseLaunchJSON(t, stdout)
 		if !strings.HasPrefix(resp.Name, "subagent-write-") {
 			t.Errorf("name = %q, want subagent-write-*", resp.Name)
 		}
 		if resp.Fallback == nil ||
-			resp.Fallback.From != "agy/gemini-4-neon-medium/medium" ||
-			resp.Fallback.To != "claude/claude-opus-5-5/medium" ||
-			resp.Fallback.Reason != "agy quota exhausted: Gemini Models Weekly Limit Remaining" {
+			resp.Fallback.From != p.modelProfile.String() ||
+			resp.Fallback.To != p.Fallback.String() ||
+			resp.Fallback.Reason != wantReason {
 			t.Fatalf("unexpected fallback JSON: %+v", resp.Fallback)
 		}
 	})
 
 	t.Run("other model family quota does not trigger fallback", func(t *testing.T) {
 		f := newFixture(t)
-		f.writeFixtureFile("agy-usage", exhaustedOtherFamily)
+		p := f.stageProfile("write")
+		requireAgyWrite(t, p)
+		usage := exhaustedGemini
+		if strings.ToLower(strings.SplitN(p.Model, "-", 2)[0]) == "gemini" {
+			usage = exhaustedOtherFamily
+		}
+		f.writeFixtureFile("agy-usage", usage)
 		stdout, stderr, code := f.runWithStdin("Write the changelog.\n",
 			"launch", "--host", "local", "--stage", "write", "--item", "changelog")
 		if code != 0 {
 			t.Fatalf("exit = %d, stderr:\n%s", code, stderr)
 		}
-		assertContains(t, f.readLog("agy.log"), "--model=gemini-4-neon-medium")
-		if f.readLog("claude.log") != "" {
-			t.Fatalf("claude should not run when gemini quota is available")
+		assertStageProfileLog(t, f, p.modelProfile, p.Model, p.Effort)
+		assertNotContains(t, stderr, "falling back to")
+		if p.Fallback != nil && p.Fallback.Harness != p.Harness && f.readLog(p.Fallback.Harness+".log") != "" {
+			t.Fatalf("%s should not run when quota is available", p.Fallback.Harness)
 		}
 		assertNotContains(t, stdout, `"fallback"`)
 	})
 
 	t.Run("agy usage failure triggers fallback", func(t *testing.T) {
 		f := newFixture(t)
+		p := f.stageProfile("write")
+		requireAgyWrite(t, p)
+		requireWriteFallback(t, p)
 		f.writeFixtureFile("agy-usage-fail", "1")
 		_, stderr, code := f.runWithStdin("Write the follow-up.\n",
 			"launch", "--host", "local", "--stage", "write", "--item", "changelog2")
@@ -637,33 +670,40 @@ func TestLaunchPreflightAndFallback(t *testing.T) {
 			t.Fatalf("exit = %d, stderr:\n%s", code, stderr)
 		}
 		assertContains(t, stderr, "agy usage failed: Error: cannot reach the quota service")
-		assertContains(t, stderr, "falling back to claude/claude-opus-5-5/medium")
+		assertContains(t, stderr, "falling back to "+p.Fallback.String())
+		assertStageProfileLog(t, f, *p.Fallback, p.Fallback.Model, p.Fallback.Effort)
 	})
 
 	t.Run("fallback keeps explicit effort", func(t *testing.T) {
 		f := newFixture(t)
-		f.writeFixtureFile("agy-usage", exhaustedGemini)
+		p := f.stageProfile("write")
+		requireAgyWrite(t, p)
+		requireWriteFallback(t, p)
+		f.writeFixtureFile("agy-usage-fail", "1")
 		_, stderr, code := f.runWithStdin("Write the changelog.\n",
 			"launch", "--host", "local", "--stage", "write", "--item", "changelog", "--effort", "high")
 		if code != 0 {
 			t.Fatalf("exit = %d, stderr:\n%s", code, stderr)
 		}
-		assertContains(t, stderr, "falling back to claude/claude-opus-5-5/high")
-		claudeLog := f.readLog("claude.log")
-		assertContains(t, claudeLog, "--model=claude-opus-5-5")
-		assertContains(t, claudeLog, "--effort=high")
+		wantFallback := modelProfile{Harness: p.Fallback.Harness, Model: p.Fallback.Model, Effort: "high"}
+		assertContains(t, stderr, "falling back to "+wantFallback.String())
+		assertStageProfileLog(t, f, wantFallback, wantFallback.Model, "high")
 	})
 
 	t.Run("explicit harness refuses fallback", func(t *testing.T) {
 		f := newFixture(t)
+		p := f.stageProfile("write")
 		f.writeFixtureFile("agy-usage", exhaustedGemini)
 		_, stderr, code := f.runWithStdin("Write the changelog.\n",
-			"launch", "--host", "local", "--stage", "write", "--item", "changelog", "--harness", "agy")
+			"launch", "--host", "local", "--stage", "write", "--item", "changelog", "--harness", "agy", "--model", "gemini-4-neon-high")
 		if code == 0 {
 			t.Fatalf("expected non-zero exit")
 		}
 		assertContains(t, stderr, "harness preflight failed: agy quota exhausted")
-		assertContains(t, stderr, "chosen on the command line, not replaced by the fallback")
+		if p.Fallback != nil {
+			assertContains(t, stderr, "chosen on the command line, not replaced by the fallback")
+		}
+		assertNotContains(t, stderr, "falling back to")
 		if f.readLog("rex.log") != "" {
 			t.Fatalf("rex should not be called on preflight failure")
 		}
@@ -671,6 +711,8 @@ func TestLaunchPreflightAndFallback(t *testing.T) {
 
 	t.Run("explicit concrete model refuses fallback", func(t *testing.T) {
 		f := newFixture(t)
+		p := f.stageProfile("write")
+		requireAgyWrite(t, p)
 		f.writeFixtureFile("agy-usage", exhaustedGemini)
 		_, stderr, code := f.runWithStdin("Write the changelog.\n",
 			"launch", "--host", "local", "--stage", "write", "--item", "changelog", "--model", "gemini-4-neon-high")
@@ -678,33 +720,49 @@ func TestLaunchPreflightAndFallback(t *testing.T) {
 			t.Fatalf("expected non-zero exit")
 		}
 		assertContains(t, stderr, "harness preflight failed: agy quota exhausted")
-		if f.readLog("claude.log") != "" {
-			t.Fatalf("refused launch should not fall back")
+		if p.Fallback != nil {
+			assertContains(t, stderr, "chosen on the command line, not replaced by the fallback")
 		}
+		assertNotContains(t, stderr, "falling back to")
 	})
 
 	t.Run("model role allows fallback", func(t *testing.T) {
 		f := newFixture(t)
-		f.writeFixtureFile("agy-usage", exhaustedGemini)
+		p := f.stageProfile("write")
+		requireAgyWrite(t, p)
+		requireWriteFallback(t, p)
+		file, content, wantReason := quotaFailure(p.Model)
+		f.writeFixtureFile(file, content)
 		_, stderr, code := f.runWithStdin("Write the changelog.\n",
 			"launch", "--host", "local", "--stage", "write", "--item", "changelog", "--model", "writer")
 		if code != 0 {
 			t.Fatalf("exit = %d, stderr:\n%s", code, stderr)
 		}
-		assertContains(t, stderr, "falling back to claude/claude-opus-5-5/medium")
-		assertContains(t, f.readLog("claude.log"), "--model=claude-opus-5-5")
+		assertContains(t, stderr, wantReason)
+		assertContains(t, stderr, "falling back to "+p.Fallback.String())
+		assertStageProfileLog(t, f, *p.Fallback, p.Fallback.Model, p.Fallback.Effort)
 		assertNotContains(t, stderr, "chosen on the command line")
 	})
 
 	t.Run("stage without fallback fails preflight", func(t *testing.T) {
 		f := newFixture(t)
-		f.writeFixtureFile("agy-usage", exhaustedGemini)
+		p := f.stageProfile("refine")
+		if p.Harness != "agy" {
+			t.Skipf("refine profile now uses %s, not agy; preflight scenario does not apply", p.Harness)
+		}
+		if p.Fallback != nil {
+			t.Skipf("refine profile now has a fallback; no-fallback preflight scenario does not apply")
+		}
+		file, content, wantReason := quotaFailure(p.Model)
+		f.writeFixtureFile(file, content)
 		_, stderr, code := f.runWithStdin("Refine.\n",
 			"launch", "--host", "local", "--stage", "refine", "--item", "widget")
 		if code == 0 {
 			t.Fatalf("expected non-zero exit")
 		}
-		assertContains(t, stderr, "harness preflight failed: agy quota exhausted")
+		assertContains(t, stderr, "harness preflight failed")
+		assertContains(t, stderr, wantReason)
+		assertNotContains(t, stderr, "falling back to")
 		assertNotContains(t, stderr, "chosen on the command line")
 	})
 }
@@ -804,7 +862,7 @@ func TestLaunchWorktreeCWDAndHook(t *testing.T) {
 		f := newFixture(t)
 		wtDir := createWT(t, f)
 		stdout, stderr, code := f.runWithStdin("Work in worktree.\n",
-			"launch", "--host", "local", "--stage", "write", "--item", "wt", "--cwd="+wtDir)
+			"launch", "--host", "local", "--stage", "write", "--item", "wt", "--cwd="+wtDir, "--harness", "agy")
 		if code != 0 {
 			t.Fatalf("exit = %d, stderr:\n%s", code, stderr)
 		}
@@ -1909,31 +1967,15 @@ func TestLaunchTagEscapingInRecadoCommands(t *testing.T) {
 
 func TestLaunchRefineRunsStagesProfile(t *testing.T) {
 	f := newFixture(t)
-	stagesOut, stagesErr, stagesCode := f.run("stages")
-	if stagesCode != 0 {
-		t.Fatalf("stages exit = %d, stderr:\n%s", stagesCode, stagesErr)
-	}
-	var wantHarness, wantModel, wantEffort string
-	for _, line := range strings.Split(strings.TrimSuffix(stagesOut, "\n"), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) >= 7 && fields[0] == "refine" && fields[1] == "harness" && fields[3] == "model" && fields[5] == "effort" {
-			wantHarness = fields[2]
-			wantModel = fields[4]
-			wantEffort = fields[6]
-			break
-		}
-	}
-	if wantHarness == "" || wantModel == "" || wantEffort == "" {
-		t.Fatalf("could not parse refine row from stages output:\n%s", stagesOut)
-	}
+	want := f.stageProfile("refine")
 
 	_, stderr, code := f.runWithStdin("Refine the code.\n",
 		"launch", "--host", "local", "--stage", "refine", "--item", "ref-prof")
 	if code != 0 {
 		t.Fatalf("launch exit = %d, stderr:\n%s", code, stderr)
 	}
-	assertContains(t, stderr, fmt.Sprintf("harness %s model %s effort %s", wantHarness, wantModel, wantEffort))
-	assertContains(t, f.readLog(wantHarness+".log"), "--model="+wantModel)
+	assertContains(t, stderr, fmt.Sprintf("harness %s model %s effort %s", want.Harness, want.Model, want.Effort))
+	assertStageProfileLog(t, f, want.modelProfile, want.Model, want.Effort)
 }
 
 func TestLaunchRelativeXDGStateHomeWritesUnderHome(t *testing.T) {

@@ -51,7 +51,7 @@ func closeRemote(ctx context.Context, errOut io.Writer, rec state.Record, stateP
 					rec.CWD, rec.Host, rec.Name, info.Tip, statePath, rec.Name, rec.Name)
 			}
 			if err := conn.RemoveWorktree(ctx, info.Repo, rec.CWD, rec.Name, info.Tip, ""); err != nil {
-				return fmt.Errorf("could not delete remote branch %s on %s: %v; branch left, kept record %s", rec.Name, rec.Host, err, statePath)
+				return fmt.Errorf("could not delete remote branch %s on %s: %v; branch left, kept record %s%s", rec.Name, rec.Host, err, statePath, closeRetryHint(rec.Name, err))
 			}
 		}
 		if err := state.RemoveFile(statePath); err != nil {
@@ -107,11 +107,13 @@ func closeRemote(ctx context.Context, errOut io.Writer, rec state.Record, stateP
 		for _, line := range dirty {
 			problems = append(problems, "  "+line)
 		}
+		problems = append(problems, fmt.Sprintf("to keep them, commit them in worktree %s on %s, then run `subagent fetch %s`, then `subagent close %s`",
+			rec.CWD, rec.Host, rec.Name, rec.Name))
 		discard, err := conn.DiscardCommand(rec.CWD)
 		if err != nil {
 			problems = append(problems, fmt.Sprintf("cannot build discard command: %v", err))
 		} else {
-			problems = append(problems, "discard them with: "+discard)
+			problems = append(problems, "to discard them and delete the uncommitted changes: "+discard)
 		}
 	}
 	if len(problems) > 0 {
@@ -124,8 +126,8 @@ func closeRemote(ctx context.Context, errOut io.Writer, rec state.Record, stateP
 		branchTip = info.Tip
 	}
 	if err := conn.RemoveWorktree(ctx, info.Repo, rec.CWD, rec.Name, branchTip, info.Head); err != nil {
-		return fmt.Errorf("could not remove remote worktree %s or branch %s on %s: %v; kept record %s",
-			rec.CWD, rec.Name, rec.Host, err, statePath)
+		return fmt.Errorf("could not remove remote worktree %s or branch %s on %s: %v; kept record %s%s",
+			rec.CWD, rec.Name, rec.Host, err, statePath, closeRetryHint(rec.Name, err))
 	}
 	if err := state.RemoveFile(statePath); err != nil {
 		return err
@@ -136,6 +138,14 @@ func closeRemote(ctx context.Context, errOut io.Writer, rec state.Record, stateP
 		fmt.Fprintf(errOut, "[subagent] removed remote worktree %s on %s (branch %s was already gone)\n", rec.CWD, rec.Host, rec.Name)
 	}
 	return nil
+}
+
+func closeRetryHint(name string, err error) string {
+	msg := err.Error()
+	if strings.Contains(msg, "HEAD moved from") || strings.Contains(msg, "no longer points at") {
+		return fmt.Sprintf("; run `subagent close %s` again", name)
+	}
+	return ""
 }
 
 func localContainsCommit(ctx context.Context, localMain, commit string) bool {

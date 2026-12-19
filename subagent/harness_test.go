@@ -200,14 +200,98 @@ func killRecordedPID(t *testing.T, path string) {
 }
 
 type fixture struct {
-	t        *testing.T
-	root     string
-	home     string
-	stateDir string
-	tmpDir   string
-	binDir   string
-	repoDir  string
-	env      map[string]string
+	t             *testing.T
+	root          string
+	home          string
+	stateDir      string
+	tmpDir        string
+	binDir        string
+	repoDir       string
+	env           map[string]string
+	stageProfiles map[string]stageProfile
+}
+
+type modelProfile struct {
+	Harness string
+	Model   string
+	Effort  string
+}
+
+func (p modelProfile) String() string {
+	return p.Harness + "/" + p.Model + "/" + p.Effort
+}
+
+type stageProfile struct {
+	modelProfile
+	Fallback *modelProfile
+}
+
+func parseModelProfile(t *testing.T, s string) *modelProfile {
+	t.Helper()
+	if s == "-" {
+		return nil
+	}
+	first := strings.IndexByte(s, '/')
+	last := strings.LastIndexByte(s, '/')
+	if first <= 0 || last <= first+1 || last >= len(s)-1 {
+		t.Fatalf("cannot parse profile %q from stages output", s)
+	}
+	return &modelProfile{Harness: s[:first], Model: s[first+1 : last], Effort: s[last+1:]}
+}
+
+func (f *fixture) stageProfile(stage string) stageProfile {
+	f.t.Helper()
+	if f.stageProfiles == nil {
+		f.stageProfiles = make(map[string]stageProfile)
+	}
+	if p, ok := f.stageProfiles[stage]; ok {
+		return p
+	}
+	out, stderr, code := f.run("stages")
+	if code != 0 {
+		f.t.Fatalf("stages exit = %d, stderr:\n%s", code, stderr)
+	}
+	for _, line := range strings.Split(strings.TrimSuffix(out, "\n"), "\n") {
+		fields := strings.Fields(line)
+		hi := -1
+		for i, tok := range fields {
+			if tok == "harness" {
+				hi = i
+				break
+			}
+		}
+		if hi <= 0 || len(fields) < hi+8 {
+			continue
+		}
+		if strings.Join(fields[:hi], " ") != stage {
+			continue
+		}
+		if fields[hi+2] != "model" || fields[hi+4] != "effort" || fields[hi+6] != "fallback" {
+			f.t.Fatalf("unexpected stages row format for %q: %s", stage, line)
+		}
+		p := stageProfile{
+			modelProfile: modelProfile{Harness: fields[hi+1], Model: fields[hi+3], Effort: fields[hi+5]},
+			Fallback:     parseModelProfile(f.t, fields[hi+7]),
+		}
+		f.stageProfiles[stage] = p
+		return p
+	}
+	f.t.Fatalf("could not find stage %q in stages output:\n%s", stage, out)
+	return stageProfile{}
+}
+
+// assertStageProfileLog checks that the harness ran with model and effort.
+// Harnesses that ignore effort on the command line only check model.
+func assertStageProfileLog(t *testing.T, f *fixture, p modelProfile, model, effort string) {
+	t.Helper()
+	log := f.readLog(p.Harness + ".log")
+	assertContains(t, log, "--model="+model)
+	switch p.Harness {
+	case "pi":
+		assertContains(t, log, "--thinking="+effort)
+	case "claude":
+		assertContains(t, log, "--effort="+effort)
+	}
 }
 
 type stateRecord struct {
@@ -770,7 +854,18 @@ while [ "$#" -gt 0 ]; do
             shift
             [ "$#" -eq 1 ] || exit 1
             printf '%s\n' "$1" > "$FIXTURE_DIR/prompt.md"
-            printf 'CLAUDECODE=%s\n' "${CLAUDECODE-<unset>}" >> "$FIXTURE_DIR/claude-env"
+            printf '%s\n' \
+                "RECADO_ADDR=${RECADO_ADDR-<unset>}" \
+                "RECADO_MANAGER=${RECADO_MANAGER-<unset>}" \
+                "GIT_EDITOR=${GIT_EDITOR-<unset>}" \
+                "GIT_SEQUENCE_EDITOR=${GIT_SEQUENCE_EDITOR-<unset>}" \
+                "GIT_TERMINAL_PROMPT=${GIT_TERMINAL_PROMPT-<unset>}" \
+                "GIT_PAGER=${GIT_PAGER-<unset>}" \
+                "PAGER=${PAGER-<unset>}" \
+                "GH_PROMPT_DISABLED=${GH_PROMPT_DISABLED-<unset>}" \
+                "CLAUDECODE=${CLAUDECODE-<unset>}" \
+                "ANTIGRAVITY_CONVERSATION_ID=${ANTIGRAVITY_CONVERSATION_ID-<unset>}" \
+                >> "$FIXTURE_DIR/claude-env"
             exit 0
             ;;
         *) exit 1 ;;
@@ -805,6 +900,18 @@ while [ "$#" -gt 0 ]; do
 done
 [ -n "$prompt" ] || exit 1
 printf '%s\n' "$prompt" > "$FIXTURE_DIR/prompt.md"
+printf '%s\n' \
+    "RECADO_ADDR=${RECADO_ADDR-<unset>}" \
+    "RECADO_MANAGER=${RECADO_MANAGER-<unset>}" \
+    "GIT_EDITOR=${GIT_EDITOR-<unset>}" \
+    "GIT_SEQUENCE_EDITOR=${GIT_SEQUENCE_EDITOR-<unset>}" \
+    "GIT_TERMINAL_PROMPT=${GIT_TERMINAL_PROMPT-<unset>}" \
+    "GIT_PAGER=${GIT_PAGER-<unset>}" \
+    "PAGER=${PAGER-<unset>}" \
+    "GH_PROMPT_DISABLED=${GH_PROMPT_DISABLED-<unset>}" \
+    "CLAUDECODE=${CLAUDECODE-<unset>}" \
+    "ANTIGRAVITY_CONVERSATION_ID=${ANTIGRAVITY_CONVERSATION_ID-<unset>}" \
+    >> "$FIXTURE_DIR/opencode-env"
 `
 	sshStub := `#!/bin/sh
 set -eu
