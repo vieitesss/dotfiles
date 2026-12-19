@@ -86,7 +86,7 @@ func (s *Store) Write(rec Record) error {
 		return fmt.Errorf("marshal state record: %w", err)
 	}
 	data = append(data, '\n')
-	return writeFileAtomic(filepath.Join(s.windowsDir, windowFileName(rec.Window)), data)
+	return WriteFileAtomic(filepath.Join(s.windowsDir, windowFileName(rec.Window)), data, 0o644)
 }
 
 // MarkBriefRead updates brief_read=true for the matching window record if present.
@@ -235,7 +235,8 @@ func readValidRecord(path string) (Record, bool) {
 	return rec, true
 }
 
-func writeFileAtomic(target string, data []byte) error {
+// WriteFileAtomic writes data to target through a temporary file beside it and a rename.
+func WriteFileAtomic(target string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(target)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -256,7 +257,7 @@ func writeFileAtomic(target string, data []byte) error {
 		_ = tmp.Close()
 		return err
 	}
-	if err := tmp.Chmod(0o644); err != nil {
+	if err := tmp.Chmod(perm); err != nil {
 		_ = tmp.Close()
 		return err
 	}

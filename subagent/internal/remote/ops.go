@@ -1,7 +1,6 @@
 package remote
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -12,7 +11,7 @@ import (
 
 	"subagent/internal/machines"
 	"subagent/internal/shell"
-	"subagent/internal/ssh"
+	"subagent/internal/state"
 )
 
 // Conn identifies one ssh Host and its resolved ssh target.
@@ -70,61 +69,24 @@ func (c Conn) CopyReport(ctx context.Context, remotePath, localPath string) (boo
 	if remotePath == "" || localPath == "" {
 		return false, nil
 	}
-	script := buildRemoteScript([]string{remotePath},
-		`if [ ! -f "$1" ]; then exit 3; fi; cat "$1"`)
-	cmd, err := ssh.Command(ctx, c.sshTarget, script)
+	report, err := c.runScript(ctx, nil, []string{remotePath}, `if [ ! -f "$1" ]; then exit 3; fi; cat "$1"`)
 	if err != nil {
-		return false, err
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 3 {
+			return false, nil
+		}
+		return false, fmt.Errorf("ssh %s failed while copying %s: %w", c.host, remotePath, err)
+	}
+	if report == "" {
+		return false, nil
 	}
 	reportDir := filepath.Dir(localPath)
 	if err := os.MkdirAll(reportDir, 0o755); err != nil {
 		return false, fmt.Errorf("cannot create report directory %s: %w", reportDir, err)
 	}
-	// Keep the temporary file beside the destination for a same-filesystem
-	// rename, and avoid a .md suffix so report watchers ignore it.
-	tmp, err := os.CreateTemp(reportDir, ".subagent-report-*")
-	if err != nil {
-		return false, fmt.Errorf("cannot create a temporary report file in %s: %w", reportDir, err)
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	var errBuf bytes.Buffer
-	cmd.Stdout = tmp
-	cmd.Stderr = &errBuf
-	configureGroupCancel(cmd)
-	runErr := cmd.Run()
-	closeErr := tmp.Close()
-	if runErr != nil {
-		var exitErr *exec.ExitError
-		if errors.As(runErr, &exitErr) && exitErr.ExitCode() == 3 {
-			return false, nil
-		}
-		msg := strings.TrimSpace(errBuf.String())
-		if msg != "" {
-			return false, fmt.Errorf("ssh %s failed while copying %s: %s", c.host, remotePath, msg)
-		}
-		return false, fmt.Errorf("ssh %s failed while copying %s: %w", c.host, remotePath, runErr)
-	}
-	if closeErr != nil {
-		return false, fmt.Errorf("cannot close temporary report: %w", closeErr)
-	}
-	info, err := os.Stat(tmpPath)
-	if err != nil {
-		return false, fmt.Errorf("cannot inspect temporary report: %w", err)
-	}
-	if info.Size() == 0 {
-		return false, nil
-	}
-	if err := os.Rename(tmpPath, localPath); err != nil {
+	if err := state.WriteFileAtomic(localPath, []byte(report), 0o600); err != nil {
 		return false, fmt.Errorf("cannot write report to %s: %w", localPath, err)
 	}
-	cleanup = false
 	return true, nil
 }
 
