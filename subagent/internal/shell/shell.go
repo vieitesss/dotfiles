@@ -1,7 +1,11 @@
-// Package shell provides POSIX shell word quoting.
+// Package shell provides POSIX shell word quoting and the PATH setup shared by
+// remote scripts.
 package shell
 
 import "strings"
+
+// PathPrefix extends PATH with the user's local bin and mise shims directories.
+const PathPrefix = `PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"; export PATH; `
 
 // Quote formats s as a single POSIX shell word. Safe ASCII words are left bare;
 // empty strings and strings containing any other character (including newlines)

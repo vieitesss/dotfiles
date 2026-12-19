@@ -37,12 +37,7 @@ if ! prompt=$(cat "$1"); then
 	exit 1
 fi
 rm -f "$1"
-for d in "$HOME/.local/bin" "$HOME/.local/share/mise/shims"; do
-	if [ -d "$d" ]; then
-		PATH="$d:$PATH"
-	fi
-done
-export PATH
+` + shell.PathPrefix + `
 unset ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_LS_ADDRESS ANTIGRAVITY_CSRF_TOKEN CLAUDECODE
 export RECADO_ADDR="$0" RECADO_MANAGER="$2" GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true GIT_TERMINAL_PROMPT=0 GIT_PAGER=cat PAGER=cat GH_PROMPT_DISABLED=1
 shift 2

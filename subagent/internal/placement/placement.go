@@ -12,8 +12,8 @@ import (
 
 	"subagent/internal/machines"
 	"subagent/internal/proc"
+	"subagent/internal/remote"
 	"subagent/internal/rex"
-	"subagent/internal/ssh"
 	"subagent/internal/state"
 )
 
@@ -191,16 +191,16 @@ func runLocalProbe(ctx context.Context, needPS bool) ([]byte, error) {
 }
 
 func runRemoteProbe(ctx context.Context, h machines.Host, needPS bool) ([]byte, error) {
-	remoteCmd := `for d in "$HOME/.local/bin" "$HOME/.local/share/mise/shims"; do if [ -d "$d" ]; then PATH="$d:$PATH"; fi; done; export PATH; sh -s`
-	if needPS {
-		remoteCmd += ` -- ps`
-	}
-	cmd, err := ssh.Command(ctx, h.Target, remoteCmd)
+	conn, err := remote.Connect(h.Name)
 	if err != nil {
 		return nil, err
 	}
-	cmd.Stdin = strings.NewReader(probeScript)
-	return cmd.Output()
+	body := "sh -s"
+	if needPS {
+		body += " -- ps"
+	}
+	out, err := conn.RunScript(ctx, strings.NewReader(probeScript), nil, body)
+	return []byte(out), err
 }
 
 func parseProbeOutput(hostName, raw string, blockPIDs map[string]int) hostMeasurement {

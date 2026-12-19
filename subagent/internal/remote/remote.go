@@ -417,9 +417,14 @@ func (c Conn) runScript(ctx context.Context, stdin io.Reader, args []string, bod
 	return runRemoteScript(ctx, c.sshTarget, stdin, args, body)
 }
 
+// RunScript runs body on the Host with stdin and quoted args.
+func (c Conn) RunScript(ctx context.Context, stdin io.Reader, args []string, body string) (string, error) {
+	return c.runScript(ctx, stdin, args, body)
+}
+
 func buildRemoteScript(args []string, body string) string {
 	var script strings.Builder
-	script.WriteString(`PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"; export PATH; `)
+	script.WriteString(shell.PathPrefix)
 	if len(args) > 0 {
 		script.WriteString("set --")
 		for _, arg := range args {
