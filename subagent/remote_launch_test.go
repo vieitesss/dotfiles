@@ -357,8 +357,9 @@ func TestRemoteLaunchInitPushWorktreePromptAndRecord(t *testing.T) {
 	prompt := rf.readLog("prompt.md")
 	assertContains(t, prompt, filepath.Join(rf.remoteHome, ".agents", "skills", "tdd", "SKILL.md"))
 	assertContains(t, prompt, wantUpstream)
-	assertContains(t, prompt, wantRemoteReport)
-	assertNotContains(t, prompt, wantLocalReport)
+	assertContains(t, prompt, "Write your full report to "+wantRemoteReport+";")
+	assertContains(t, prompt, "--meta report="+wantLocalReport)
+	assertNotContains(t, prompt, "Write your full report to "+wantLocalReport)
 
 	piEnv := rf.readLog("pi-env")
 	assertContains(t, piEnv, "RECADO_ADDR="+resp.Name)
@@ -715,6 +716,65 @@ fi
 			t.Fatalf("sentinel modified: %q", got)
 		}
 	})
+
+	t.Run("refuses existing remote branch and leaves it intact", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		remoteRepo := filepath.Join(rf.remoteHome, "work")
+		if err := os.MkdirAll(remoteRepo, 0o755); err != nil {
+			t.Fatalf("mkdir remote repo: %v", err)
+		}
+		if out, err := exec.Command("git", "-C", remoteRepo, "init", "-q").CombinedOutput(); err != nil {
+			t.Fatalf("git init: %v\n%s", err, out)
+		}
+		if out, err := exec.Command("git", "-C", rf.workRepo, "push", "-q", remoteRepo, "HEAD:refs/heads/base").CombinedOutput(); err != nil {
+			t.Fatalf("git push base: %v\n%s", err, out)
+		}
+		// Advance local HEAD so we can distinguish the existing remote branch commit from local HEAD.
+		if out, err := exec.Command("git", "-C", rf.workRepo, "-c", "user.email=a@b", "-c", "user.name=a",
+			"commit", "-q", "--allow-empty", "-m", "newer-local").CombinedOutput(); err != nil {
+			t.Fatalf("commit newer: %v\n%s", err, out)
+		}
+		sentinelBytes, _ := exec.Command("git", "-C", remoteRepo, "rev-parse", "refs/heads/base").Output()
+		sentinelCommit := strings.TrimSpace(string(sentinelBytes))
+
+		origRecado := filepath.Join(rf.binDir, "recado")
+		origData, err := os.ReadFile(origRecado)
+		if err != nil {
+			t.Fatalf("read recado stub: %v", err)
+		}
+		preHook := fmt.Sprintf(`#!/bin/sh
+if [ "${1:-}" = "whoami" ]; then
+    printf '%%s\n' "$PPID" > %q
+    git -C %q branch "subagent-build-$PPID" %q
+fi
+`, filepath.Join(rf.root, "subagent.pid"), remoteRepo, sentinelCommit)
+		writeExe(t, origRecado, preHook+strings.TrimPrefix(string(origData), "#!/bin/sh\n"))
+
+		_, stderr, code := rf.runInDir(rf.workRepo, "Existing branch.\n",
+			"launch", "--host", "rpi", "--stage", "build", "--item", "widget")
+		if code == 0 {
+			t.Fatalf("expected non-zero exit")
+		}
+		assertContains(t, stderr, "remote branch already exists on rpi")
+		assertContains(t, stderr, "refusing to overwrite")
+		assertNotContains(t, rf.readLog("ssh.log"), "git-receive-pack")
+		if rf.readLog("rex.log") != "" {
+			t.Fatalf("rex ran:\n%s", rf.readLog("rex.log"))
+		}
+
+		pidBytes, err := os.ReadFile(filepath.Join(rf.root, "subagent.pid"))
+		if err != nil {
+			t.Fatalf("read pid: %v", err)
+		}
+		branch := "subagent-build-" + strings.TrimSpace(string(pidBytes))
+		gotCommit, err := exec.Command("git", "-C", remoteRepo, "rev-parse", "refs/heads/"+branch).Output()
+		if err != nil {
+			t.Fatalf("existing branch %s was removed: %v", branch, err)
+		}
+		if strings.TrimSpace(string(gotCommit)) != sentinelCommit {
+			t.Fatalf("existing branch %s modified: got %s, want %s", branch, strings.TrimSpace(string(gotCommit)), sentinelCommit)
+		}
+	})
 }
 
 func TestRemoteLaunchMiseSetupAndRollback(t *testing.T) {
@@ -730,12 +790,14 @@ func TestRemoteLaunchMiseSetupAndRollback(t *testing.T) {
 		if err := os.MkdirAll(sysBin, 0o755); err != nil {
 			t.Fatalf("mkdir sysbin: %v", err)
 		}
-		gitPath, err := exec.LookPath("git")
-		if err != nil {
-			t.Fatalf("lookpath git: %v", err)
-		}
-		if err := os.Symlink(gitPath, filepath.Join(sysBin, "git")); err != nil {
-			t.Fatalf("symlink git: %v", err)
+		for _, tool := range []string{"git", "cksum"} {
+			toolPath, err := exec.LookPath(tool)
+			if err != nil {
+				t.Fatalf("lookpath %s: %v", tool, err)
+			}
+			if err := os.Symlink(toolPath, filepath.Join(sysBin, tool)); err != nil {
+				t.Fatalf("symlink %s: %v", tool, err)
+			}
 		}
 		rf.setEnv("PATH", rf.binDir+":"+sysBin+":/usr/bin:/bin")
 
@@ -930,6 +992,160 @@ func TestRemoteLaunchMiseSetupAndRollback(t *testing.T) {
 
 		rf.assertNoBranchesOrWorktrees(t)
 		rf.assertNoPromptFiles(t)
+		if recs := rf.readRecords(); len(recs) != 0 {
+			t.Fatalf("expected no state records, got %+v", recs)
+		}
+	})
+
+	t.Run("SIGTERM during lock wait cleans up worktree and branch", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		lockPath := filepath.Join(rf.stateDir, "subagent", "launch.lock")
+		if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
+			t.Fatalf("mkdir lock dir: %v", err)
+		}
+		lockFile, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o644)
+		if err != nil {
+			t.Fatalf("open lock file: %v", err)
+		}
+		if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX); err != nil {
+			t.Fatalf("flock: %v", err)
+		}
+		t.Cleanup(func() {
+			_ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
+			_ = lockFile.Close()
+		})
+
+		marker := filepath.Join(rf.root, "prepared-before-lock")
+		hookDir := filepath.Join(rf.workRepo, ".agents")
+		if err := os.MkdirAll(hookDir, 0o755); err != nil {
+			t.Fatalf("mkdir hook dir: %v", err)
+		}
+		writeExe(t, filepath.Join(hookDir, "worktree-setup"), fmt.Sprintf("#!/bin/sh\n: > %q\n", marker))
+		for _, args := range [][]string{
+			{"add", ".agents/worktree-setup"},
+			{"-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "-m", "hook"},
+		} {
+			if out, err := exec.Command("git", append([]string{"-C", rf.workRepo}, args...)...).CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+		}
+
+		cmd := exec.Command(binaryPath, "launch", "--host", "rpi", "--stage", "build", "--item", "widget")
+		cmd.Dir = rf.workRepo
+		cmd.Env = rf.buildEnv()
+		cmd.Stdin = strings.NewReader("Interrupted during lock wait.\n")
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("start launch: %v", err)
+		}
+
+		waitForFile(t, marker)
+		time.Sleep(50 * time.Millisecond)
+		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			t.Fatalf("send SIGTERM: %v", err)
+		}
+		waitDone := make(chan error, 1)
+		go func() { waitDone <- cmd.Wait() }()
+		select {
+		case err := <-waitDone:
+			if err == nil {
+				t.Fatalf("expected non-zero exit after SIGTERM during lock wait")
+			}
+		case <-time.After(5 * time.Second):
+			_ = cmd.Process.Kill()
+			<-waitDone
+			t.Fatalf("launch did not exit within 5s after SIGTERM during lock wait")
+		}
+
+		rf.assertNoBranchesOrWorktrees(t)
+		rf.assertNoPromptFiles(t)
+		if recs := rf.readRecords(); len(recs) != 0 {
+			t.Fatalf("expected no state records, got %+v", recs)
+		}
+	})
+
+	t.Run("SIGTERM during push cleans up branch", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		origRecado := filepath.Join(rf.binDir, "recado")
+		origData, err := os.ReadFile(origRecado)
+		if err != nil {
+			t.Fatalf("read recado stub: %v", err)
+		}
+		pidFile := filepath.Join(rf.root, "push-subagent.pid")
+		writeExe(t, origRecado, fmt.Sprintf("#!/bin/sh\nif [ \"${1:-}\" = \"whoami\" ]; then printf '%%s\\n' \"$PPID\" > %q; fi\n", pidFile)+
+			strings.TrimPrefix(string(origData), "#!/bin/sh\n"))
+
+		localHeadBytes, _ := exec.Command("git", "-C", rf.workRepo, "rev-parse", "HEAD").Output()
+		localHead := strings.TrimSpace(string(localHeadBytes))
+		// Create a fake empty commit in remoteRepo and attach the branch before blocking push,
+		// proving Cleanup deletes a branch created mid-push even when git push is killed.
+		pushMarker := filepath.Join(rf.root, "in-push")
+		remoteRepo := filepath.Join(rf.remoteHome, "work")
+		writeExe(t, filepath.Join(rf.remoteBinDir, "git-receive-pack"), fmt.Sprintf(`#!/bin/sh
+set -eu
+pid=$(cat %q)
+git -C %q fetch -q %q HEAD
+git -C %q branch "subagent-build-$pid" %q
+: > %q
+sleep 5
+`, pidFile, remoteRepo, rf.workRepo, remoteRepo, localHead, pushMarker))
+
+		cmd := exec.Command(binaryPath, "launch", "--host", "rpi", "--stage", "build", "--item", "widget")
+		cmd.Dir = rf.workRepo
+		cmd.Env = rf.buildEnv()
+		cmd.Stdin = strings.NewReader("Interrupted during push.\n")
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("start launch: %v", err)
+		}
+
+		waitForFile(t, pushMarker)
+		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			t.Fatalf("send SIGTERM: %v", err)
+		}
+		waitDone := make(chan error, 1)
+		go func() { waitDone <- cmd.Wait() }()
+		select {
+		case err := <-waitDone:
+			if err == nil {
+				t.Fatalf("expected non-zero exit after SIGTERM during push")
+			}
+		case <-time.After(5 * time.Second):
+			_ = cmd.Process.Kill()
+			<-waitDone
+			t.Fatalf("launch did not exit within 5s after SIGTERM during push")
+		}
+
+		rf.assertNoBranchesOrWorktrees(t)
+		rf.assertNoPromptFiles(t)
+		if recs := rf.readRecords(); len(recs) != 0 {
+			t.Fatalf("expected no state records, got %+v", recs)
+		}
+	})
+
+	t.Run("unreadable rex window output names host and keeps prompt", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		rf.writeFixtureFile("rex-window-new-bad", "not json\n")
+		_, stderr, code := rf.runInDir(rf.workRepo, "Bad remote window output.\n",
+			"launch", "--host", "rpi", "--stage", "build", "--item", "widget")
+		if code == 0 {
+			t.Fatalf("expected non-zero exit")
+		}
+		assertContains(t, stderr, "cannot read rex window new output")
+		assertContains(t, stderr, "prompt file kept on rpi at ")
+
+		entries, err := os.ReadDir(rf.tmpDir)
+		if err != nil {
+			t.Fatalf("readdir tmpdir: %v", err)
+		}
+		var kept []string
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), "subagent-prompt.") {
+				kept = append(kept, filepath.Join(rf.tmpDir, e.Name()))
+			}
+		}
+		if len(kept) != 1 {
+			t.Fatalf("expected 1 kept remote prompt file, got %v", kept)
+		}
+		assertContains(t, stderr, kept[0])
 		if recs := rf.readRecords(); len(recs) != 0 {
 			t.Fatalf("expected no state records, got %+v", recs)
 		}
