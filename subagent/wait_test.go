@@ -1159,3 +1159,59 @@ esac
 		t.Fatalf("local report = %q, err=%v", data, err)
 	}
 }
+
+func TestWaitGoodCopyStopsCopyFailureTimer(t *testing.T) {
+	rf := newRemoteFixture(t)
+	rf.setEnv("SUBAGENT_WAIT_POLL_MS", "10")
+	rf.setEnv("SUBAGENT_REMOTE_REPORT_POLL_MS", "10")
+	rf.setEnv("SUBAGENT_REX_TIMEOUT_MS", "200")
+	resp := launchRemoteForReturn(t, rf, "w")
+	rec := rf.onlyRecord()
+	rf.setRexProcessBlock(resp.Block, `{"last_exit":null}`)
+	rf.failSSHTarget("vieitesrpi")
+
+	done := rf.runAsync("wait", rec.Name)
+	copyCalls := func() int {
+		return strings.Count(rf.readLog("ssh.log"), "exit 3; fi; cat")
+	}
+	waitForCondition(t, "first copy to fail", func() bool { return copyCalls() >= 1 })
+	if err := os.Remove(filepath.Join(rf.root, "ssh-fail-vieitesrpi")); err != nil {
+		t.Fatalf("remove ssh fail: %v", err)
+	}
+	waitForCondition(t, "a good copy after the failure", func() bool {
+		select {
+		case res := <-done:
+			t.Fatalf("wait ended before the good copy: code=%d stdout=%s stderr=%s", res.code, res.stdout, res.stderr)
+		default:
+		}
+		return copyCalls() >= 2
+	})
+
+	baseCopies := copyCalls()
+	waitForCondition(t, "copies past the old failure timeout", func() bool {
+		select {
+		case res := <-done:
+			t.Fatalf("wait failed after a good copy stopped the copy failure timer: code=%d stdout=%s stderr=%s", res.code, res.stdout, res.stderr)
+		default:
+		}
+		return copyCalls() >= baseCopies+25
+	})
+
+	writeRemoteReport(t, rec.RemoteReport, "Done.\n")
+	rf.setRexProcessBlock(resp.Block, `{"last_exit":0}`)
+	var res runResult
+	select {
+	case res = <-done:
+	case <-time.After(testWaitTimeout):
+		t.Fatal("wait did not finish after the report appeared")
+	}
+	if res.code != 0 {
+		t.Fatalf("wait exit = %d, stderr:\n%s", res.code, res.stderr)
+	}
+	if got := parseWaitJSON(t, res.stdout); got.Reason != "exited" {
+		t.Fatalf("reason = %q, want exited", got.Reason)
+	}
+	if data, err := os.ReadFile(rec.Report); err != nil || string(data) != "Done.\n" {
+		t.Fatalf("local report = %q, err=%v", data, err)
+	}
+}
