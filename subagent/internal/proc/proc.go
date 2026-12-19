@@ -8,49 +8,40 @@ import (
 
 // Process represents one row from ps.
 type Process struct {
-	PID   int
-	PPID  int
-	PGID  int
-	Sess  int
-	RSSKB int64
+	PID       int
+	PPID      int
+	PGID      int
+	Sess      int
+	RSSKB     int64
+	StartTime string
 }
 
 // ParsePS parses output from `ps -axo pid=,ppid=,pgid=,sess=,rss=` (when withSession is true)
 // or `ps -axo pid=,ppid=,pgid=,rss=` (when withSession is false).
+// A trailing lstart= column, when present, becomes StartTime.
 func ParsePS(raw string, withSession bool) []Process {
-	minCols := 4
-	if withSession {
-		minCols = 5
-	}
-
 	var procs []Process
 	for _, line := range strings.Split(raw, "\n") {
 		fields := strings.Fields(line)
-		if len(fields) < minCols {
+		sess := 0
+		if withSession && len(fields) > 3 {
+			sess = parseNonNegInt(fields[3])
+			fields = append(fields[:3], fields[4:]...)
+		}
+		if len(fields) < 4 {
 			continue
 		}
 		pid, err := strconv.Atoi(fields[0])
 		if err != nil || pid <= 0 {
 			continue
 		}
-		ppid := parseNonNegInt(fields[1])
-		pgid := parseNonNegInt(fields[2])
-
-		var sess int
-		var rss int64
-		if withSession {
-			sess = parseNonNegInt(fields[3])
-			rss = parseNonNegInt64(fields[4])
-		} else {
-			rss = parseNonNegInt64(fields[3])
-		}
-
 		procs = append(procs, Process{
-			PID:   pid,
-			PPID:  ppid,
-			PGID:  pgid,
-			Sess:  sess,
-			RSSKB: rss,
+			PID:       pid,
+			PPID:      parseNonNegInt(fields[1]),
+			PGID:      parseNonNegInt(fields[2]),
+			Sess:      sess,
+			RSSKB:     parseNonNegInt64(fields[3]),
+			StartTime: strings.Join(fields[4:], " "),
 		})
 	}
 	return procs
