@@ -1547,23 +1547,32 @@ case "$sub" in
         printf '{"session_id":"session:test","block_id":"block:test"}\n'
         ;;
     window)
-        [ "${1:-}" = "new" ] || exit 1
-        while [ "$#" -gt 0 ]; do
-            case "$1" in
-                --) shift; break ;;
-                *) shift ;;
-            esac
-        done
-        (
-            exec 3< "$FIXTURE_DIR/try-child"
-            : > "$FIXTURE_DIR/try-child-waiting"
-            read -r _ <&3 || true
-            "$@" >/dev/null 2>&1 || true
-            : > "$FIXTURE_DIR/child-done"
-        ) </dev/null >/dev/null 2>&1 &
-        echo $! > "$FIXTURE_DIR/rex-child.pid"
-        : > "$FIXTURE_DIR/opening"
-        read _ < "$FIXTURE_DIR/stop-rex" || true
+        case "${1:-}" in
+            new)
+                while [ "$#" -gt 0 ]; do
+                    case "$1" in
+                        --) shift; break ;;
+                        *) shift ;;
+                    esac
+                done
+                (
+                    exec 3< "$FIXTURE_DIR/try-child"
+                    : > "$FIXTURE_DIR/try-child-waiting"
+                    read -r _ <&3 || true
+                    "$@" >/dev/null 2>&1 || true
+                    : > "$FIXTURE_DIR/child-done"
+                ) </dev/null >/dev/null 2>&1 &
+                echo $! > "$FIXTURE_DIR/rex-child.pid"
+                : > "$FIXTURE_DIR/opening"
+                read _ < "$FIXTURE_DIR/stop-rex" || true
+                ;;
+            ls)
+                printf '{"windows":[]}\n'
+                ;;
+            *)
+                exit 1
+                ;;
+        esac
         ;;
     *)
         exit 1
