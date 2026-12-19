@@ -232,7 +232,21 @@ target = "wrong"
 	t.Run("local preflight and recado checks fail before any ssh", func(t *testing.T) {
 		t.Run("agy preflight exhausted", func(t *testing.T) {
 			rf := newRemoteFixture(t)
-			rf.writeFixtureFile("agy-usage", "Gemini Models\tWeekly Limit Remaining\t0%\t1970-01-01T00:00:00Z\n")
+			p := rf.stageProfile("refine")
+			if p.Harness != "agy" {
+				t.Skipf("refine profile now uses %s, not agy; preflight scenario does not apply", p.Harness)
+			}
+			if p.Fallback != nil {
+				t.Skipf("refine profile now has a fallback; preflight failure scenario does not apply")
+			}
+			switch strings.ToLower(strings.SplitN(p.Model, "-", 2)[0]) {
+			case "gemini":
+				rf.writeFixtureFile("agy-usage", "Gemini Models\tWeekly Limit Remaining\t0%\t1970-01-01T00:00:00Z\n")
+			case "claude":
+				rf.writeFixtureFile("agy-usage", "Claude and GPT models\tWeekly Limit Remaining\t0%\t1970-01-01T00:00:00Z\n")
+			default:
+				rf.writeFixtureFile("agy-usage-fail", "1")
+			}
 			_, stderr, code := rf.runInDir(rf.workRepo, "Refine remotely.\n",
 				"launch", "--host", "rpi", "--stage", "refine", "--item", "widget")
 			if code == 0 {
@@ -347,9 +361,11 @@ func TestRemoteLaunchInitPushWorktreePromptAndRecord(t *testing.T) {
 	assertContains(t, prompt, "--meta report="+wantLocalReport)
 	assertNotContains(t, prompt, "Write your full report to "+wantLocalReport)
 
-	piEnv := rf.readLog("pi-env")
-	assertContains(t, piEnv, "RECADO_ADDR="+resp.Name)
-	assertContains(t, piEnv, "RECADO_MANAGER="+wantUpstream)
+	buildProfile := rf.stageProfile("build")
+	harnessEnv := rf.readLog(buildProfile.Harness + "-env")
+	assertContains(t, harnessEnv, "RECADO_ADDR="+resp.Name)
+	assertContains(t, harnessEnv, "RECADO_MANAGER="+wantUpstream)
+	assertStageProfileLog(t, rf.fixture, buildProfile.modelProfile, buildProfile.Model, buildProfile.Effort)
 
 	rexLog := rf.readLog("rex.log")
 	assertContains(t, rexLog, "rpi ls --json")
@@ -372,7 +388,7 @@ func TestRemoteLaunchAgyTrustsRemoteWorktreeAndPushesWorktreeHead(t *testing.T) 
 	wantHead := gitOutput(t, localWT, "rev-parse", "HEAD")
 
 	stdout, stderr, code := rf.runInDir(localWT, "Refine remotely with agy.\n",
-		"launch", "--host", "rpi", "--stage", "refine", "--item", "agy-wt", "--cwd", localWT)
+		"launch", "--host", "rpi", "--stage", "refine", "--item", "agy-wt", "--cwd", localWT, "--harness", "agy")
 	if code != 0 {
 		t.Fatalf("launch exit = %d, stderr:\n%s", code, stderr)
 	}

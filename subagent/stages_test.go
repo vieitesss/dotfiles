@@ -51,24 +51,28 @@ func TestStages(t *testing.T) {
 	}
 
 	expected := []struct {
-		label    string
-		skills   string
-		fallback string
+		label  string
+		skills string
+		role   string
 	}{
-		{"research", "research, why", "-"},
-		{"build", "tdd, coding, principles", "-"},
-		{"write", "writing-for-agents, unslop", "claude/claude-opus-5-5/medium"},
-		{"refine", "zero-tech-debt, principles", "-"},
-		{"review --axis spec", "review", "-"},
-		{"review --axis quality", "review", "-"},
-		{"review --axis break", "interrogate", "-"},
-		{"retro", "retro, writing-for-agents", "claude/claude-opus-5-5/medium"},
+		{"research", "research, why", "builder"},
+		{"build", "tdd, coding, principles", "builder"},
+		{"write", "writing-for-agents, unslop", "writer"},
+		{"refine", "zero-tech-debt, principles", "critic"},
+		{"review --axis spec", "review", "critic"},
+		{"review --axis quality", "review", "critic"},
+		{"review --axis break", "interrogate", "critic"},
+		{"retro", "retro, writing-for-agents", "writer"},
 	}
 
 	if len(rows) != len(expected) {
 		t.Fatalf("got %d stage rows, want %d\nstdout:\n%s", len(rows), len(expected), stdout)
 	}
 
+	type rowProfile struct {
+		harness, model, effort, fallback string
+	}
+	roleProfiles := map[string]rowProfile{}
 	for _, exp := range expected {
 		row, ok := rows[exp.label]
 		if !ok {
@@ -80,11 +84,22 @@ func TestStages(t *testing.T) {
 		if row.model == "" || row.effort == "" {
 			t.Errorf("row %q lacks model (%q) or effort (%q)", exp.label, row.model, row.effort)
 		}
+		if row.fallback != "-" {
+			fb := parseModelProfile(t, row.fallback)
+			if fb == nil || !knownHarnesses[fb.Harness] || fb.Model == "" || fb.Effort == "" {
+				t.Errorf("row %q has invalid fallback %q", exp.label, row.fallback)
+			}
+		}
 		if row.skills != exp.skills {
 			t.Errorf("row %q skills = %q, want %q", exp.label, row.skills, exp.skills)
 		}
-		if row.fallback != exp.fallback {
-			t.Errorf("row %q fallback = %q, want %q", exp.label, row.fallback, exp.fallback)
+		profile := rowProfile{harness: row.harness, model: row.model, effort: row.effort, fallback: row.fallback}
+		if prev, ok := roleProfiles[exp.role]; ok {
+			if prev != profile {
+				t.Errorf("row %q profile = %+v, differs from role %s profile %+v", exp.label, profile, exp.role, prev)
+			}
+		} else {
+			roleProfiles[exp.role] = profile
 		}
 	}
 }
