@@ -11,6 +11,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 )
 
 type launchResponse struct {
@@ -1246,6 +1247,223 @@ func TestLaunchRefusesNULBrief(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLaunchSignalWhileWindowOpens(t *testing.T) {
+	t.Parallel()
+	signals := []struct {
+		name string
+		sig  os.Signal
+	}{
+		{name: "SIGINT", sig: syscall.SIGINT},
+		{name: "SIGTERM", sig: syscall.SIGTERM},
+		{name: "SIGHUP", sig: syscall.SIGHUP},
+	}
+
+	for _, tc := range signals {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			t.Cleanup(func() {
+				_ = os.WriteFile(filepath.Join(f.root, "stop-rex"), nil, 0o644)
+				_ = os.WriteFile(filepath.Join(f.root, "try-child"), nil, 0o644)
+			})
+
+			writeExe(t, filepath.Join(f.binDir, "rex"), `#!/bin/sh
+set -eu
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -S) shift 2 ;;
+        --autostart=*) shift ;;
+        *) break ;;
+    esac
+done
+sub="${1:-}"
+[ "$#" -gt 0 ] && shift
+case "$sub" in
+    whoami)
+        printf '{"session_id":"session:test","block_id":"block:test"}\n'
+        ;;
+    window)
+        [ "${1:-}" = "new" ] || exit 1
+        while [ "$#" -gt 0 ]; do
+            case "$1" in
+                --) shift; break ;;
+                *) shift ;;
+            esac
+        done
+        (
+            until [ -f "$FIXTURE_DIR/try-child" ]; do sleep 0.02; done
+            "$@" >/dev/null 2>&1 || true
+            : > "$FIXTURE_DIR/child-done"
+        ) </dev/null >/dev/null 2>&1 &
+        : > "$FIXTURE_DIR/opening"
+        while [ ! -f "$FIXTURE_DIR/stop-rex" ]; do sleep 0.02; done
+        ;;
+    *)
+        exit 1
+        ;;
+esac
+`)
+
+			cmd := exec.Command(binaryPath, "launch", "--host", "local", "--stage", "build", "--item", "sig")
+			cmd.Dir = f.repoDir
+			cmd.Env = f.buildEnv()
+			cmd.Stdin = strings.NewReader("Signal while window opens.\n")
+			if err := cmd.Start(); err != nil {
+				t.Fatalf("start launch: %v", err)
+			}
+
+			waitForFile(t, filepath.Join(f.root, "opening"))
+
+			if err := cmd.Process.Signal(tc.sig); err != nil {
+				t.Fatalf("send %s: %v", tc.name, err)
+			}
+
+			waitDone := make(chan error, 1)
+			go func() { waitDone <- cmd.Wait() }()
+			select {
+			case err := <-waitDone:
+				if err == nil {
+					t.Fatalf("expected non-zero exit after %s", tc.name)
+				}
+			case <-time.After(5 * time.Second):
+				_ = cmd.Process.Kill()
+				<-waitDone
+				t.Fatalf("launch did not exit within 5s after %s", tc.name)
+			}
+
+			tmpEntries, err := os.ReadDir(f.tmpDir)
+			if err != nil {
+				t.Fatalf("readdir tmpdir: %v", err)
+			}
+			if len(tmpEntries) > 0 {
+				t.Fatalf("prompt file survived %s in TMPDIR: %v", tc.name, tmpEntries)
+			}
+			if _, err := os.Stat(f.windowsDir()); !os.IsNotExist(err) {
+				entries, _ := os.ReadDir(f.windowsDir())
+				if len(entries) > 0 {
+					t.Fatalf("signal left state records: %v", entries)
+				}
+			}
+
+			if err := os.WriteFile(filepath.Join(f.root, "try-child"), nil, 0o644); err != nil {
+				t.Fatalf("write try-child: %v", err)
+			}
+			waitForFile(t, filepath.Join(f.root, "child-done"))
+			if f.readLog("pi.log") != "" || f.readLog("prompt.md") != "" {
+				t.Fatalf("agent started despite %s removing prompt file", tc.name)
+			}
+		})
+	}
+}
+
+func TestWaitAndCloseStopOnSignal(t *testing.T) {
+	t.Parallel()
+	t.Run("wait stops on SIGTERM", func(t *testing.T) {
+		f := newFixture(t)
+		f.setEnv("SUBAGENT_WAIT_POLL_MS", "10000")
+		f.seedRecord("", stateRecord{
+			Window: "win-sig",
+			Block:  "blk-sig",
+			Name:   "subagent-adhoc-sig",
+			Item:   "sig",
+			Caller: "recado://local/manager",
+			CWD:    f.repoDir,
+			Report: filepath.Join(f.repoDir, ".agents", "reports", "sig.md"),
+		})
+
+		cmd := exec.Command(binaryPath, "wait", "win-sig")
+		cmd.Dir = f.repoDir
+		cmd.Env = f.buildEnv()
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("start wait: %v", err)
+		}
+
+		deadline := time.Now().Add(5 * time.Second)
+		for !strings.Contains(f.readLog("rex.log"), "block call -b blk-sig process") {
+			if time.Now().After(deadline) {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+				t.Fatalf("wait did not poll rex within 5s; log:\n%s", f.readLog("rex.log"))
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			t.Fatalf("send SIGTERM: %v", err)
+		}
+		waitDone := make(chan error, 1)
+		go func() { waitDone <- cmd.Wait() }()
+		select {
+		case err := <-waitDone:
+			if err == nil {
+				t.Fatalf("expected non-zero exit from wait on SIGTERM")
+			}
+		case <-time.After(2 * time.Second):
+			_ = cmd.Process.Kill()
+			<-waitDone
+			t.Fatalf("wait did not stop within 2s after SIGTERM")
+		}
+	})
+
+	t.Run("close stops on SIGTERM", func(t *testing.T) {
+		f := newFixture(t)
+		t.Cleanup(func() {
+			_ = os.WriteFile(filepath.Join(f.root, "stop-rex"), nil, 0o644)
+		})
+		f.seedRecord("", stateRecord{
+			Window: "win-sig",
+			Block:  "blk-sig",
+			Name:   "subagent-adhoc-sig",
+			Item:   "sig",
+			Caller: "recado://local/manager",
+			CWD:    f.repoDir,
+			Report: filepath.Join(f.repoDir, ".agents", "reports", "sig.md"),
+		})
+		writeExe(t, filepath.Join(f.binDir, "rex"), `#!/bin/sh
+set -eu
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -S) shift 2 ;;
+        --autostart=*) shift ;;
+        *) break ;;
+    esac
+done
+case "${1:-}" in
+    block) printf '{"last_exit":null}\n' ;;
+    window)
+        [ "${2:-}" = "close" ] || exit 1
+        : > "$FIXTURE_DIR/closing"
+        while [ ! -f "$FIXTURE_DIR/stop-rex" ]; do sleep 0.02; done
+        ;;
+    *) exit 1 ;;
+esac
+`)
+
+		cmd := exec.Command(binaryPath, "close", "win-sig")
+		cmd.Dir = f.repoDir
+		cmd.Env = f.buildEnv()
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("start close: %v", err)
+		}
+
+		waitForFile(t, filepath.Join(f.root, "closing"))
+		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			t.Fatalf("send SIGTERM: %v", err)
+		}
+		waitDone := make(chan error, 1)
+		go func() { waitDone <- cmd.Wait() }()
+		select {
+		case err := <-waitDone:
+			if err == nil {
+				t.Fatalf("expected non-zero exit from close on SIGTERM")
+			}
+		case <-time.After(2 * time.Second):
+			_ = cmd.Process.Kill()
+			<-waitDone
+			t.Fatalf("close did not stop within 2s after SIGTERM")
+		}
+	})
 }
 
 func TestLaunchPlacement(t *testing.T) {
