@@ -42,39 +42,22 @@ type launchOptions struct {
 	hostSet         bool
 }
 
-type launchProfile struct {
-	skills  []string
-	role    string
-	rules   string
-	profile catalog.Profile
-	harness string
-	model   string
-	effort  string
-	chosen  bool
-}
-
-type openParams struct {
-	name       string
-	tag        string
-	stage      string
-	axis       string
-	item       string
-	manager    string
-	cwd        string
-	mainDir    string
-	reportName string
-	skillsText string
-	brief      string
-	rexSession string
-	profile    launchProfile
-}
-
 type launchResult struct {
 	Name     string          `json:"name"`
 	Window   string          `json:"window"`
 	Block    string          `json:"block"`
 	Report   string          `json:"report"`
 	Fallback *fallbackRecord `json:"fallback,omitempty"`
+}
+
+func newLaunchResult(rec state.Record, fallback *fallbackRecord) launchResult {
+	return launchResult{
+		Name:     rec.Name,
+		Window:   rec.Window,
+		Block:    rec.Block,
+		Report:   rec.Report,
+		Fallback: fallback,
+	}
 }
 
 type fallbackRecord struct {
@@ -185,7 +168,7 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		return errors.New("launch: --host needs a host")
 	}
 
-	lp, err := resolveProfile(opts)
+	stageEntry, profile, chosen, err := resolveProfile(opts)
 	if err != nil {
 		return err
 	}
@@ -202,29 +185,35 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		return errors.New("the brief on stdin is empty; pass it with < brief.md")
 	}
 
-	host, err := resolveTargetHost(ctx, opts)
-	if err != nil {
-		return err
-	}
-	if host != "local" {
-		return fmt.Errorf("remote host launch (--host %s) is not built yet", host)
+	rec := state.Record{
+		Stage: opts.stage,
+		Axis:  opts.axis,
+		Item:  opts.item,
 	}
 
-	cwd, err := resolvePhysicalDir(opts.cwd)
+	rec.Host, err = resolveTargetHost(ctx, opts)
 	if err != nil {
 		return err
 	}
-	mainDir := mainCheckout(cwd)
+	if rec.Host != "local" {
+		return fmt.Errorf("remote host launch (--host %s) is not built yet", rec.Host)
+	}
+
+	rec.CWD, err = resolvePhysicalDir(opts.cwd)
+	if err != nil {
+		return err
+	}
+	mainDir := mainCheckout(rec.CWD)
 	if mainDir == "" {
-		mainDir = cwd
+		mainDir = rec.CWD
 	}
 
-	skillsText, err := resolveSkills(lp.skills, cwd, mainDir)
+	skillsText, err := resolveSkills(stageEntry.Skills, rec.CWD, mainDir)
 	if err != nil {
 		return err
 	}
 
-	fallback, err := preflightWithFallback(ctx, stderr, &lp, opts.effortSet)
+	fallback, err := preflightWithFallback(ctx, stderr, &profile, chosen, opts.effortSet)
 	if err != nil {
 		return err
 	}
@@ -243,117 +232,87 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	if err != nil {
 		return err
 	}
-	manager, err := recadoWhoami(ctx)
+	rec.Caller, err = recadoWhoami(ctx)
 	if err != nil {
 		return err
 	}
 
-	if err := runWorktreeSetup(ctx, cwd, mainDir); err != nil {
+	if err := runWorktreeSetup(ctx, rec.CWD, mainDir); err != nil {
 		return err
 	}
 
-	name, tag, reportName := launchIdentity(opts.stage, opts.axis, opts.item)
+	rec.Name = launchName(rec.Stage)
 
 	store := state.Open()
-	windowID, blockID, reportPath, promptPath, err := openAndRecord(ctx, rexClient, store, stderr, openParams{
-		name:       name,
-		tag:        tag,
-		stage:      opts.stage,
-		axis:       opts.axis,
-		item:       opts.item,
-		manager:    manager,
-		cwd:        cwd,
-		mainDir:    mainDir,
-		reportName: reportName,
-		skillsText: skillsText,
-		brief:      brief,
-		rexSession: rexSession,
-		profile:    lp,
-	})
+	promptPath, err := openAndRecord(ctx, rexClient, store, stderr, &rec, profile, stageEntry.Role, skillsText, brief, mainDir, rexSession)
 	if err != nil {
 		return err
 	}
 
-	if err := confirmStart(ctx, rexClient, store, stderr, name, windowID, blockID, promptPath, readLaunchTimings()); err != nil {
+	if err := confirmStart(ctx, rexClient, store, stderr, rec, promptPath, readLaunchTimings()); err != nil {
 		return err
 	}
 
-	return writeJSONLine(stdout, launchResult{
-		Name:     name,
-		Window:   windowID,
-		Block:    blockID,
-		Report:   reportPath,
-		Fallback: fallback,
-	})
+	return writeJSONLine(stdout, newLaunchResult(rec, fallback))
 }
 
-func resolveProfile(opts launchOptions) (launchProfile, error) {
+func resolveProfile(opts launchOptions) (catalog.StageEntry, catalog.Profile, bool, error) {
 	stageEntry, err := catalog.LookupStage(opts.stage, opts.axis, opts.axisSet)
 	if err != nil {
-		return launchProfile{}, err
+		return catalog.StageEntry{}, catalog.Profile{}, false, err
 	}
 
-	var lp launchProfile
+	var profile catalog.Profile
 	if opts.stage != "" {
-		lp.skills = stageEntry.Skills
-		lp.role = stageEntry.Role
-		lp.rules = catalog.StageRules
-		lp.profile, _ = catalog.LookupProfile(stageEntry.ModelRole)
+		profile, _ = catalog.LookupProfile(stageEntry.ModelRole)
 	} else {
-		lp.role = catalog.AdhocRole
-		lp.rules = catalog.AdhocRules
-		lp.profile, _ = catalog.LookupProfile("builder")
+		stageEntry.Role = catalog.AdhocRole
+		profile, _ = catalog.LookupProfile("builder")
 	}
 
-	lp.harness = lp.profile.Harness
-	lp.model = lp.profile.Model
-	lp.effort = lp.profile.Effort
 	overrideModelRole := false
 
 	if opts.modelSet {
 		if p, ok := catalog.LookupProfile(opts.overrideModel); ok {
-			lp.profile = p
-			lp.harness = p.Harness
-			lp.model = p.Model
-			lp.effort = p.Effort
+			profile = p
 			overrideModelRole = true
 		} else if catalog.ValidModelValue(opts.overrideModel) {
-			lp.model = opts.overrideModel
+			profile.Model = opts.overrideModel
 		} else {
 			bad := opts.overrideModel
 			if bad == "" {
 				bad = "an empty value"
 			}
-			return launchProfile{}, fmt.Errorf("--model takes a role (builder, writer, critic) or a non-empty model id without whitespace, not %s", bad)
+			return catalog.StageEntry{}, catalog.Profile{}, false, fmt.Errorf("--model takes a role (builder, writer, critic) or a non-empty model id without whitespace, not %s", bad)
 		}
 	}
 
 	if opts.harnessSet {
 		if harness.Known(opts.overrideHarness) {
-			lp.harness = opts.overrideHarness
+			profile.Harness = opts.overrideHarness
 		} else {
 			bad := opts.overrideHarness
 			if bad == "" {
 				bad = "an empty value"
 			}
-			return launchProfile{}, fmt.Errorf("--harness takes %s, not %s", harness.Names(), bad)
+			return catalog.StageEntry{}, catalog.Profile{}, false, fmt.Errorf("--harness takes %s, not %s", harness.Names(), bad)
 		}
 	}
 
 	if opts.effortSet {
 		if catalog.KnownEffort(opts.overrideEffort) {
-			lp.effort = opts.overrideEffort
+			profile.Effort = opts.overrideEffort
 		} else {
 			bad := opts.overrideEffort
 			if bad == "" {
 				bad = "an empty value"
 			}
-			return launchProfile{}, fmt.Errorf("--effort takes off, minimal, low, medium, high, xhigh, or max, not %s", bad)
+			return catalog.StageEntry{}, catalog.Profile{}, false, fmt.Errorf("--effort takes off, minimal, low, medium, high, xhigh, or max, not %s", bad)
 		}
 	}
 
-	lp.chosen = opts.harnessSet || (opts.modelSet && !overrideModelRole)
-	return lp, nil
+	chosen := opts.harnessSet || (opts.modelSet && !overrideModelRole)
+	return stageEntry, profile, chosen, nil
 }
 
 func resolveTargetHost(ctx context.Context, opts launchOptions) (string, error) {
@@ -373,27 +332,27 @@ func resolveTargetHost(ctx context.Context, opts launchOptions) (string, error) 
 	return res.Host, nil
 }
 
-func preflightWithFallback(ctx context.Context, stderr io.Writer, lp *launchProfile, effortOverride bool) (*fallbackRecord, error) {
+func preflightWithFallback(ctx context.Context, stderr io.Writer, profile *catalog.Profile, chosen, effortOverride bool) (*fallbackRecord, error) {
 	var fallback *fallbackRecord
-	reason := harness.Preflight(ctx, lp.harness, lp.model)
-	if reason != "" && !lp.chosen && lp.profile.Fallback != nil {
-		from := fmt.Sprintf("%s/%s/%s", lp.harness, lp.model, lp.effort)
-		lp.harness = lp.profile.Fallback.Harness
-		lp.model = lp.profile.Fallback.Model
+	reason := harness.Preflight(ctx, profile.Harness, profile.Model)
+	if reason != "" && !chosen && profile.Fallback != nil {
+		from := profile.String()
+		profile.Harness = profile.Fallback.Harness
+		profile.Model = profile.Fallback.Model
 		if !effortOverride {
-			lp.effort = lp.profile.Fallback.Effort
+			profile.Effort = profile.Fallback.Effort
 		}
-		to := fmt.Sprintf("%s/%s/%s", lp.harness, lp.model, lp.effort)
+		to := profile.String()
 		fallback = &fallbackRecord{
 			From:   from,
 			To:     to,
 			Reason: reason,
 		}
 		fmt.Fprintf(stderr, "[subagent] %s; falling back to %s\n", reason, to)
-		reason = harness.Preflight(ctx, lp.harness, lp.model)
+		reason = harness.Preflight(ctx, profile.Harness, profile.Model)
 	}
 	if reason != "" {
-		if lp.chosen && lp.profile.Fallback != nil {
+		if chosen && profile.Fallback != nil {
 			reason += " (chosen on the command line, not replaced by the fallback)"
 		}
 		return nil, fmt.Errorf("harness preflight failed: %s", reason)
@@ -401,51 +360,56 @@ func preflightWithFallback(ctx context.Context, stderr io.Writer, lp *launchProf
 	return fallback, nil
 }
 
-func launchIdentity(stage, axis, item string) (name, tag, reportName string) {
-	if stage != "" {
-		stageLabel := stage
-		if axis != "" {
-			stageLabel = stage + " " + axis
-		}
-		name = fmt.Sprintf("subagent-%s-%d", stage, os.Getpid())
-		tag = fmt.Sprintf("%s · %s · %s", name, item, stageLabel)
-		reportName = item + "-" + stage
-		if axis != "" {
-			reportName += "-" + axis
-		}
-		return name, tag, reportName
+func launchName(stage string) string {
+	if stage == "" {
+		stage = "adhoc"
 	}
-	name = fmt.Sprintf("subagent-adhoc-%d", os.Getpid())
-	tag = fmt.Sprintf("%s · %s", name, item)
-	reportName = item
-	return name, tag, reportName
+	return fmt.Sprintf("subagent-%s-%d", stage, os.Getpid())
 }
 
-func openAndRecord(ctx context.Context, rexClient *rex.Client, store *state.Store, stderr io.Writer, p openParams) (string, string, string, string, error) {
+func launchTag(rec state.Record) string {
+	if rec.Stage != "" {
+		return fmt.Sprintf("%s · %s · %s", rec.Name, rec.Item, stageLabel(rec.Stage, rec.Axis))
+	}
+	return fmt.Sprintf("%s · %s", rec.Name, rec.Item)
+}
+
+func reportBaseName(rec state.Record) string {
+	if rec.Stage == "" {
+		return rec.Item
+	}
+	name := rec.Item + "-" + rec.Stage
+	if rec.Axis != "" {
+		name += "-" + rec.Axis
+	}
+	return name
+}
+
+func openAndRecord(ctx context.Context, rexClient *rex.Client, store *state.Store, stderr io.Writer, rec *state.Record, profile catalog.Profile, role, skillsText, brief, mainDir, rexSession string) (string, error) {
 	release, err := state.LockLaunches()
 	if err != nil {
-		return "", "", "", "", err
+		return "", err
 	}
 	defer release()
 
-	reportPath, err := pickReportPath(store, filepath.Join(p.mainDir, ".agents", "reports"), p.reportName)
+	rec.Report, err = pickReportPath(store, filepath.Join(mainDir, ".agents", "reports"), reportBaseName(*rec))
 	if err != nil {
-		return "", "", "", "", err
+		return "", err
 	}
 
-	prompt := buildPrompt(p.profile.role, p.tag, p.skillsText, reportPath, p.manager, p.item, p.stage, p.axis, p.profile.rules, p.brief)
+	prompt := buildPrompt(*rec, role, skillsText, brief)
 
 	// Catch termination signals only while this function owns an unrecorded
 	// prompt file so stdin reads and lock waits keep OS default signal exit.
 	sigCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	if err := sigCtx.Err(); err != nil {
-		return "", "", "", "", err
+		return "", err
 	}
 
-	promptFile, err := os.CreateTemp("", p.name+".*")
+	promptFile, err := os.CreateTemp("", rec.Name+".*")
 	if err != nil {
-		return "", "", "", "", fmt.Errorf("create prompt file: %w", err)
+		return "", fmt.Errorf("create prompt file: %w", err)
 	}
 	promptPath := promptFile.Name()
 	keepPrompt := false
@@ -457,77 +421,66 @@ func openAndRecord(ctx context.Context, rexClient *rex.Client, store *state.Stor
 
 	if _, err := io.WriteString(promptFile, prompt+"\n"); err != nil {
 		_ = promptFile.Close()
-		return "", "", "", "", fmt.Errorf("write prompt file: %w", err)
+		return "", fmt.Errorf("write prompt file: %w", err)
 	}
 	if err := promptFile.Close(); err != nil {
-		return "", "", "", "", fmt.Errorf("close prompt file: %w", err)
+		return "", fmt.Errorf("close prompt file: %w", err)
 	}
 
-	agentCmd, err := harness.Command(p.profile.harness, p.profile.role, p.profile.model, p.profile.effort, p.cwd)
+	agentCmd, err := harness.Command(profile.Harness, role, profile.Model, profile.Effort, rec.CWD)
 	if err != nil {
-		return "", "", "", "", err
+		return "", err
 	}
 	shellBin := os.Getenv("SHELL")
 	if shellBin == "" {
 		shellBin = "/bin/sh"
 	}
 	launchCmd := make([]string, 0, 6+len(agentCmd))
-	launchCmd = append(launchCmd, shellBin, "-lc", childScript, p.name, promptPath, p.manager)
+	launchCmd = append(launchCmd, shellBin, "-lc", childScript, rec.Name, promptPath, rec.Caller)
 	launchCmd = append(launchCmd, agentCmd...)
 
 	if err := sigCtx.Err(); err != nil {
-		return "", "", "", "", err
+		return "", err
 	}
-	fmt.Fprintf(stderr, "[subagent] %s harness %s model %s effort %s\n", p.name, p.profile.harness, p.profile.model, p.profile.effort)
-	windowID, blockID, err := rexClient.WindowNew(sigCtx, "local", p.rexSession, p.name, p.cwd, launchCmd)
+	fmt.Fprintf(stderr, "[subagent] %s harness %s model %s effort %s\n", rec.Name, profile.Harness, profile.Model, profile.Effort)
+	rec.Window, rec.Block, err = rexClient.WindowNew(sigCtx, rec.Host, rexSession, rec.Name, rec.CWD, launchCmd)
 	if err != nil {
 		if errors.Is(err, rex.ErrWindowNewOutput) {
 			keepPrompt = true
-			return "", "", "", "", fmt.Errorf("%w (prompt file kept at %s)", err, promptPath)
+			return "", fmt.Errorf("%w (prompt file kept at %s)", err, promptPath)
 		}
-		return "", "", "", "", err
+		return "", err
 	}
 	keepPrompt = true
-	fmt.Fprintf(stderr, "[subagent] %s window %s block %s\n", p.name, windowID, blockID)
+	fmt.Fprintf(stderr, "[subagent] %s window %s block %s\n", rec.Name, rec.Window, rec.Block)
 
-	if writeErr := store.Write(state.Record{
-		Window: windowID,
-		Block:  blockID,
-		Name:   p.name,
-		Stage:  p.stage,
-		Axis:   p.axis,
-		Item:   p.item,
-		Caller: p.manager,
-		CWD:    p.cwd,
-		Host:   "local",
-		Report: reportPath,
-	}); writeErr != nil {
-		fmt.Fprintf(stderr, "[subagent] cannot record %s; close cannot reap it\n", windowID)
+	if writeErr := store.Write(*rec); writeErr != nil {
+		fmt.Fprintf(stderr, "[subagent] cannot record %s; close cannot reap it\n", rec.Window)
 	}
 
-	return windowID, blockID, reportPath, promptPath, nil
+	return promptPath, nil
 }
 
-func confirmStart(ctx context.Context, rexClient *rex.Client, store *state.Store, stderr io.Writer, name, windowID, blockID, promptPath string, timings launchTimings) error {
+func confirmStart(ctx context.Context, rexClient *rex.Client, store *state.Store, stderr io.Writer, rec state.Record, promptPath string, timings launchTimings) error {
 	alive := true
 	for poll := 0; poll < timings.startupPolls; poll++ {
-		if st, _ := rexClient.Alive(ctx, "local", blockID); st != rex.StatusRunning {
+		if st, _ := rexClient.Alive(ctx, rec.Host, rec.Block); st != rex.StatusRunning {
 			alive = false
 			break
 		}
 		time.Sleep(timings.pollInterval)
 	}
 	if alive {
-		if st, _ := rexClient.Alive(ctx, "local", blockID); st != rex.StatusRunning {
+		if st, _ := rexClient.Alive(ctx, rec.Host, rec.Block); st != rex.StatusRunning {
 			alive = false
 		}
 	}
 	if !alive {
 		_ = os.Remove(promptPath)
-		if tail := rexClient.CaptureTail(ctx, "local", blockID, 15); tail != "" {
+		if tail := rexClient.CaptureTail(ctx, rec.Host, rec.Block, 15); tail != "" {
 			fmt.Fprintln(stderr, tail)
 		}
-		return fmt.Errorf("agent start failed for %s; window %s is left open", name, windowID)
+		return fmt.Errorf("agent start failed for %s; window %s is left open", rec.Name, rec.Window)
 	}
 
 	for poll := 0; ; poll++ {
@@ -535,12 +488,12 @@ func confirmStart(ctx context.Context, rexClient *rex.Client, store *state.Store
 			break
 		}
 		if poll >= timings.briefPolls {
-			return fmt.Errorf("cannot confirm that %s read its brief; window %s is left open", name, windowID)
+			return fmt.Errorf("cannot confirm that %s read its brief; window %s is left open", rec.Name, rec.Window)
 		}
 		time.Sleep(timings.pollInterval)
 	}
 
-	_ = store.MarkBriefRead(windowID)
+	_ = store.MarkBriefRead(rec.Window)
 	return nil
 }
 
@@ -712,23 +665,28 @@ func pickReportPath(store *state.Store, reportDir, reportName string) (string, e
 	}
 }
 
-func buildPrompt(role, tag, skills, report, manager, item, stage, axis, rules, brief string) string {
+func buildPrompt(rec state.Record, role, skills, brief string) string {
 	var sendCmd strings.Builder
 	sendCmd.WriteString(`recado send "$RECADO_MANAGER" --kind complete`)
 	sendCmd.WriteString(" --meta ")
-	sendCmd.WriteString(shell.Quote("item=" + item))
-	if stage != "" {
+	sendCmd.WriteString(shell.Quote("item=" + rec.Item))
+	if rec.Stage != "" {
 		sendCmd.WriteString(" --meta ")
-		sendCmd.WriteString(shell.Quote("stage=" + stage))
+		sendCmd.WriteString(shell.Quote("stage=" + rec.Stage))
 	}
-	if axis != "" {
+	if rec.Axis != "" {
 		sendCmd.WriteString(" --meta ")
-		sendCmd.WriteString(shell.Quote("axis=" + axis))
+		sendCmd.WriteString(shell.Quote("axis=" + rec.Axis))
 	}
 	sendCmd.WriteString(" --meta ")
-	sendCmd.WriteString(shell.Quote("report=" + report))
+	sendCmd.WriteString(shell.Quote("report=" + rec.Report))
 
+	tag := launchTag(rec)
 	escapedTag := doubleQuoteEscape(tag)
+	rules := catalog.StageRules
+	if rec.Stage == "" {
+		rules = catalog.AdhocRules
+	}
 
 	var p strings.Builder
 	p.WriteString(role)
@@ -742,9 +700,9 @@ func buildPrompt(role, tag, skills, report, manager, item, stage, axis, rules, b
 		p.WriteString(skills)
 	}
 	p.WriteString("\nWrite your full report to ")
-	p.WriteString(report)
+	p.WriteString(rec.Report)
 	p.WriteString("; the completion report is one line pointing at it.\nReport through recado to ")
-	p.WriteString(manager)
+	p.WriteString(rec.Caller)
 	p.WriteString(" (`$RECADO_MANAGER` in your environment). Its send and ask commands below are the complete route. Ask if the reporting command fails.\nRun these exact commands to report and to ask (the address and tag are already filled in; never retype them):\n")
 	p.WriteString(sendCmd.String())
 	p.WriteString(` "[`)

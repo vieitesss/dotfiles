@@ -34,12 +34,17 @@ type Profile struct {
 	Fallback *Profile
 }
 
-// FallbackLabel returns "harness/model/effort" when a fallback exists, or "-".
+// String returns "harness/model/effort".
+func (p Profile) String() string {
+	return fmt.Sprintf("%s/%s/%s", p.Harness, p.Model, p.Effort)
+}
+
+// FallbackLabel returns the fallback profile's String() when a fallback exists, or "-".
 func (p Profile) FallbackLabel() string {
 	if p.Fallback == nil {
 		return "-"
 	}
-	return fmt.Sprintf("%s/%s/%s", p.Fallback.Harness, p.Fallback.Model, p.Fallback.Effort)
+	return p.Fallback.String()
 }
 
 // StageEntry describes one row of the Stage catalog (a Stage, or Stage + axis).
