@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"subagent/internal/recado"
 	"subagent/internal/rex"
 	"subagent/internal/shell"
 	"subagent/internal/ssh"
@@ -373,14 +374,8 @@ func (r *remoteTarget) PromptRead(ctx context.Context, promptPath string) bool {
 }
 
 func (r *remoteTarget) AfterBriefRead(ctx context.Context, rec state.Record) error {
-	cmd := exec.CommandContext(ctx, "recado", "send", "recado://"+rec.Host+"/"+rec.Name, "ack")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		line := util.FirstNonEmptyLine(string(out))
-		if line == "" {
-			line = err.Error()
-		}
-		return fmt.Errorf("relay ack failed: %s; remote window %s (%s) on %s is open", line, rec.Window, rec.Block, rec.Host)
+	if err := recado.Ack(ctx, "recado://"+rec.Host+"/"+rec.Name); err != nil {
+		return fmt.Errorf("relay ack failed: %s; remote window %s (%s) on %s is open", err, rec.Window, rec.Block, rec.Host)
 	}
 	return nil
 }

@@ -22,6 +22,7 @@ import (
 	"subagent/internal/harness"
 	"subagent/internal/placement"
 	"subagent/internal/poll"
+	"subagent/internal/recado"
 	"subagent/internal/remote"
 	"subagent/internal/rex"
 	"subagent/internal/shell"
@@ -184,7 +185,7 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	if err != nil {
 		return err
 	}
-	localMain := mainCheckout(localCWD)
+	localMain := mainCheckout(ctx, localCWD)
 
 	target := remote.Open(rec.Host, localCWD, localMain)
 	if err := target.ValidateLocal(stageEntry.Skills); err != nil {
@@ -200,10 +201,7 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	if err != nil {
 		return err
 	}
-	if _, err := exec.LookPath("recado"); err != nil {
-		return errors.New("recado is not on PATH; install it and run recado skill setup")
-	}
-	caller, err := recadoWhoami(ctx)
+	caller, err := recado.Whoami(ctx)
 	if err != nil {
 		return err
 	}
@@ -510,8 +508,8 @@ func resolvePhysicalDir(dir string) (string, error) {
 	return util.PhysicalDir(abs), nil
 }
 
-func mainCheckout(dir string) string {
-	out, err := exec.Command("git", "-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
+func mainCheckout(ctx context.Context, dir string) string {
+	out, err := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
 	if err != nil {
 		return ""
 	}
@@ -520,18 +518,6 @@ func mainCheckout(dir string) string {
 		return ""
 	}
 	return util.PhysicalDir(filepath.Dir(filepath.Clean(common)))
-}
-
-func recadoWhoami(ctx context.Context) (string, error) {
-	out, err := exec.CommandContext(ctx, "recado", "whoami").Output()
-	if err != nil {
-		return "", errors.New("recado whoami cannot identify the caller; run recado skill setup and restart the session")
-	}
-	manager := strings.TrimSpace(string(out))
-	if manager == "" {
-		return "", errors.New("recado whoami cannot identify the caller; run recado skill setup and restart the session")
-	}
-	return manager, nil
 }
 
 func pickReportPath(store *state.Store, reportDir, reportName string) (string, error) {

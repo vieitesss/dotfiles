@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"encoding/json"
 	"hash"
 	"hash/fnv"
 	"io/fs"
@@ -21,27 +20,6 @@ const HarnessErrorLines = 20
 var harnessErrorPattern = regexp.MustCompile(
 	`(?i)^[[:space:]]*(quota (has been exceeded|exceeded|exhausted)|do you trust (this folder|the files in this folder)|(error|api error)[: ].*(quota|rate.?limit|usage limit|insufficient_quota|overloaded|network error|fetch failed|econnreset|etimedout|server error|service unavailable|invalid api key|unauthori[sz]ed|forbidden))`,
 )
-
-type inboxResponse struct {
-	Messages []struct {
-		Envelope struct {
-			From string `json:"from"`
-			Kind string `json:"kind"`
-			Meta struct {
-				Report string `json:"report"`
-			} `json:"meta"`
-		} `json:"envelope"`
-	} `json:"messages"`
-}
-
-type agentsResponse struct {
-	Agents []struct {
-		ID      string `json:"id"`
-		Address string `json:"address"`
-		Name    string `json:"name"`
-		State   string `json:"state"`
-	} `json:"agents"`
-}
 
 // HarnessErrorLine returns the first matching harness error line within the last
 // HarnessErrorLines lines of screenText, or empty string when none matches.
@@ -101,72 +79,6 @@ func countEnvProblems(content string) int {
 		}
 	}
 	return count
-}
-
-// inboxCaller converts a recorded remote caller address to the local inbox
-// address recado accepts for --as.
-func inboxCaller(caller string) string {
-	rest, ok := strings.CutPrefix(caller, "recado+upstream://")
-	if !ok {
-		return caller
-	}
-	if _, id, ok := strings.Cut(rest, "/"); ok && id != "" {
-		return "recado://local/" + id
-	}
-	return caller
-}
-
-// QueryInboxComplete checks `recado inbox --peek --as <caller> --json` for a
-// completion message from name or referencing report without claiming messages.
-func QueryInboxComplete(ctx context.Context, caller, name, report string) bool {
-	out, err := exec.CommandContext(ctx, "recado", "inbox", "--peek", "--as", inboxCaller(caller), "--json").Output()
-	if err != nil || len(bytes.TrimSpace(out)) == 0 {
-		return false
-	}
-	return inboxComplete(out, name, report)
-}
-
-func inboxComplete(raw []byte, name, report string) bool {
-	var resp inboxResponse
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return false
-	}
-	for _, msg := range resp.Messages {
-		from := msg.Envelope.From
-		if from != name && !strings.HasSuffix(from, "/"+name) {
-			continue
-		}
-		if msg.Envelope.Kind == "complete" || (report != "" && msg.Envelope.Meta.Report == report) {
-			return true
-		}
-	}
-	return false
-}
-
-// QueryAgentIdle checks `recado agents --json` for whether name's state is "idle".
-func QueryAgentIdle(ctx context.Context, name, host string) bool {
-	args := []string{"agents", "--json"}
-	if host != "" && host != "local" {
-		args = append(args, "--machine", host)
-	}
-	out, err := exec.CommandContext(ctx, "recado", args...).Output()
-	if err != nil || len(bytes.TrimSpace(out)) == 0 {
-		return false
-	}
-	return agentIdle(out, name)
-}
-
-func agentIdle(raw []byte, name string) bool {
-	var resp agentsResponse
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return false
-	}
-	for _, a := range resp.Agents {
-		if (a.Name == name || a.ID == name || a.Address == name || strings.HasSuffix(a.Address, "/"+name)) && a.State == "idle" {
-			return true
-		}
-	}
-	return false
 }
 
 // WorktreeFingerprint returns a fingerprint of non-ignored paths and their

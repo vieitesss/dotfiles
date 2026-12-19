@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -112,15 +111,14 @@ func snapshotWindowWorktree(ctx context.Context, rexClient *rex.Client, rec stat
 }
 
 func worktreeBoundary(ctx context.Context, dir string) (boundary string, isMain bool) {
-	out, err := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--show-toplevel", "--path-format=absolute", "--git-common-dir").Output()
+	out, err := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--show-toplevel", "--path-format=absolute").Output()
 	if err != nil {
 		return dir, false
 	}
-	lines := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
-	if len(lines) != 2 || lines[0] == "" || lines[1] == "" {
+	boundary = util.PhysicalDir(strings.TrimRight(string(out), "\n"))
+	if boundary == "" {
 		return dir, false
 	}
-	boundary = util.PhysicalDir(lines[0])
-	main := util.PhysicalDir(filepath.Dir(lines[1]))
+	main := mainCheckout(ctx, dir)
 	return boundary, main != "" && boundary == main
 }

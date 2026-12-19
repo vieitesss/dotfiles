@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"subagent/internal/poll"
+	"subagent/internal/recado"
 	"subagent/internal/remote"
 	"subagent/internal/rex"
 	"subagent/internal/state"
@@ -200,9 +201,9 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 				obs.LastWorktreeFingerprint = wait.WorktreeFingerprint(ctx, rec.CWD)
 			}
 		} else {
-			obs.InboxComplete = wait.QueryInboxComplete(ctx, rec.Caller, rec.Name, rec.Report)
+			obs.InboxComplete = recado.Completed(ctx, rec.Caller, rec.Name, rec.Report)
 			if !obs.InboxComplete && obs.Process != rex.StatusExited {
-				obs.AgentIdle = wait.QueryAgentIdle(ctx, rec.Name, rec.Host)
+				obs.AgentIdle = recado.Idle(ctx, rec.Name, rec.Host)
 			}
 		}
 
