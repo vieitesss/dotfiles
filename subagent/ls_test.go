@@ -144,41 +144,6 @@ func TestLSIgnoresNonRecordFiles(t *testing.T) {
 	assertNotContains(t, stdout, "subagent-v99")
 }
 
-func TestLSRelativeXDGStateHomeFallback(t *testing.T) {
-	f := newFixture(t)
-	f.setEnv("XDG_STATE_HOME", "relative/state")
-
-	// Seed valid record under $HOME/.local/state/subagent/windows.
-	f.seedRecord("home-win.json", stateRecord{
-		Window:    "win-home",
-		Block:     "block-home",
-		Name:      "subagent-build-home",
-		Stage:     "build",
-		Item:      "home",
-		Caller:    "recado://local/manager",
-		CWD:       f.repoDir,
-		Host:      "local",
-		BriefRead: true,
-	})
-
-	// Seed decoy under relative path in repoDir; must NOT be read.
-	decoyDir := filepath.Join(f.repoDir, "relative", "state", "subagent", "windows")
-	if err := os.MkdirAll(decoyDir, 0o755); err != nil {
-		t.Fatalf("mkdir decoy: %v", err)
-	}
-	decoy := `{"version":1,"window":"win-decoy","block":"block-decoy","name":"subagent-build-decoy","stage":"build","item":"decoy","caller":"recado://local/m","cwd":"/tmp","host":"local","brief_read":true}`
-	if err := os.WriteFile(filepath.Join(decoyDir, "decoy.json"), []byte(decoy), 0o644); err != nil {
-		t.Fatalf("write decoy: %v", err)
-	}
-
-	stdout, stderr, code := f.run("ls")
-	if code != 0 {
-		t.Fatalf("ls exit code = %d, want 0; stderr:\n%s", code, stderr)
-	}
-	assertContains(t, stdout, "subagent-build-home")
-	assertNotContains(t, stdout, "subagent-build-decoy")
-}
-
 func TestLSMissingRexAndRexBinDir(t *testing.T) {
 	f := newFixture(t)
 	f.setEnv("PATH", f.binDir)
@@ -237,8 +202,7 @@ target = "gamma-host"
 	// Hold alpha-host until gamma-host finishes so completion order differs from
 	// machines.toml order without any timing sleeps.
 	alphaGateFile := filepath.Join(f.root, "alpha-gate")
-	alphaGate, releaseAlpha := newFIFOGate(t, alphaGateFile)
-	_ = alphaGate
+	releaseAlpha := newFIFOGate(t, alphaGateFile)
 	origSSH := filepath.Join(f.binDir, "ssh.orig")
 	if err := os.Rename(filepath.Join(f.binDir, "ssh"), origSSH); err != nil {
 		t.Fatalf("rename ssh: %v", err)

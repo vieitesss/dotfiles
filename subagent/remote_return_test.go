@@ -135,16 +135,7 @@ func TestWaitRemoteCopiesReportAndAsksHost(t *testing.T) {
 		resp := launchRemoteForReturn(t, rf, "widget")
 		rec := rf.onlyRecord()
 
-		type result struct {
-			stdout string
-			stderr string
-			code   int
-		}
-		done := make(chan result, 1)
-		go func() {
-			out, errOut, code := rf.run("wait", resp.Window, "--stall-seconds", "1")
-			done <- result{out, errOut, code}
-		}()
+		done := rf.runAsync("wait", resp.Window, "--stall-seconds", "1")
 
 		waitForCondition(t, "five remote polls past the stall window", func() bool {
 			select {
@@ -179,16 +170,7 @@ func TestWaitRemoteCopiesReportAndAsksHost(t *testing.T) {
 		rec := rf.onlyRecord()
 		writeRemoteReport(t, rec.RemoteReport, "partial\n")
 
-		type result struct {
-			stdout string
-			stderr string
-			code   int
-		}
-		done := make(chan result, 1)
-		go func() {
-			out, errOut, code := rf.run("wait", resp.Window)
-			done <- result{out, errOut, code}
-		}()
+		done := rf.runAsync("wait", resp.Window)
 
 		waitForCondition(t, "first partial report poll", func() bool {
 			data, err := os.ReadFile(resp.Report)
@@ -225,16 +207,7 @@ func TestWaitRemoteCopiesReportAndAsksHost(t *testing.T) {
 		rf.failRexServer("rpi")
 		rf.failSSHTarget("vieitesrpi")
 
-		type result struct {
-			stdout string
-			stderr string
-			code   int
-		}
-		done := make(chan result, 1)
-		go func() {
-			out, errOut, code := rf.run("wait", resp.Window)
-			done <- result{out, errOut, code}
-		}()
+		done := rf.runAsync("wait", resp.Window)
 
 		waitForCondition(t, "several unreachable host polls", func() bool {
 			return strings.Count(rf.readLog("rex.log"), "rpi block call -b "+resp.Block+" process") >= 2
@@ -296,16 +269,7 @@ func TestWaitRemoteCopiesReportAndAsksHost(t *testing.T) {
 		rec := rf.onlyRecord()
 		writeRemoteReport(t, rec.RemoteReport, "partial\n")
 
-		type result struct {
-			stdout string
-			stderr string
-			code   int
-		}
-		done := make(chan result, 1)
-		go func() {
-			out, errOut, code := rf.run("wait", resp.Window)
-			done <- result{out, errOut, code}
-		}()
+		done := rf.runAsync("wait", resp.Window)
 
 		waitForCondition(t, "partial local report", func() bool {
 			data, err := os.ReadFile(resp.Report)
@@ -314,7 +278,7 @@ func TestWaitRemoteCopiesReportAndAsksHost(t *testing.T) {
 		rf.failSSHTarget("vieitesrpi")
 		rf.setRexProcessBlock(resp.Block, `{"last_exit":0}`)
 
-		var res result
+		var res runResult
 		select {
 		case res = <-done:
 		case <-time.After(testWaitTimeout):
@@ -346,16 +310,7 @@ func TestWaitRemoteCopiesReportAndAsksHost(t *testing.T) {
 		rec := rf.onlyRecord()
 		writeRemoteReport(t, rec.RemoteReport, "partial\n")
 
-		type result struct {
-			stdout string
-			stderr string
-			code   int
-		}
-		done := make(chan result, 1)
-		go func() {
-			out, errOut, code := rf.run("wait", resp.Window)
-			done <- result{out, errOut, code}
-		}()
+		done := rf.runAsync("wait", resp.Window)
 		waitForCondition(t, "partial local report", func() bool {
 			data, err := os.ReadFile(resp.Report)
 			return err == nil && string(data) == "partial\n"
@@ -381,7 +336,7 @@ func TestWaitRemoteCopiesReportAndAsksHost(t *testing.T) {
 		}
 		writeRemoteReport(t, rec.RemoteReport, "partial\ncomplete\n")
 
-		var res result
+		var res runResult
 		select {
 		case res = <-done:
 		case <-time.After(testWaitTimeout):
@@ -429,17 +384,8 @@ func TestWaitRemoteCopyFailureEndsWait(t *testing.T) {
 		rf.setRexProcessBlock("blk-copy-fail", `{"last_exit":null}`)
 		rf.failSSHTarget("vieitesrpi")
 
-		type result struct {
-			stdout string
-			stderr string
-			code   int
-		}
-		done := make(chan result, 1)
-		go func() {
-			out, errOut, code := rf.run("wait", "win-copy-fail")
-			done <- result{out, errOut, code}
-		}()
-		var res result
+		done := rf.runAsync("wait", "win-copy-fail")
+		var res runResult
 		select {
 		case res = <-done:
 		case <-time.After(testWaitTimeout):
@@ -481,17 +427,8 @@ func TestWaitRemoteCopyFailureEndsWait(t *testing.T) {
 		})
 		rf.setRexProcessBlock("blk-unwritable", `{"last_exit":null}`)
 
-		type result struct {
-			stdout string
-			stderr string
-			code   int
-		}
-		done := make(chan result, 1)
-		go func() {
-			out, errOut, code := rf.run("wait", "win-unwritable")
-			done <- result{out, errOut, code}
-		}()
-		var res result
+		done := rf.runAsync("wait", "win-unwritable")
+		var res runResult
 		select {
 		case res = <-done:
 		case <-time.After(testWaitTimeout):
@@ -563,9 +500,7 @@ func TestWaitSignalStopsReportCopy(t *testing.T) {
 			var out bytes.Buffer
 			cmd.Stdout = &out
 			cmd.Stderr = &out
-			if err := cmd.Start(); err != nil {
-				t.Fatalf("start wait: %v", err)
-			}
+			proc := startCmd(t, cmd)
 			pid := waitForPIDFile(t, pidPath)
 			registerPIDCleanup(t, pid)
 			if tc.group {
@@ -575,17 +510,8 @@ func TestWaitSignalStopsReportCopy(t *testing.T) {
 			} else if err := cmd.Process.Signal(tc.sig); err != nil {
 				t.Fatalf("signal wait: %v", err)
 			}
-			done := make(chan error, 1)
-			go func() { done <- cmd.Wait() }()
-			select {
-			case err := <-done:
-				if err == nil {
-					t.Fatalf("expected wait to stop after %s; output:\n%s", tc.name, out.String())
-				}
-			case <-time.After(testWaitTimeout):
-				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-				<-done
-				t.Fatalf("wait did not stop after %s; output:\n%s", tc.name, out.String())
+			if err := proc.wait(); err == nil {
+				t.Fatalf("expected wait to stop after %s; output:\n%s", tc.name, out.String())
 			}
 			waitForCondition(t, "copy ssh stopped", func() bool {
 				return !pidAlive(pid)
@@ -649,9 +575,7 @@ func TestFetchSignalStopsReportCopy(t *testing.T) {
 			var out bytes.Buffer
 			cmd.Stdout = &out
 			cmd.Stderr = &out
-			if err := cmd.Start(); err != nil {
-				t.Fatalf("start fetch: %v", err)
-			}
+			proc := startCmd(t, cmd)
 			pid := waitForPIDFile(t, pidPath)
 			registerPIDCleanup(t, pid)
 			if tc.group {
@@ -661,17 +585,8 @@ func TestFetchSignalStopsReportCopy(t *testing.T) {
 			} else if err := cmd.Process.Signal(tc.sig); err != nil {
 				t.Fatalf("signal fetch: %v", err)
 			}
-			done := make(chan error, 1)
-			go func() { done <- cmd.Wait() }()
-			select {
-			case err := <-done:
-				if err == nil {
-					t.Fatalf("expected fetch to stop after %s; output:\n%s", tc.name, out.String())
-				}
-			case <-time.After(testWaitTimeout):
-				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-				<-done
-				t.Fatalf("fetch did not stop after %s; output:\n%s", tc.name, out.String())
+			if err := proc.wait(); err == nil {
+				t.Fatalf("expected fetch to stop after %s; output:\n%s", tc.name, out.String())
 			}
 			waitForCondition(t, "fetch report ssh stopped", func() bool {
 				return !pidAlive(pid)
@@ -705,7 +620,7 @@ func TestFetchIgnoredSignalsDoNotStopFetch(t *testing.T) {
 			rec := rf.onlyRecord()
 			writeRemoteReport(t, rec.RemoteReport, "Done.\n")
 
-			_, releaseGate := newFIFOGate(t, filepath.Join(rf.root, "copy-gate"))
+			releaseGate := newFIFOGate(t, filepath.Join(rf.root, "copy-gate"))
 			sshPath := filepath.Join(rf.binDir, "ssh")
 			orig, err := os.ReadFile(sshPath)
 			if err != nil {
@@ -727,42 +642,20 @@ esac
 			var stdout, stderr bytes.Buffer
 			cmd.Stdout = &stdout
 			cmd.Stderr = &stderr
-			if err := cmd.Start(); err != nil {
-				t.Fatalf("start fetch: %v", err)
-			}
-			waitDone := make(chan error, 1)
-			go func() { waitDone <- cmd.Wait() }()
-			waited := false
-			t.Cleanup(func() {
-				if !waited {
-					_ = cmd.Process.Kill()
-					releaseGate()
-					select {
-					case <-waitDone:
-					case <-time.After(testWaitTimeout):
-					}
-				}
-			})
+			proc := startCmd(t, cmd, releaseGate)
 			pid := waitForPIDFile(t, filepath.Join(rf.root, "ignored-copy.pid"))
 			registerPIDCleanup(t, pid)
 			if err := cmd.Process.Signal(tc.sig); err != nil {
 				t.Fatalf("send %s: %v", tc.name, err)
 			}
 			select {
-			case err := <-waitDone:
-				waited = true
-				t.Fatalf("fetch exited after ignored %s: %v\nstderr:\n%s", tc.name, err, stderr.String())
+			case <-proc.done:
+				t.Fatalf("fetch exited after ignored %s: %v\nstderr:\n%s", tc.name, proc.err, stderr.String())
 			case <-time.After(time.Second):
 			}
 			releaseGate()
-			select {
-			case err := <-waitDone:
-				waited = true
-				if err != nil {
-					t.Fatalf("fetch failed after ignored %s: %v\nstderr:\n%s", tc.name, err, stderr.String())
-				}
-			case <-time.After(testWaitTimeout):
-				t.Fatalf("fetch did not finish after ignored %s", tc.name)
+			if err := proc.wait(); err != nil {
+				t.Fatalf("fetch failed after ignored %s: %v\nstderr:\n%s", tc.name, err, stderr.String())
 			}
 			data, err := os.ReadFile(rec.Report)
 			if err != nil {
@@ -777,15 +670,6 @@ esac
 
 func remoteRepoPath(rf *remoteFixture) string {
 	return filepath.Join(rf.remoteHome, "work")
-}
-
-func gitOutput(t *testing.T, repo string, args ...string) string {
-	t.Helper()
-	out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput()
-	if err != nil {
-		t.Fatalf("git -C %s %v: %v\n%s", repo, args, err, out)
-	}
-	return strings.TrimSpace(string(out))
 }
 
 func commitRemoteFile(t *testing.T, wt, name, content string) string {

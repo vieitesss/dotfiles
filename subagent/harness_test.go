@@ -118,7 +118,7 @@ func waitForCondition(t *testing.T, desc string, cond func() bool) {
 // path first: a stub that already opened the FIFO receives the newline, while
 // one that has not reached the read yet fails its redirection instead of
 // blocking forever.
-func newFIFOGate(t *testing.T, path string) (*os.File, func()) {
+func newFIFOGate(t *testing.T, path string) func() {
 	t.Helper()
 	if err := syscall.Mkfifo(path, 0o600); err != nil {
 		t.Fatalf("mkfifo %s: %v", path, err)
@@ -136,7 +136,7 @@ func newFIFOGate(t *testing.T, path string) (*os.File, func()) {
 		})
 	}
 	t.Cleanup(release)
-	return f, release
+	return release
 }
 
 type lineWatcher struct {
@@ -480,27 +480,26 @@ case "$sub" in
                         exit 1
                     }
                 fi
-                while ! mkdir "$FIXTURE_DIR/rex-stub.lock" 2>/dev/null; do :; done
                 n=1
-                if [ -f "$FIXTURE_DIR/rex-window-seq" ]; then
-                    n=$(($(cat "$FIXTURE_DIR/rex-window-seq") + 1))
-                fi
-                printf '%s\n' "$n" > "$FIXTURE_DIR/rex-window-seq"
-                printf '%s\twin-%s\n' "$label" "$n" >> "$FIXTURE_DIR/rex-windowlist-$server"
-                printf '{"windows":[' > "$FIXTURE_DIR/rex-windows-$server.json"
-                first=1
-                while IFS="$(printf '\t')" read -r w_label w_id; do
-                    [ -n "${w_id:-}" ] || continue
-                    [ "$first" -eq 1 ] || printf ',' >> "$FIXTURE_DIR/rex-windows-$server.json"
-                    first=0
-                    printf '{"label":"%s","window_id":"%s"}' "$w_label" "$w_id" >> "$FIXTURE_DIR/rex-windows-$server.json"
-                done < "$FIXTURE_DIR/rex-windowlist-$server"
-                printf ']}\n' >> "$FIXTURE_DIR/rex-windows-$server.json"
-                rmdir "$FIXTURE_DIR/rex-stub.lock"
+                while ! mkdir "$FIXTURE_DIR/win-$n" 2>/dev/null; do
+                    n=$((n + 1))
+                done
+                out="$FIXTURE_DIR/rex-window-$server-$n.json"
+                printf '{"label":"%s","window_id":"win-%s"}' "$label" "$n" > "$out.tmp"
+                mv "$out.tmp" "$out"
                 printf '{"window_id":"win-%s","block_ids":["blk-%s"]}\n' "$n" "$n"
                 ;;
             *)
-                if [ -f "$FIXTURE_DIR/rex-windows-$server.json" ]; then
+                found=0
+                for f in "$FIXTURE_DIR"/rex-window-"$server"-*.json; do
+                    [ -f "$f" ] || continue
+                    [ "$found" -eq 0 ] && printf '{"windows":[' || printf ','
+                    found=1
+                    cat "$f"
+                done
+                if [ "$found" -eq 1 ]; then
+                    printf ']}\n'
+                elif [ -f "$FIXTURE_DIR/rex-windows-$server.json" ]; then
                     cat "$FIXTURE_DIR/rex-windows-$server.json"
                 else
                     printf '{"windows":[]}\n'
@@ -1107,4 +1106,127 @@ func assertNotContains(t *testing.T, got, unwanted string) {
 	if strings.Contains(got, unwanted) {
 		t.Fatalf("expected output NOT to contain %q, got:\n%s", unwanted, got)
 	}
+}
+
+type runResult struct {
+	stdout string
+	stderr string
+	code   int
+}
+
+func (f *fixture) runAsync(args ...string) <-chan runResult {
+	return f.runAsyncWith("", args...)
+}
+
+func (f *fixture) runWithStdinAsync(stdin string, args ...string) <-chan runResult {
+	return f.runAsyncWith(stdin, args...)
+}
+
+func (f *fixture) runAsyncWith(stdin string, args ...string) <-chan runResult {
+	done := make(chan runResult, 1)
+	go func() {
+		out, errOut, code := f.runWithStdin(stdin, args...)
+		done <- runResult{out, errOut, code}
+	}()
+	return done
+}
+
+type runningCmd struct {
+	t    *testing.T
+	cmd  *exec.Cmd
+	done chan struct{}
+	err  error
+}
+
+func startCmd(t *testing.T, cmd *exec.Cmd, releases ...func()) *runningCmd {
+	t.Helper()
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start %v: %v", cmd.Args, err)
+	}
+	p := &runningCmd{t: t, cmd: cmd, done: make(chan struct{})}
+	go func() {
+		p.err = cmd.Wait()
+		close(p.done)
+	}()
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		for _, release := range releases {
+			release()
+		}
+		<-p.done
+	})
+	return p
+}
+
+func (p *runningCmd) wait() error {
+	p.t.Helper()
+	select {
+	case <-p.done:
+		return p.err
+	case <-time.After(testWaitTimeout):
+		p.t.Fatalf("%v did not exit within %s", p.cmd.Args, testWaitTimeout)
+		return nil
+	}
+}
+
+func (p *runningCmd) signal(sig os.Signal) error {
+	p.t.Helper()
+	if err := p.cmd.Process.Signal(sig); err != nil {
+		p.t.Fatalf("send %s: %v", sig, err)
+	}
+	return p.wait()
+}
+
+func holdLaunchLock(t *testing.T, stateDir string) func() {
+	t.Helper()
+	lockPath := filepath.Join(stateDir, "subagent", "launch.lock")
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
+		t.Fatalf("mkdir lock dir: %v", err)
+	}
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		t.Fatalf("open lock file: %v", err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatalf("flock: %v", err)
+	}
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+			_ = f.Close()
+		})
+	}
+	t.Cleanup(release)
+	return release
+}
+
+func wrapRecado(t *testing.T, f *fixture, body string) {
+	t.Helper()
+	path := filepath.Join(f.binDir, "recado")
+	orig := path + ".orig"
+	if err := os.Rename(path, orig); err != nil {
+		t.Fatalf("rename recado stub: %v", err)
+	}
+	writeExe(t, path, "#!/bin/sh\nset -eu\n"+body+"\nexec \""+orig+"\" \"$@\"\n")
+}
+
+func gitOutput(t *testing.T, repo string, args ...string) string {
+	t.Helper()
+	out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("git -C %s %v: %v\n%s", repo, args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func gitOutputWithEnv(t *testing.T, repo string, env []string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+	cmd.Env = append(os.Environ(), env...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git -C %s %v: %v\n%s", repo, args, err, out)
+	}
+	return strings.TrimSpace(string(out))
 }

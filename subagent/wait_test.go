@@ -73,62 +73,8 @@ func seedWaitRecordInDir(t *testing.T, f *fixture, item, worktree string) (windo
 
 func makeInboxJSON(t *testing.T, from, kind, report string) string {
 	t.Helper()
-	payload := struct {
-		Messages []struct {
-			ID       string `json:"id"`
-			Short    string `json:"short"`
-			State    string `json:"state"`
-			Text     string `json:"text"`
-			Envelope struct {
-				V       int               `json:"v"`
-				ID      string            `json:"id"`
-				TS      string            `json:"ts"`
-				From    string            `json:"from"`
-				To      string            `json:"to"`
-				Kind    string            `json:"kind"`
-				Body    string            `json:"body"`
-				ReplyTo string            `json:"reply_to"`
-				Meta    map[string]string `json:"meta"`
-			} `json:"envelope"`
-		} `json:"messages"`
-	}{}
-	msg := struct {
-		ID       string `json:"id"`
-		Short    string `json:"short"`
-		State    string `json:"state"`
-		Text     string `json:"text"`
-		Envelope struct {
-			V       int               `json:"v"`
-			ID      string            `json:"id"`
-			TS      string            `json:"ts"`
-			From    string            `json:"from"`
-			To      string            `json:"to"`
-			Kind    string            `json:"kind"`
-			Body    string            `json:"body"`
-			ReplyTo string            `json:"reply_to"`
-			Meta    map[string]string `json:"meta"`
-		} `json:"envelope"`
-	}{
-		ID:    "01MA0000000000000000000001",
-		Short: "0001",
-		State: "stored",
-		Text:  "[recado] from " + from,
-	}
-	msg.Envelope.V = 1
-	msg.Envelope.ID = msg.ID
-	msg.Envelope.TS = "2026-12-19T12:00:00Z"
-	msg.Envelope.From = from
-	msg.Envelope.To = "recado://local/manager"
-	msg.Envelope.Kind = kind
-	msg.Envelope.Body = "TASK COMPLETE"
-	msg.Envelope.Meta = map[string]string{"report": report}
-	payload.Messages = append(payload.Messages, msg)
-
-	data, err := json.Marshal(payload)
-	if err != nil {
-		t.Fatalf("marshal inbox payload: %v", err)
-	}
-	return string(data)
+	return fmt.Sprintf(`{"messages":[{"id":"01MA0000000000000000000001","short":"0001","state":"stored","text":%q,"envelope":{"v":1,"id":"01MA0000000000000000000001","ts":"2026-12-19T12:00:00Z","from":%q,"to":"recado://local/manager","kind":%q,"body":"TASK COMPLETE","meta":{"report":%q}}}]}`,
+		"[recado] from "+from, from, kind, report)
 }
 
 func wrapRexOnBlock(t *testing.T, f *fixture, body string) {
@@ -345,16 +291,11 @@ func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 		// Sequence agents calls: idle, then busy while sleeping past the idle
 		// timeout, then idle again. A fresh idle window needs at least two idle
 		// observations; stale idle time would return on the first one.
-		orig := filepath.Join(f.binDir, "recado.orig")
-		if err := os.Rename(filepath.Join(f.binDir, "recado"), orig); err != nil {
-			t.Fatal(err)
-		}
 		counter := filepath.Join(f.root, "idle-agent-calls")
 		busyStarted := filepath.Join(f.root, "idle-busy-started")
-		writeExe(t, filepath.Join(f.binDir, "recado"), fmt.Sprintf(`#!/bin/sh
-set -eu
-printf '%%s\n' "$*" >> "$FIXTURE_DIR/recado.log"
+		wrapRecado(t, f, fmt.Sprintf(`
 if [ "${1:-}" = agents ]; then
+    printf '%%s\n' "$*" >> "$FIXTURE_DIR/recado.log"
     calls=1
     [ -f %q ] && calls=$(($(cat %q) + 1))
     printf '%%s\n' "$calls" > %q
@@ -372,27 +313,16 @@ if [ "${1:-}" = agents ]; then
             ;;
     esac
     exit 0
-fi
-exec %q "$@"
-`, counter, counter, counter, name, name, name, busyStarted, name, name, name, name, name, name, orig))
+fi`, counter, counter, counter, name, name, name, busyStarted, name, name, name, name, name, name))
 
-		type result struct {
-			stdout string
-			stderr string
-			code   int
-		}
-		done := make(chan result, 1)
-		go func() {
-			out, errOut, code := f.run("wait", window, "--idle-seconds", "1")
-			done <- result{out, errOut, code}
-		}()
+		done := f.runAsync("wait", window, "--idle-seconds", "1")
 
 		waitForCondition(t, "busy agents call to start", func() bool {
 			_, err := os.Stat(busyStarted)
 			return err == nil
 		})
 
-		var res result
+		var res runResult
 		select {
 		case res = <-done:
 		case <-time.After(testWaitTimeout):
@@ -651,16 +581,7 @@ func TestWaitRexFailuresAndRecovery(t *testing.T) {
 		f.writeFixtureFile("rex-block-fail-once", "1")
 		f.writeFixtureFile("rex-alive-polls", "2\n")
 
-		type result struct {
-			stdout string
-			stderr string
-			code   int
-		}
-		done := make(chan result, 1)
-		go func() {
-			out, errOut, code := f.run("wait", window)
-			done <- result{out, errOut, code}
-		}()
+		done := f.runAsync("wait", window)
 
 		waitForCondition(t, "at least 2 block calls in rex.log", func() bool {
 			return strings.Count(f.readLog("rex.log"), "block call -b "+block+" process") >= 2
@@ -688,16 +609,7 @@ func TestWaitRexFailuresAndRecovery(t *testing.T) {
 		f.writeFixtureFile("rex-block-fail-once", "1")
 		f.setRexProcessBlock(block, `{"last_exit":null}`)
 
-		type result struct {
-			stdout string
-			stderr string
-			code   int
-		}
-		done := make(chan result, 1)
-		go func() {
-			out, errOut, code := f.run("wait", window)
-			done <- result{out, errOut, code}
-		}()
+		done := f.runAsync("wait", window)
 
 		waitForCondition(t, "at least 3 block calls after failed call", func() bool {
 			return strings.Count(f.readLog("rex.log"), "block call -b "+block+" process") >= 3
@@ -823,17 +735,8 @@ func TestWaitStallDetectionGitignoreAndTrackedFiles(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(f.repoDir, "tracked.txt"), []byte("hello\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if out, err := exec.Command("git", "-C", f.repoDir, "add", ".gitignore", "tracked.txt").CombinedOutput(); err != nil {
-			t.Fatalf("git add: %v\n%s", err, out)
-		}
-		if out, err := exec.Command(
-			"git", "-C", f.repoDir,
-			"-c", "user.email=subagent@test",
-			"-c", "user.name=subagent",
-			"commit", "-q", "-m", "add tracked and gitignore",
-		).CombinedOutput(); err != nil {
-			t.Fatalf("git commit: %v\n%s", err, out)
-		}
+		gitOutput(t, f.repoDir, "add", ".gitignore", "tracked.txt")
+		gitOutput(t, f.repoDir, "-c", "user.email=subagent@test", "-c", "user.name=subagent", "commit", "-q", "-m", "add tracked and gitignore")
 		if err := os.MkdirAll(filepath.Join(f.repoDir, "ignored_dir"), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -875,20 +778,9 @@ printf 'tick\n' >> %q`, ignoredPath, ignoredDirFile, nmFile, gitStamp))
 		if err := os.WriteFile(forcedPath, []byte("init\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if out, err := exec.Command("git", "-C", f.repoDir, "add", ".gitignore").CombinedOutput(); err != nil {
-			t.Fatalf("git add .gitignore: %v\n%s", err, out)
-		}
-		if out, err := exec.Command("git", "-C", f.repoDir, "add", "-f", "forced.log").CombinedOutput(); err != nil {
-			t.Fatalf("git add -f forced.log: %v\n%s", err, out)
-		}
-		if out, err := exec.Command(
-			"git", "-C", f.repoDir,
-			"-c", "user.email=subagent@test",
-			"-c", "user.name=subagent",
-			"commit", "-q", "-m", "add forced file",
-		).CombinedOutput(); err != nil {
-			t.Fatalf("git commit: %v\n%s", err, out)
-		}
+		gitOutput(t, f.repoDir, "add", ".gitignore")
+		gitOutput(t, f.repoDir, "add", "-f", "forced.log")
+		gitOutput(t, f.repoDir, "-c", "user.email=subagent@test", "-c", "user.name=subagent", "commit", "-q", "-m", "add forced file")
 
 		window, block, _, report := seedWaitRecord(t, f, "stallforced")
 
@@ -947,33 +839,14 @@ rm -f %q`, gitFile, nmFile, ephemeralFile, ephemeralFile))
 		if err := os.MkdirAll(sub, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if out, err := exec.Command("git", "-C", sub, "init", "-q").CombinedOutput(); err != nil {
-			t.Fatalf("init submodule source: %v\n%s", err, out)
-		}
-		if out, err := exec.Command(
-			"git", "-C", sub,
-			"-c", "user.email=subagent@test",
-			"-c", "user.name=subagent",
-			"commit", "-q", "--allow-empty", "-m", "sub",
-		).CombinedOutput(); err != nil {
-			t.Fatalf("commit submodule source: %v\n%s", err, out)
-		}
-		if out, err := exec.Command(
-			"git", "-C", f.repoDir,
-			"-c", "user.email=subagent@test",
-			"-c", "user.name=subagent",
-			"-c", "protocol.file.allow=always",
-			"submodule", "--quiet", "add", sub, "mod",
-		).CombinedOutput(); err != nil {
-			t.Fatalf("add submodule: %v\n%s", err, out)
-		}
+		gitOutput(t, sub, "init", "-q")
+		gitOutput(t, sub, "-c", "user.email=subagent@test", "-c", "user.name=subagent", "commit", "-q", "--allow-empty", "-m", "sub")
+		gitOutput(t, f.repoDir, "-c", "user.email=subagent@test", "-c", "user.name=subagent", "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", sub, "mod")
 		nested := filepath.Join(f.repoDir, "mod", "nested")
 		if err := os.MkdirAll(nested, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if out, err := exec.Command("git", "-C", nested, "init", "-q").CombinedOutput(); err != nil {
-			t.Fatalf("init nested repo: %v\n%s", err, out)
-		}
+		gitOutput(t, nested, "init", "-q")
 		work := filepath.Join(nested, "work.txt")
 		if err := os.WriteFile(work, []byte("init\n"), 0o644); err != nil {
 			t.Fatal(err)
@@ -1007,17 +880,8 @@ rm -f %q`, gitFile, nmFile, ephemeralFile, ephemeralFile))
 		if err := os.WriteFile(tracked, []byte("init\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if out, err := exec.Command("git", "-C", f.repoDir, "add", "tracked.txt").CombinedOutput(); err != nil {
-			t.Fatalf("git add: %v\n%s", err, out)
-		}
-		if out, err := exec.Command(
-			"git", "-C", f.repoDir,
-			"-c", "user.email=subagent@test",
-			"-c", "user.name=subagent",
-			"commit", "-q", "-m", "add tracked",
-		).CombinedOutput(); err != nil {
-			t.Fatalf("git commit: %v\n%s", err, out)
-		}
+		gitOutput(t, f.repoDir, "add", "tracked.txt")
+		gitOutput(t, f.repoDir, "-c", "user.email=subagent@test", "-c", "user.name=subagent", "commit", "-q", "-m", "add tracked")
 		window, block, _, report := seedWaitRecord(t, f, "stallrestart")
 		procFile := filepath.Join(f.root, "rex-process-"+block+".json")
 		wrapStallRestartOnSecondPoll(t, f, tracked, report, procFile)
@@ -1036,16 +900,7 @@ rm -f %q`, gitFile, nmFile, ephemeralFile, ephemeralFile))
 		window, block, _, report := seedWaitRecord(t, f, "stalloff")
 		f.writeFixtureFile("rex-alive-polls", "3\n")
 
-		type result struct {
-			stdout string
-			stderr string
-			code   int
-		}
-		done := make(chan result, 1)
-		go func() {
-			out, errOut, code := f.run("wait", window, "--stall-seconds", "0")
-			done <- result{out, errOut, code}
-		}()
+		done := f.runAsync("wait", window, "--stall-seconds", "0")
 
 		waitForCondition(t, "2 block calls", func() bool {
 			return strings.Count(f.readLog("rex.log"), "block call -b "+block+" process") >= 2
@@ -1216,21 +1071,7 @@ func TestWaitIgnoredSignalsDoNotStopWait(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			cmd.Stdout = &stdout
 			cmd.Stderr = &stderr
-			if err := cmd.Start(); err != nil {
-				t.Fatalf("start wait: %v", err)
-			}
-			waitDone := make(chan error, 1)
-			go func() { waitDone <- cmd.Wait() }()
-			waited := false
-			t.Cleanup(func() {
-				if !waited {
-					_ = cmd.Process.Kill()
-					select {
-					case <-waitDone:
-					case <-time.After(testWaitTimeout):
-					}
-				}
-			})
+			proc := startCmd(t, cmd)
 			waitForCondition(t, "wait to poll rex", func() bool {
 				return strings.Contains(f.readLog("rex.log"), "block call -b "+block+" process")
 			})
@@ -1238,23 +1079,16 @@ func TestWaitIgnoredSignalsDoNotStopWait(t *testing.T) {
 				t.Fatalf("send %s: %v", tc.name, err)
 			}
 			select {
-			case err := <-waitDone:
-				waited = true
-				t.Fatalf("wait exited after ignored %s: %v\nstderr:\n%s", tc.name, err, stderr.String())
+			case <-proc.done:
+				t.Fatalf("wait exited after ignored %s: %v\nstderr:\n%s", tc.name, proc.err, stderr.String())
 			case <-time.After(time.Second):
 			}
 			if err := os.WriteFile(report, []byte("Summary\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			f.setRexProcessBlock(block, `{"last_exit":0}`)
-			select {
-			case err := <-waitDone:
-				waited = true
-				if err != nil {
-					t.Fatalf("wait failed after ignored %s: %v\nstderr:\n%s", tc.name, err, stderr.String())
-				}
-			case <-time.After(testWaitTimeout):
-				t.Fatalf("wait did not finish after ignored %s", tc.name)
+			if err := proc.wait(); err != nil {
+				t.Fatalf("wait failed after ignored %s: %v\nstderr:\n%s", tc.name, err, stderr.String())
 			}
 			if got := parseWaitJSON(t, stdout.String()); got.Reason != "exited" {
 				t.Fatalf("reason = %q, want exited", got.Reason)

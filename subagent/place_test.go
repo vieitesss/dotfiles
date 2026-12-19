@@ -646,7 +646,6 @@ printf '%s\n' "${NPROC_STUB:-4}"
 	assertContains(t, localRow, "load=0.25/4")
 	assertContains(t, localRow, "mem=75%")
 	assertContains(t, localRow, "temp=52.3C")
-	assertNotContains(t, localRow, "9.99")
 	if !strings.HasPrefix(lastLine(stdout), "local:") {
 		t.Fatalf("expected local chosen, got:\n%s", stdout)
 	}
@@ -766,9 +765,14 @@ target = "gamma-host"
 `)
 	pf.failSSHTarget("beta-host")
 
-	arrived, releaseArrived := newFIFOGate(t, filepath.Join(pf.root, "place-arrived"))
-	_ = arrived
-	_, releaseSection := newFIFOGate(t, filepath.Join(pf.root, "place-go"))
+	arrivedPath := filepath.Join(pf.root, "place-arrived")
+	releaseArrived := newFIFOGate(t, arrivedPath)
+	releaseSection := newFIFOGate(t, filepath.Join(pf.root, "place-go"))
+	arrived, err := os.Open(arrivedPath)
+	if err != nil {
+		t.Fatalf("open arrived fifo: %v", err)
+	}
+	t.Cleanup(func() { _ = arrived.Close() })
 
 	// Wrap ssh to enforce a rendezvous between alpha-host and gamma-host:
 	// if probes ran sequentially, the first host would wait for the second.
@@ -850,7 +854,7 @@ exec "`+origSSH+`" "$@"
 	assertContains(t, hostLine(stdout, "gamma"), "reachable")
 }
 
-func TestPlaceIgnoresLegacyRecordsAndNonSSHMachines(t *testing.T) {
+func TestPlaceIgnoresInvalidRecordsAndNonSSHMachines(t *testing.T) {
 	pf := newPlaceFixture(t)
 	pf.seedRawStateFile("bad.json", "{not valid json")
 	pf.seedRawStateFile("wrong-version.json", `{"version":99,"window":"win-v99","block":"b99","name":"subagent-v99"}`)

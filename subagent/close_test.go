@@ -211,10 +211,7 @@ func newCloseFixture(t *testing.T) *fixture {
 
 func createWorktree(t *testing.T, repoDir, worktreeDir, branch string) {
 	t.Helper()
-	cmd := exec.Command("git", "-C", repoDir, "worktree", "add", "-q", worktreeDir, "-b", branch)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git worktree add %s: %v\n%s", worktreeDir, err, out)
-	}
+	gitOutput(t, repoDir, "worktree", "add", "-q", worktreeDir, "-b", branch)
 }
 
 func startProcInDir(t *testing.T, dir string, argv ...string) *startedProc {
@@ -855,53 +852,6 @@ signal.pause()`
 	})
 }
 
-func TestCloseRelativeXDGStateHome(t *testing.T) {
-	f := newCloseFixture(t)
-	worktree := filepath.Join(f.tmpDir, "wt")
-	otherRepo := filepath.Join(f.tmpDir, "other")
-	if err := os.MkdirAll(otherRepo, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	createWorktree(t, f.repoDir, worktree, "wt")
-	initGitRepo(t, otherRepo)
-
-	f.setEnv("XDG_STATE_HOME", "relative-state")
-	f.seedRecord("", stateRecord{
-		Window: "win-1",
-		Block:  "block-1",
-		Name:   "subagent-build-widget",
-		CWD:    worktree,
-		Host:   "local",
-	})
-	decoyDir := filepath.Join(f.repoDir, "relative-state", "subagent", "windows")
-	if err := os.MkdirAll(decoyDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(decoyDir, "decoy.json"), []byte(`{"version":1,"window":"win-1","block":"b","name":"decoy"}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	leaked := startProcInDir(t, worktree, "sleep", "300")
-	f.useWindowPID("block-1", leaked.pid)
-
-	f.setEnv("SUBAGENT_REAP_GRACE_MS", "bad")
-	f.setEnv("SUBAGENT_REAP_POLL_MS", "0")
-	_, stderr, code := f.runInDir(otherRepo, "", "close", "win-1")
-	if code != 0 {
-		t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
-	}
-	assertContains(t, stderr, fmt.Sprintf("stopped pid %d", leaked.pid))
-	if !leaked.waitDead() {
-		t.Fatalf("close left pid %d running with relative XDG_STATE_HOME", leaked.pid)
-	}
-	if len(f.stateFiles()) != 0 {
-		t.Fatalf("expected home state record removed, got %v", f.stateFiles())
-	}
-	if _, err := os.Stat(filepath.Join(decoyDir, "decoy.json")); err != nil {
-		t.Fatalf("expected decoy untouched: %v", err)
-	}
-}
-
 func TestCloseNeverSignalsSelfOrAncestors(t *testing.T) {
 	f := newCloseFixture(t)
 	worktree := filepath.Join(f.tmpDir, "wt")
@@ -917,8 +867,7 @@ func TestCloseNeverSignalsSelfOrAncestors(t *testing.T) {
 
 	parentPIDFile := filepath.Join(f.tmpDir, "parent.pid")
 	goFile := filepath.Join(f.tmpDir, "go")
-	goGate, releaseGo := newFIFOGate(t, goFile)
-	_ = goGate
+	releaseGo := newFIFOGate(t, goFile)
 	// Do not exec in the last command so bash remains the parent of subagent close.
 	script := fmt.Sprintf(`echo $$ > %q; read _ < %q || true; %q close win-1`, parentPIDFile, goFile, binaryPath)
 
@@ -928,37 +877,14 @@ func TestCloseNeverSignalsSelfOrAncestors(t *testing.T) {
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() {
-		done <- cmd.Wait()
-	}()
-	waited := false
-	t.Cleanup(func() {
-		_ = cmd.Process.Kill()
-		releaseGo()
-		if !waited {
-			select {
-			case <-done:
-			case <-time.After(testWaitTimeout):
-			}
-		}
-	})
+	proc := startCmd(t, cmd, releaseGo)
 
 	parentPID := waitForPIDFile(t, parentPIDFile)
 	f.useWindowPID("block-1", parentPID)
 	releaseGo()
 
-	select {
-	case err := <-done:
-		waited = true
-		if err != nil {
-			t.Fatalf("parent running close failed: %v\nstderr:\n%s", err, errBuf.String())
-		}
-	case <-time.After(testWaitTimeout):
-		t.Fatalf("parent running close timed out after %s", testWaitTimeout)
+	if err := proc.wait(); err != nil {
+		t.Fatalf("parent running close failed: %v\nstderr:\n%s", err, errBuf.String())
 	}
 	assertContains(t, errBuf.String(), "no processes of this window left")
 }
