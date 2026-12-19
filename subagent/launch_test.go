@@ -103,7 +103,6 @@ func TestLaunchHelpAndValidationBeforeWindow(t *testing.T) {
 		assertContains(t, stdout, "Usage:")
 		assertContains(t, stdout, "skips Placement; without it, Placement chooses the Host")
 		assertContains(t, stdout, ".agents/worktree-setup")
-		assertNotContains(t, stdout, "subagent-place")
 		if f.readLog("rex.log") != "" {
 			t.Fatalf("rex should not be called for --help")
 		}

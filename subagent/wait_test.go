@@ -449,7 +449,7 @@ func TestWaitHarnessErrors(t *testing.T) {
 	t.Run("ordinary work screen plus exit fails without report", func(t *testing.T) {
 		f := newFixture(t)
 		window, block, _, _ := seedWaitRecord(t, f, "watch")
-		f.writeFixtureFile("rex-capture", "Reading agents/skills/subagents/scripts/subagent\n1500 lines\nbuilding the payload\n")
+		f.writeFixtureFile("rex-capture", "Reading subagent/internal/wait/wait.go\n1500 lines\nbuilding the payload\n")
 		f.setRexProcessBlock(block, `{"last_exit":0}`)
 		_, stderr, code := f.run("wait", window)
 		if code == 0 {
