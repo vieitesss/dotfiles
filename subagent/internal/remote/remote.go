@@ -418,23 +418,23 @@ func (r *remoteTarget) Cleanup() error {
 	}
 	bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	failed := false
+	var left []string
 	if r.createdWorktree {
 		if _, err := r.runScript(bgCtx, nil, []string{r.remoteRepo, r.remoteWT},
 			`git -C "$1" worktree remove --force "$2" >/dev/null 2>&1 || { rm -rf "$2" && git -C "$1" worktree prune >/dev/null 2>&1; }`); err != nil {
-			failed = true
+			left = append(left, fmt.Sprintf("remote worktree %s", r.remoteWT))
 		}
 		r.createdWorktree = false
 	}
 	if r.createdBranch {
 		if _, err := r.runScript(bgCtx, nil, []string{r.remoteRepo, r.branch},
 			`git -C "$1" branch -D "$2" >/dev/null 2>&1 || ! git -C "$1" show-ref --verify --quiet "refs/heads/$2"`); err != nil {
-			failed = true
+			left = append(left, fmt.Sprintf("branch %s", r.branch))
 		}
 		r.createdBranch = false
 	}
-	if failed {
-		return fmt.Errorf("cleanup failed on %s; remote worktree %s and branch %s may be left", r.host, r.remoteWT, r.branch)
+	if len(left) > 0 {
+		return fmt.Errorf("cleanup failed on %s; %s may be left", r.host, strings.Join(left, " and "))
 	}
 	return nil
 }
