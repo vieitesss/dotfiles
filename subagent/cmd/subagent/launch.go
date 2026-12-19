@@ -24,6 +24,7 @@ import (
 	"subagent/internal/rex"
 	"subagent/internal/shell"
 	"subagent/internal/state"
+	"subagent/internal/wait"
 )
 
 const childScript = `
@@ -445,7 +446,9 @@ func confirmStart(ctx context.Context, rexClient *rex.Client, store *state.Store
 			alive = false
 			break
 		}
-		time.Sleep(timings.pollInterval)
+		if !wait.Pause(ctx, timings.pollInterval) {
+			return ctx.Err()
+		}
 	}
 	if alive {
 		if st, _ := rexClient.Alive(ctx, rec.Host, rec.Block); st != rex.StatusRunning {

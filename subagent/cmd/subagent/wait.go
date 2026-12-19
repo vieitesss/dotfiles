@@ -225,10 +225,8 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 			})
 		}
 
-		select {
-		case <-ctx.Done():
+		if !wait.Pause(ctx, pollInterval) {
 			return ctx.Err()
-		case <-time.After(pollInterval):
 		}
 	}
 }

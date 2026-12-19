@@ -15,6 +15,7 @@ import (
 
 	"subagent/internal/rex"
 	"subagent/internal/state"
+	"subagent/internal/wait"
 )
 
 // Prepared holds the resolved workspace paths, skills list, and Rex session ID
@@ -146,10 +147,8 @@ func (l *localTarget) WaitPromptRead(ctx context.Context, promptPath string, pol
 		if poll >= maxPolls {
 			return false
 		}
-		select {
-		case <-ctx.Done():
+		if !wait.Pause(ctx, pollInterval) {
 			return false
-		case <-time.After(pollInterval):
 		}
 	}
 }

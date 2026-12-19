@@ -18,6 +18,7 @@ import (
 	"subagent/internal/shell"
 	"subagent/internal/ssh"
 	"subagent/internal/state"
+	"subagent/internal/wait"
 )
 
 const remoteHookFailMarker = "__SUBAGENT_HOOK_FAIL__"
@@ -388,10 +389,8 @@ func (r *remoteTarget) WaitPromptRead(ctx context.Context, promptPath string, po
 		if poll >= maxPolls {
 			return false
 		}
-		select {
-		case <-ctx.Done():
+		if !wait.Pause(ctx, pollInterval) {
 			return false
-		case <-time.After(pollInterval):
 		}
 	}
 }

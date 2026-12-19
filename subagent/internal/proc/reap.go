@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"subagent/internal/wait"
 )
 
 const (
@@ -236,14 +238,12 @@ func waitExit(ctx context.Context, candidates []Candidate, grace, poll time.Dura
 		if remaining <= 0 {
 			return live
 		}
-		wait := poll
-		if remaining < wait {
-			wait = remaining
+		delay := poll
+		if remaining < delay {
+			delay = remaining
 		}
-		select {
-		case <-ctx.Done():
+		if !wait.Pause(ctx, delay) {
 			return live
-		case <-time.After(wait):
 		}
 	}
 }
