@@ -232,7 +232,20 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	// Catch termination signals from workspace setup until the window is open
 	// so remote resources and unrecorded prompt files are cleaned up on abort,
 	// while stdin brief reads retain OS default signal termination.
-	sigCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	caught := make([]os.Signal, 0, 3)
+	for _, sig := range []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP} {
+		if sysSig, ok := sig.(syscall.Signal); ok && signal.Ignored(sysSig) {
+			continue
+		}
+		caught = append(caught, sig)
+	}
+	var sigCtx context.Context
+	var stop context.CancelFunc
+	if len(caught) == 0 {
+		sigCtx, stop = context.WithCancel(ctx)
+	} else {
+		sigCtx, stop = signal.NotifyContext(ctx, caught...)
+	}
 	defer stop()
 	if err := sigCtx.Err(); err != nil {
 		return err
@@ -429,14 +442,16 @@ func openAndRecord(sigCtx context.Context, rexClient *rex.Client, store *state.S
 			keepPrompt = true
 			return "", nil, true, fmt.Errorf("%w (%s)", err, target.KeptPromptNote(promptPath))
 		}
-		exists, queryErr := windowExistsAfterFailure(rexClient, rec.Host, rexSession, rec.Name)
-		if exists || queryErr != nil {
-			keepPrompt = true
-			reason := fmt.Sprintf("cannot confirm with Rex that window %s is closed on %s: %v", rec.Name, rec.Host, queryErr)
-			if exists {
-				reason = fmt.Sprintf("window %s is still open on %s", rec.Name, rec.Host)
+		if sigCtx.Err() == nil {
+			exists, queryErr := windowExistsAfterFailure(rexClient, rec.Host, rexSession, rec.Name)
+			if exists || queryErr != nil {
+				keepPrompt = true
+				reason := fmt.Sprintf("cannot confirm with Rex that window %s is closed on %s: %v", rec.Name, rec.Host, queryErr)
+				if exists {
+					reason = fmt.Sprintf("window %s is still open on %s", rec.Name, rec.Host)
+				}
+				return "", nil, true, fmt.Errorf("%w\n%s; %s", err, reason, target.KeptPromptNote(promptPath))
 			}
-			return "", nil, true, fmt.Errorf("%w\n%s; %s", err, reason, target.KeptPromptNote(promptPath))
 		}
 		return "", nil, false, err
 	}
