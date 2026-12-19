@@ -119,15 +119,11 @@ func Place(ctx context.Context) (Result, error) {
 			pids := make([]int, len(recIndices))
 			if len(recIndices) > 0 {
 				var aliveWG sync.WaitGroup
-				server := ""
-				if h.Name != "local" {
-					server = h.Name
-				}
 				for j, recIdx := range recIndices {
 					aliveWG.Add(1)
 					go func(pos, rIdx int) {
 						defer aliveWG.Done()
-						statuses[pos], pids[pos] = rexClient.AlivePID(ctx, server, records[rIdx].Block)
+						statuses[pos], pids[pos] = rexClient.Alive(ctx, h.Name, records[rIdx].Block)
 					}(j, recIdx)
 				}
 				aliveWG.Wait()

@@ -51,18 +51,14 @@ func runLS(ctx context.Context, out io.Writer) error {
 		wg.Add(1)
 		go func(idx int, r state.Record) {
 			defer wg.Done()
-			server := ""
-			if r.Host != "local" {
-				server = r.Host
-			}
-			statuses[idx] = rexClient.Alive(ctx, server, r.Block)
+			statuses[idx], _ = rexClient.Alive(ctx, r.Host, r.Block)
 		}(i, rec)
 	}
 
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		localUntracked = rexClient.SubagentWindows(ctx, "")
+		localUntracked = rexClient.SubagentWindows(ctx, "local")
 	}()
 
 	for i, h := range sshHosts {

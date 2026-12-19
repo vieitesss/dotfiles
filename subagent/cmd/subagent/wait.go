@@ -154,13 +154,13 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 		now := time.Now()
 		// Check Rex liveness before statting the report so a Subagent that writes
 		// its report just before exiting is never observed as exited without one.
-		process := rexClient.Alive(ctx, "", rec.Block)
+		process, _ := rexClient.Alive(ctx, rec.Host, rec.Block)
 		obs := wait.Observation{
 			Process:       process,
 			ReportPresent: reportNonEmpty(rec.Report),
 		}
 		if !obs.ReportPresent {
-			obs.ErrorLine = wait.HarnessErrorLine(rexClient.CaptureTail(ctx, "", rec.Block, wait.HarnessErrorLines))
+			obs.ErrorLine = wait.HarnessErrorLine(rexClient.CaptureTail(ctx, rec.Host, rec.Block, wait.HarnessErrorLines))
 			if hasWorktree && now.Sub(lastStallWalk) >= stallCheckInterval {
 				lastWorktreeChange = wait.LatestWorktreeChange(ctx, rec.CWD)
 				lastStallWalk = now

@@ -50,8 +50,7 @@ func Find() (*Client, error) {
 	return nil, errors.New("rex not found on PATH or in REX_BIN_DIR")
 }
 
-// SubagentWindows returns every Rex window on server (empty for local) whose
-// label starts with "subagent-".
+// SubagentWindows returns every Rex window on server whose label starts with "subagent-".
 func (c *Client) SubagentWindows(ctx context.Context, server string) []Window {
 	out, err := c.run(ctx, server, "ls", "-q")
 	if err != nil {
@@ -82,15 +81,9 @@ func (c *Client) SubagentWindows(ctx context.Context, server string) []Window {
 	return windows
 }
 
-// Alive checks whether block's process is still running on server (empty for local).
-func (c *Client) Alive(ctx context.Context, server, block string) AliveStatus {
-	status, _ := c.AlivePID(ctx, server, block)
-	return status
-}
-
-// AlivePID checks whether block's process is still running on server (empty for local)
+// Alive checks whether block's process is still running on server
 // and returns its positive child.pid when present.
-func (c *Client) AlivePID(ctx context.Context, server, block string) (AliveStatus, int) {
+func (c *Client) Alive(ctx context.Context, server, block string) (AliveStatus, int) {
 	raw, stderr, err := c.runWithStderr(ctx, server, "block", "call", "-b", block, "process")
 	if err != nil {
 		if blockNotFoundPattern.MatchString(stderr) || blockNotFoundPattern.MatchString(string(raw)) {
@@ -125,7 +118,7 @@ func (c *Client) AlivePID(ctx context.Context, server, block string) (AliveStatu
 	return status, *child.PID
 }
 
-// CloseWindow asks Rex to close window on server (empty for local).
+// CloseWindow asks Rex to close window on server.
 // It returns combined stdout/stderr (without trailing newlines), the exit code,
 // and any non-ExitError execution error.
 func (c *Client) CloseWindow(ctx context.Context, server, window string) (string, int, error) {
@@ -144,7 +137,7 @@ func (c *Client) CloseWindow(ctx context.Context, server, window string) (string
 
 // WhoamiSession queries `rex whoami --json` and returns the caller's session_id.
 func (c *Client) WhoamiSession(ctx context.Context) (string, error) {
-	raw, err := c.run(ctx, "", "whoami", "--json")
+	raw, err := c.run(ctx, "local", "whoami", "--json")
 	if err != nil {
 		return "", errors.New("rex whoami failed; run from a live Rex terminal")
 	}
@@ -219,7 +212,7 @@ func (c *Client) CaptureTail(ctx context.Context, server, block string, n int) s
 
 func (c *Client) buildArgs(server string, args ...string) []string {
 	cmdArgs := make([]string, 0, len(args)+3)
-	if server != "" && server != "local" {
+	if server != "local" {
 		cmdArgs = append(cmdArgs, "-S", server)
 	}
 	cmdArgs = append(cmdArgs, "--autostart=false")

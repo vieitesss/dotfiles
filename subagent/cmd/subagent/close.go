@@ -43,7 +43,7 @@ func runClose(ctx context.Context, errOut io.Writer, args []string) (int, error)
 
 	worktree, boundary, isMain, candidates, treeKnown := snapshotWindowWorktree(ctx, rexClient, rec)
 
-	closeOut, closeCode, closeErr := rexClient.CloseWindow(ctx, "", rec.Window)
+	closeOut, closeCode, closeErr := rexClient.CloseWindow(ctx, rec.Host, rec.Window)
 	switch {
 	case closeCode == 0:
 		fmt.Fprintf(errOut, "[subagent] closed window %s\n", rec.Window)
@@ -97,7 +97,7 @@ func snapshotWindowWorktree(ctx context.Context, rexClient *rex.Client, rec stat
 		return worktree, boundary, true, nil, true
 	}
 
-	_, rootPID := rexClient.AlivePID(ctx, "", rec.Block)
+	_, rootPID := rexClient.Alive(ctx, rec.Host, rec.Block)
 	if rootPID <= 0 {
 		return worktree, boundary, false, nil, false
 	}
