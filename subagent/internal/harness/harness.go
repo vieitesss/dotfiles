@@ -71,12 +71,6 @@ func Known(name string) bool {
 
 // Names formats the registered Harness names as a human-readable list.
 func Names() string {
-	if len(registry) == 0 {
-		return ""
-	}
-	if len(registry) == 1 {
-		return registry[0].name
-	}
 	names := make([]string, len(registry))
 	for i, s := range registry {
 		names[i] = s.name

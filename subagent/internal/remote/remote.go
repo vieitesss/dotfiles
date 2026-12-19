@@ -103,7 +103,7 @@ func (r *remoteTarget) Prepare(ctx context.Context, rexClient *rex.Client, name 
 	if err != nil {
 		return Prepared{}, fmt.Errorf("ssh %s failed while looking up HOME on %s", r.host, r.host)
 	}
-	remoteHome := strings.TrimRight(homeOut, "\r\n")
+	remoteHome := strings.TrimSuffix(homeOut, "\n")
 	if !strings.HasPrefix(remoteHome, "/") {
 		return Prepared{}, fmt.Errorf("ssh %s returned an unusable HOME: %s", r.host, remoteHome)
 	}
@@ -319,7 +319,7 @@ func (r *remoteTarget) RemoteReport(ctx context.Context, store *state.Store, rep
 	if err != nil {
 		return "", fmt.Errorf("cannot prepare remote report on %s: %w", r.host, err)
 	}
-	remoteReport := strings.TrimSuffix(strings.TrimSuffix(out, "\n"), "\r")
+	remoteReport := strings.TrimSuffix(out, "\n")
 	if remoteReport == "" {
 		return "", fmt.Errorf("cannot prepare remote report on %s: empty path", r.host)
 	}
@@ -343,7 +343,7 @@ func (r *remoteTarget) WritePrompt(ctx context.Context, _ string, promptText str
 	if err != nil {
 		return "", nil, fmt.Errorf("cannot create a prompt file on %s", r.host)
 	}
-	promptPath := strings.TrimSuffix(strings.TrimSuffix(out, "\n"), "\r")
+	promptPath := strings.TrimSuffix(out, "\n")
 	if promptPath == "" {
 		return "", nil, fmt.Errorf("cannot create a prompt file on %s", r.host)
 	}

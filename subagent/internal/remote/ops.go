@@ -120,9 +120,6 @@ printf 'ok\n%s\n%s\n%s\n' "$repo" "$tip" "$head"`)
 	}
 	trimmed := strings.TrimSuffix(out, "\n")
 	lines := strings.Split(trimmed, "\n")
-	for i := range lines {
-		lines[i] = strings.TrimSuffix(lines[i], "\r")
-	}
 	for len(lines) < 4 {
 		lines = append(lines, "")
 	}
@@ -138,7 +135,7 @@ func (c Conn) DirtyWorktree(ctx context.Context, wt string) ([]string, error) {
 	var lines []string
 	for _, line := range strings.Split(strings.TrimSuffix(out, "\n"), "\n") {
 		if line != "" {
-			lines = append(lines, strings.TrimSuffix(line, "\r"))
+			lines = append(lines, line)
 		}
 	}
 	return lines, nil
