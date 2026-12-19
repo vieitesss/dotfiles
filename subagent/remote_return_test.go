@@ -603,6 +603,81 @@ func TestWaitSignalStopsReportCopy(t *testing.T) {
 	}
 }
 
+func TestFetchSignalStopsReportCopy(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		sig   syscall.Signal
+		group bool
+	}{
+		{name: "SIGINT", sig: syscall.SIGINT, group: true},
+		{name: "SIGTERM", sig: syscall.SIGTERM, group: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rf := newRemoteFixture(t)
+			launchRemoteForReturn(t, rf, "widget")
+			rec := rf.onlyRecord()
+			writeRemoteReport(t, rec.RemoteReport, "Done.\n")
+
+			sshPath := filepath.Join(rf.binDir, "ssh")
+			orig, err := os.ReadFile(sshPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pidPath := filepath.Join(rf.root, "copy-ssh.pid")
+			writeExe(t, sshPath, fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *'exit 3; fi; cat'*) echo $$ > %s; exec sleep 5 ;; esac\n%s",
+				pidPath, strings.TrimPrefix(string(orig), "#!/bin/sh\n")))
+
+			cmd := exec.Command(binaryPath, "fetch", rec.Name)
+			cmd.Dir = rf.workRepo
+			cmd.Env = rf.buildEnv()
+			if tc.group {
+				cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			}
+			var out bytes.Buffer
+			cmd.Stdout = &out
+			cmd.Stderr = &out
+			if err := cmd.Start(); err != nil {
+				t.Fatalf("start fetch: %v", err)
+			}
+			pid := waitForPIDFile(t, pidPath)
+			registerPIDCleanup(t, pid)
+			if tc.group {
+				if err := syscall.Kill(-cmd.Process.Pid, tc.sig); err != nil {
+					t.Fatalf("signal process group: %v", err)
+				}
+			} else if err := cmd.Process.Signal(tc.sig); err != nil {
+				t.Fatalf("signal fetch: %v", err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- cmd.Wait() }()
+			select {
+			case err := <-done:
+				if err == nil {
+					t.Fatalf("expected fetch to stop after %s; output:\n%s", tc.name, out.String())
+				}
+			case <-time.After(testWaitTimeout):
+				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+				<-done
+				t.Fatalf("fetch did not stop after %s; output:\n%s", tc.name, out.String())
+			}
+			waitForCondition(t, "fetch report ssh stopped", func() bool {
+				return !pidAlive(pid)
+			})
+			entries, err := os.ReadDir(filepath.Dir(rec.Report))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, entry := range entries {
+				if strings.HasPrefix(entry.Name(), ".subagent-report-") {
+					t.Fatalf("temporary report left behind: %s", entry.Name())
+				}
+			}
+		})
+	}
+}
+
 func remoteRepoPath(rf *remoteFixture) string {
 	return filepath.Join(rf.remoteHome, "work")
 }
