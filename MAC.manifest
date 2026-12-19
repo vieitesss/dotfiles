@@ -37,8 +37,7 @@ scripts/agy-resume-hook|~/.local/bin/agy-resume-hook
 scripts/antigravity|~/.local/bin/antigravity
 system-appearance|~/.config/system-appearance
 scripts/lib|~/.local/bin/lib
-agents/skills/subagents/scripts/subagent|~/.local/bin/subagent
-agents/skills/subagents/scripts/subagent-place|~/.local/bin/subagent-place
+subagent/bin/subagent|~/.local/bin/subagent
 
 alacritty|~/.config/alacritty
 ghostty|~/.config/ghostty
