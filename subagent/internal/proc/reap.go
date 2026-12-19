@@ -12,7 +12,7 @@ import (
 	"syscall"
 	"time"
 
-	"subagent/internal/wait"
+	"subagent/internal/poll"
 )
 
 const (
@@ -218,34 +218,37 @@ func checkSameProcess(c Candidate, statuses map[int]pidInfo, reused map[int]bool
 	return true
 }
 
-func waitExit(ctx context.Context, candidates []Candidate, grace, poll time.Duration) []Candidate {
+func waitExit(ctx context.Context, candidates []Candidate, grace, interval time.Duration) []Candidate {
 	if len(candidates) == 0 {
 		return nil
 	}
-	deadline := time.Now().Add(grace)
-	for {
+	graceCtx, cancel := context.WithTimeout(ctx, grace)
+	defer cancel()
+	var live []Candidate
+	check := func() bool {
 		status := inspectPIDs(candidatePIDs(candidates))
-		var live []Candidate
+		live = nil
 		for _, c := range candidates {
 			if st, ok := status[c.PID]; ok && !st.Zombie && st.StartTime == c.StartTime {
 				live = append(live, c)
 			}
 		}
-		if len(live) == 0 {
-			return nil
-		}
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return live
-		}
-		delay := poll
-		if remaining < delay {
-			delay = remaining
-		}
-		if !wait.Pause(ctx, delay) {
-			return live
-		}
+		return len(live) == 0
 	}
+	limit := 1
+	if interval > 0 {
+		limit = int(grace/interval) + 1
+	}
+	if poll.Poll(graceCtx, interval, limit, check) {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return live
+	}
+	if grace > 0 {
+		check()
+	}
+	return live
 }
 
 func inspectPIDs(pids []int) map[int]pidInfo {

@@ -11,11 +11,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"subagent/internal/rex"
 	"subagent/internal/state"
-	"subagent/internal/wait"
 )
 
 // Prepared holds the resolved workspace paths, skills list, and Rex session ID
@@ -30,12 +28,12 @@ type Prepared struct {
 // Target encapsulates the launch steps that differ between local and SSH Hosts.
 type Target interface {
 	ValidateLocal(skills []string) error
-	CheckCaller(ctx context.Context, rexClient *rex.Client, getCaller func(context.Context) (string, error)) (string, error)
+	CheckCaller(ctx context.Context, rexClient *rex.Client, caller string) (string, error)
 	Prepare(ctx context.Context, rexClient *rex.Client, name string, skills []string) (Prepared, error)
-	PickReport(ctx context.Context, store *state.Store, localReport, reportName string) (remoteReport, promptReport string, err error)
+	RemoteReport(ctx context.Context, store *state.Store, reportName string) (string, error)
 	WritePrompt(ctx context.Context, name, promptText string) (promptPath string, remove func(), err error)
-	ChildCommand(name, promptPath, caller, childScript string, agentCmd []string) []string
-	WaitPromptRead(ctx context.Context, promptPath string, pollInterval time.Duration, maxPolls int) bool
+	Shell() []string
+	PromptRead(ctx context.Context, promptPath string) bool
 	AfterBriefRead(ctx context.Context, rec state.Record) error
 	KeptPromptNote(promptPath string) string
 	Cleanup() error
@@ -79,7 +77,7 @@ func (l *localTarget) ValidateLocal(skills []string) error {
 	return nil
 }
 
-func (l *localTarget) CheckCaller(ctx context.Context, rexClient *rex.Client, getCaller func(context.Context) (string, error)) (string, error) {
+func (l *localTarget) CheckCaller(ctx context.Context, rexClient *rex.Client, caller string) (string, error) {
 	if os.Getenv("REX_BLOCK") == "" {
 		return "", errors.New("REX_BLOCK is not set; run from a Rex terminal")
 	}
@@ -88,7 +86,7 @@ func (l *localTarget) CheckCaller(ctx context.Context, rexClient *rex.Client, ge
 		return "", err
 	}
 	l.session = session
-	return getCaller(ctx)
+	return caller, nil
 }
 
 func (l *localTarget) Prepare(ctx context.Context, _ *rex.Client, _ string, _ []string) (Prepared, error) {
@@ -103,8 +101,8 @@ func (l *localTarget) Prepare(ctx context.Context, _ *rex.Client, _ string, _ []
 	}, nil
 }
 
-func (l *localTarget) PickReport(_ context.Context, _ *state.Store, localReport, _ string) (string, string, error) {
-	return "", localReport, nil
+func (l *localTarget) RemoteReport(context.Context, *state.Store, string) (string, error) {
+	return "", nil
 }
 
 func (l *localTarget) WritePrompt(_ context.Context, name, promptText string) (string, func(), error) {
@@ -128,29 +126,16 @@ func (l *localTarget) WritePrompt(_ context.Context, name, promptText string) (s
 	return promptPath, remove, nil
 }
 
-func (l *localTarget) ChildCommand(name, promptPath, caller, childScript string, agentCmd []string) []string {
-	shellBin := os.Getenv("SHELL")
-	if shellBin == "" {
-		shellBin = "/bin/sh"
+func (l *localTarget) Shell() []string {
+	if sh := os.Getenv("SHELL"); sh != "" {
+		return []string{sh, "-lc"}
 	}
-	cmd := make([]string, 0, 6+len(agentCmd))
-	cmd = append(cmd, shellBin, "-lc", childScript, name, promptPath, caller)
-	cmd = append(cmd, agentCmd...)
-	return cmd
+	return []string{"/bin/sh", "-lc"}
 }
 
-func (l *localTarget) WaitPromptRead(ctx context.Context, promptPath string, pollInterval time.Duration, maxPolls int) bool {
-	for poll := 0; ; poll++ {
-		if _, err := os.Stat(promptPath); errors.Is(err, os.ErrNotExist) {
-			return true
-		}
-		if poll >= maxPolls {
-			return false
-		}
-		if !wait.Pause(ctx, pollInterval) {
-			return false
-		}
-	}
+func (l *localTarget) PromptRead(_ context.Context, promptPath string) bool {
+	_, err := os.Stat(promptPath)
+	return errors.Is(err, os.ErrNotExist)
 }
 
 func (l *localTarget) AfterBriefRead(_ context.Context, _ state.Record) error {

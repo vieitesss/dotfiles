@@ -18,7 +18,6 @@ import (
 	"subagent/internal/shell"
 	"subagent/internal/ssh"
 	"subagent/internal/state"
-	"subagent/internal/wait"
 )
 
 const remoteHookFailMarker = "__SUBAGENT_HOOK_FAIL__"
@@ -78,11 +77,7 @@ func (r *remoteTarget) ValidateLocal(_ []string) error {
 	return nil
 }
 
-func (r *remoteTarget) CheckCaller(ctx context.Context, _ *rex.Client, getCaller func(context.Context) (string, error)) (string, error) {
-	raw, err := getCaller(ctx)
-	if err != nil {
-		return "", err
-	}
+func (r *remoteTarget) CheckCaller(_ context.Context, _ *rex.Client, raw string) (string, error) {
 	if strings.HasPrefix(raw, "recado://local/") {
 		id := strings.TrimPrefix(raw, "recado://local/")
 		if id == "" {
@@ -298,10 +293,10 @@ func (r *remoteTarget) resolveSkills(ctx context.Context, names []string) (strin
 	return buf.String(), nil
 }
 
-func (r *remoteTarget) PickReport(ctx context.Context, store *state.Store, _, reportName string) (string, string, error) {
+func (r *remoteTarget) RemoteReport(ctx context.Context, store *state.Store, reportName string) (string, error) {
 	records, err := store.List()
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
 	reportDir := path.Join(r.remoteRepo, ".agents", "reports")
 	args := make([]string, 0, 2+len(records))
@@ -325,13 +320,13 @@ func (r *remoteTarget) PickReport(ctx context.Context, store *state.Store, _, re
 
 	out, err := r.runScript(ctx, nil, args, reportScript)
 	if err != nil {
-		return "", "", fmt.Errorf("cannot prepare remote report on %s: %w", r.host, err)
+		return "", fmt.Errorf("cannot prepare remote report on %s: %w", r.host, err)
 	}
 	remoteReport := strings.TrimSuffix(strings.TrimSuffix(out, "\n"), "\r")
 	if remoteReport == "" {
-		return "", "", fmt.Errorf("cannot prepare remote report on %s: empty path", r.host)
+		return "", fmt.Errorf("cannot prepare remote report on %s: empty path", r.host)
 	}
-	return remoteReport, remoteReport, nil
+	return remoteReport, nil
 }
 
 func (r *remoteTarget) WritePrompt(ctx context.Context, _ string, promptText string) (string, func(), error) {
@@ -374,25 +369,11 @@ func (r *remoteTarget) WritePrompt(ctx context.Context, _ string, promptText str
 	return promptPath, remove, nil
 }
 
-func (r *remoteTarget) ChildCommand(name, promptPath, caller, childScript string, agentCmd []string) []string {
-	cmd := make([]string, 0, 6+len(agentCmd))
-	cmd = append(cmd, "/bin/sh", "-c", childScript, name, promptPath, caller)
-	cmd = append(cmd, agentCmd...)
-	return cmd
-}
+func (r *remoteTarget) Shell() []string { return []string{"/bin/sh", "-c"} }
 
-func (r *remoteTarget) WaitPromptRead(ctx context.Context, promptPath string, pollInterval time.Duration, maxPolls int) bool {
-	for poll := 0; ; poll++ {
-		if _, err := r.runScript(ctx, nil, []string{promptPath}, `[ ! -e "$1" ]`); err == nil {
-			return true
-		}
-		if poll >= maxPolls {
-			return false
-		}
-		if !wait.Pause(ctx, pollInterval) {
-			return false
-		}
-	}
+func (r *remoteTarget) PromptRead(ctx context.Context, promptPath string) bool {
+	_, err := r.runScript(ctx, nil, []string{promptPath}, `[ ! -e "$1" ]`)
+	return err == nil
 }
 
 func (r *remoteTarget) AfterBriefRead(ctx context.Context, rec state.Record) error {

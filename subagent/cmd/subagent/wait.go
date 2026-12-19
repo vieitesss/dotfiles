@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"subagent/internal/poll"
 	"subagent/internal/remote"
 	"subagent/internal/rex"
 	"subagent/internal/state"
@@ -236,8 +237,11 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 				rec.Host, rec.Name, rec.Window, rexUnreachableTimeout, copyFailingErr)
 		}
 
-		if !wait.Pause(ctx, pollInterval) {
-			return ctx.Err()
+		// The decision loop does not fit poll.Poll: each turn reads fresh
+		// observations and may repeat at once, so only the interval wait is shared.
+		poll.Poll(ctx, pollInterval, 1, func() bool { return false })
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 	}
 }

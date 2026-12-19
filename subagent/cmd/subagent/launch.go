@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -20,11 +22,11 @@ import (
 	"subagent/internal/catalog"
 	"subagent/internal/harness"
 	"subagent/internal/placement"
+	"subagent/internal/poll"
 	"subagent/internal/remote"
 	"subagent/internal/rex"
 	"subagent/internal/shell"
 	"subagent/internal/state"
-	"subagent/internal/wait"
 )
 
 const childScript = `
@@ -213,7 +215,11 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	if _, err := exec.LookPath("recado"); err != nil {
 		return errors.New("recado is not on PATH; install it and run recado skill setup")
 	}
-	rec.Caller, err = target.CheckCaller(ctx, rexClient, recadoWhoami)
+	caller, err := recadoWhoami(ctx)
+	if err != nil {
+		return err
+	}
+	rec.Caller, err = target.CheckCaller(ctx, rexClient, caller)
 	if err != nil {
 		return err
 	}
@@ -248,9 +254,6 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		sigCtx, stop = signal.NotifyContext(ctx, caught...)
 	}
 	defer stop()
-	if err := sigCtx.Err(); err != nil {
-		return err
-	}
 
 	prep, err := target.Prepare(sigCtx, rexClient, rec.Name, stageEntry.Skills)
 	if err != nil {
@@ -259,15 +262,15 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	rec.CWD = prep.CWD
 	rec.Main = prep.Main
 
-	store := state.Open()
-	promptPath, removePrompt, opened, err := openAndRecord(sigCtx, rexClient, store, stderr, target, &rec, profile, stageEntry.Role, prep.Skills, brief, prep.Session)
+	l := &launch{rexClient: rexClient, store: state.Open(), stderr: stderr, target: target, rec: &rec}
+	promptPath, removePrompt, opened, err := l.openAndRecord(sigCtx, profile, stageEntry.Role, prep.Skills, brief, prep.Session)
 	windowOpened = opened
 	if err != nil {
 		return err
 	}
 	stop()
 
-	if err := confirmStart(ctx, rexClient, store, stderr, target, rec, promptPath, removePrompt, readLaunchTimings()); err != nil {
+	if err := l.confirmStart(ctx, promptPath, removePrompt, readLaunchTimings()); err != nil {
 		return err
 	}
 
@@ -391,7 +394,16 @@ func reportBaseName(rec state.Record) string {
 	return name
 }
 
-func openAndRecord(sigCtx context.Context, rexClient *rex.Client, store *state.Store, stderr io.Writer, target remote.Target, rec *state.Record, profile catalog.Profile, role, skillsText, brief, rexSession string) (string, func(), bool, error) {
+type launch struct {
+	rexClient *rex.Client
+	store     *state.Store
+	stderr    io.Writer
+	target    remote.Target
+	rec       *state.Record
+}
+
+func (l *launch) openAndRecord(sigCtx context.Context, profile catalog.Profile, role, skillsText, brief, rexSession string) (string, func(), bool, error) {
+	rec := l.rec
 	release, err := state.LockLaunches(sigCtx)
 	if err != nil {
 		return "", nil, false, err
@@ -399,66 +411,58 @@ func openAndRecord(sigCtx context.Context, rexClient *rex.Client, store *state.S
 	defer release()
 
 	baseName := reportBaseName(*rec)
-	rec.Report, err = pickReportPath(store, filepath.Join(rec.Main, ".agents", "reports"), baseName)
+	rec.Report, err = pickReportPath(l.store, filepath.Join(rec.Main, ".agents", "reports"), baseName)
 	if err != nil {
 		return "", nil, false, err
 	}
 
-	if err := sigCtx.Err(); err != nil {
-		return "", nil, false, err
-	}
-
-	var promptReport string
-	rec.RemoteReport, promptReport, err = target.PickReport(sigCtx, store, rec.Report, baseName)
+	rec.RemoteReport, err = l.target.RemoteReport(sigCtx, l.store, baseName)
 	if err != nil {
 		return "", nil, false, err
 	}
 
-	prompt := buildPrompt(*rec, role, skillsText, promptReport, brief)
+	prompt := buildPrompt(*rec, role, skillsText, cmp.Or(rec.RemoteReport, rec.Report), brief)
 
 	agentCmd, err := harness.Command(profile.Harness, role, profile.Model, profile.Effort, rec.CWD)
 	if err != nil {
 		return "", nil, false, err
 	}
-	if err := sigCtx.Err(); err != nil {
-		return "", nil, false, err
-	}
-	fmt.Fprintf(stderr, "[subagent] %s harness %s model %s effort %s\n", rec.Name, profile.Harness, profile.Model, profile.Effort)
+	fmt.Fprintf(l.stderr, "[subagent] %s harness %s model %s effort %s\n", rec.Name, profile.Harness, profile.Model, profile.Effort)
 
-	promptPath, removePrompt, err := target.WritePrompt(sigCtx, rec.Name, prompt)
+	promptPath, removePrompt, err := l.target.WritePrompt(sigCtx, rec.Name, prompt)
 	if err != nil {
 		return "", nil, false, err
 	}
 	keepPrompt := false
 	defer func() {
-		if !keepPrompt && removePrompt != nil {
+		if !keepPrompt {
 			removePrompt()
 		}
 	}()
 
-	launchCmd := target.ChildCommand(rec.Name, promptPath, rec.Caller, childScript, agentCmd)
-	rec.Window, rec.Block, err = rexClient.WindowNew(sigCtx, rec.Host, rexSession, rec.Name, rec.CWD, launchCmd)
+	launchCmd := slices.Concat(l.target.Shell(), []string{childScript, rec.Name, promptPath, rec.Caller}, agentCmd)
+	rec.Window, rec.Block, err = l.rexClient.WindowNew(sigCtx, rec.Host, rexSession, rec.Name, rec.CWD, launchCmd)
 	if err != nil {
 		if errors.Is(err, rex.ErrWindowNewOutput) {
 			keepPrompt = true
-			return "", nil, true, fmt.Errorf("%w (%s)", err, target.KeptPromptNote(promptPath))
+			return "", nil, true, fmt.Errorf("%w (%s)", err, l.target.KeptPromptNote(promptPath))
 		}
-		exists, queryErr := windowExistsAfterFailure(rexClient, rec.Host, rexSession, rec.Name)
+		exists, queryErr := windowExistsAfterFailure(l.rexClient, rec.Host, rexSession, rec.Name)
 		if exists || queryErr != nil {
 			keepPrompt = true
 			reason := fmt.Sprintf("cannot confirm with Rex that window %s is closed on %s: %v", rec.Name, rec.Host, queryErr)
 			if exists {
 				reason = fmt.Sprintf("window %s is still open on %s", rec.Name, rec.Host)
 			}
-			return "", nil, true, fmt.Errorf("%w\n%s; %s", err, reason, target.KeptPromptNote(promptPath))
+			return "", nil, true, fmt.Errorf("%w\n%s; %s", err, reason, l.target.KeptPromptNote(promptPath))
 		}
 		return "", nil, false, err
 	}
 	keepPrompt = true
-	fmt.Fprintf(stderr, "[subagent] %s window %s block %s\n", rec.Name, rec.Window, rec.Block)
+	fmt.Fprintf(l.stderr, "[subagent] %s window %s block %s\n", rec.Name, rec.Window, rec.Block)
 
-	if writeErr := store.Write(*rec); writeErr != nil {
-		fmt.Fprintf(stderr, "[subagent] cannot record %s; close cannot reap it\n", rec.Window)
+	if writeErr := l.store.Write(*rec); writeErr != nil {
+		fmt.Fprintf(l.stderr, "[subagent] cannot record %s; close cannot reap it\n", rec.Window)
 	}
 
 	return promptPath, removePrompt, true, nil
@@ -470,38 +474,31 @@ func windowExistsAfterFailure(rexClient *rex.Client, host, session, name string)
 	return rexClient.WindowExists(bgCtx, host, session, name)
 }
 
-func confirmStart(ctx context.Context, rexClient *rex.Client, store *state.Store, stderr io.Writer, target remote.Target, rec state.Record, promptPath string, removePrompt func(), timings launchTimings) error {
-	alive := true
-	for poll := 0; poll < timings.startupPolls; poll++ {
-		if st, _ := rexClient.Alive(ctx, rec.Host, rec.Block); st != rex.StatusRunning {
-			alive = false
-			break
-		}
-		if !wait.Pause(ctx, timings.pollInterval) {
-			return ctx.Err()
-		}
-	}
-	if alive {
-		if st, _ := rexClient.Alive(ctx, rec.Host, rec.Block); st != rex.StatusRunning {
-			alive = false
-		}
-	}
-	if !alive {
-		if removePrompt != nil {
-			removePrompt()
-		}
-		if tail := rexClient.CaptureTail(ctx, rec.Host, rec.Block, 15); tail != "" {
-			fmt.Fprintln(stderr, tail)
+func (l *launch) confirmStart(ctx context.Context, promptPath string, removePrompt func(), timings launchTimings) error {
+	rec := *l.rec
+	startFailed := poll.Poll(ctx, timings.pollInterval, timings.startupPolls, func() bool {
+		st, _ := l.rexClient.Alive(ctx, rec.Host, rec.Block)
+		return st != rex.StatusRunning
+	})
+	if startFailed {
+		removePrompt()
+		if tail := l.rexClient.CaptureTail(ctx, rec.Host, rec.Block, 15); tail != "" {
+			fmt.Fprintln(l.stderr, tail)
 		}
 		return fmt.Errorf("agent start failed for %s; window %s is left open", rec.Name, rec.Window)
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
-	if !target.WaitPromptRead(ctx, promptPath, timings.pollInterval, timings.briefPolls) {
+	if !poll.Poll(ctx, timings.pollInterval, timings.briefPolls, func() bool {
+		return l.target.PromptRead(ctx, promptPath)
+	}) {
 		return fmt.Errorf("cannot confirm that %s read its brief; window %s is left open", rec.Name, rec.Window)
 	}
 
-	_ = store.MarkBriefRead(rec.Window)
-	return target.AfterBriefRead(ctx, rec)
+	_ = l.store.MarkBriefRead(rec.Window)
+	return l.target.AfterBriefRead(ctx, rec)
 }
 
 func resolvePhysicalDir(dir string) (string, error) {
