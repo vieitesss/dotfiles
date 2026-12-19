@@ -163,7 +163,7 @@ func DirtyWorktree(ctx context.Context, host, wt string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	out, err := runRemoteScript(ctx, sshTarget, nil, []string{wt}, `git -C "$1" status --porcelain`)
+	out, err := runRemoteScript(ctx, sshTarget, nil, []string{wt}, `git -C "$1" status --porcelain --untracked-files=normal`)
 	if err != nil {
 		return nil, err
 	}
