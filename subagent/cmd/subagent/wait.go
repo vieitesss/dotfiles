@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"strconv"
 	"strings"
 	"syscall"
@@ -113,7 +112,7 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 	if opts.target == "" {
 		return errors.New("wait needs a WINDOW")
 	}
-	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	ctx, stop := catchSignals(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	rexClient, err := rex.Find()

@@ -689,6 +689,92 @@ func TestFetchSignalStopsReportCopy(t *testing.T) {
 	}
 }
 
+func TestFetchIgnoredSignalsDoNotStopFetch(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		sig  syscall.Signal
+	}{
+		{name: "SIGHUP", sig: syscall.SIGHUP},
+		{name: "SIGINT", sig: syscall.SIGINT},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rf := newRemoteFixture(t)
+			launchRemoteForReturn(t, rf, "widget")
+			rec := rf.onlyRecord()
+			writeRemoteReport(t, rec.RemoteReport, "Done.\n")
+
+			_, releaseGate := newFIFOGate(t, filepath.Join(rf.root, "copy-gate"))
+			sshPath := filepath.Join(rf.binDir, "ssh")
+			orig, err := os.ReadFile(sshPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeExe(t, sshPath, fmt.Sprintf(`#!/bin/sh
+case "$*" in *'exit 3; fi; cat'*)
+    echo $$ > "$FIXTURE_DIR/ignored-copy.pid"
+    exec 3< "$FIXTURE_DIR/copy-gate"
+    read -r _ <&3 || true
+    exec 3<&-
+    ;;
+esac
+%s`, strings.TrimPrefix(string(orig), "#!/bin/sh\n")))
+
+			cmd := exec.Command("/bin/sh", "-c", fmt.Sprintf("trap '' HUP INT TERM; exec '%s' fetch '%s'", binaryPath, rec.Name))
+			cmd.Dir = rf.workRepo
+			cmd.Env = rf.buildEnv()
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout = &stdout
+			cmd.Stderr = &stderr
+			if err := cmd.Start(); err != nil {
+				t.Fatalf("start fetch: %v", err)
+			}
+			waitDone := make(chan error, 1)
+			go func() { waitDone <- cmd.Wait() }()
+			waited := false
+			t.Cleanup(func() {
+				if !waited {
+					_ = cmd.Process.Kill()
+					releaseGate()
+					select {
+					case <-waitDone:
+					case <-time.After(testWaitTimeout):
+					}
+				}
+			})
+			pid := waitForPIDFile(t, filepath.Join(rf.root, "ignored-copy.pid"))
+			registerPIDCleanup(t, pid)
+			if err := cmd.Process.Signal(tc.sig); err != nil {
+				t.Fatalf("send %s: %v", tc.name, err)
+			}
+			select {
+			case err := <-waitDone:
+				waited = true
+				t.Fatalf("fetch exited after ignored %s: %v\nstderr:\n%s", tc.name, err, stderr.String())
+			case <-time.After(time.Second):
+			}
+			releaseGate()
+			select {
+			case err := <-waitDone:
+				waited = true
+				if err != nil {
+					t.Fatalf("fetch failed after ignored %s: %v\nstderr:\n%s", tc.name, err, stderr.String())
+				}
+			case <-time.After(testWaitTimeout):
+				t.Fatalf("fetch did not finish after ignored %s", tc.name)
+			}
+			data, err := os.ReadFile(rec.Report)
+			if err != nil {
+				t.Fatalf("read copied report: %v", err)
+			}
+			if string(data) != "Done.\n" {
+				t.Fatalf("copied report = %q", data)
+			}
+		})
+	}
+}
+
 func remoteRepoPath(rf *remoteFixture) string {
 	return filepath.Join(rf.remoteHome, "work")
 }
@@ -828,6 +914,28 @@ func TestFetchRemoteSubagent(t *testing.T) {
 		assertContains(t, stderr, "refusing to move it")
 		if got := gitOutput(t, rf.workRepo, "rev-parse", "refs/heads/"+rec.Name); got != base {
 			t.Fatalf("local branch changed to %s, want unchanged %s", got, base)
+		}
+	})
+
+	t.Run("refuses diverged branch checked out in a worktree", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		base := gitOutput(t, rf.workRepo, "rev-parse", "HEAD")
+		linked := filepath.Join(rf.home, "linked_diverged")
+		gitOutput(t, rf.workRepo, "worktree", "add", "-q", "-b", rec.Name, linked, base)
+		localTip := commitRemoteFile(t, linked, "local.txt", "local work\n")
+		commitRemoteFile(t, rf.remoteWorktree(rec.Name), "remote.txt", "remote work\n")
+
+		_, stderr, code := rf.runInDir(rf.workRepo, "", "fetch", rec.Name)
+		if code == 0 {
+			t.Fatalf("expected diverged checked-out branch fetch to fail")
+		}
+		assertContains(t, stderr, "local branch "+rec.Name+" has diverged from rpi/"+rec.Name)
+		assertContains(t, stderr, "refusing to force-update it")
+		assertNotContains(t, stderr, "checked out in worktree")
+		if got := gitOutput(t, rf.workRepo, "rev-parse", "refs/heads/"+rec.Name); got != localTip {
+			t.Fatalf("local branch changed to %s, want %s", got, localTip)
 		}
 	})
 
@@ -1169,6 +1277,33 @@ func TestCloseRemoteSubagent(t *testing.T) {
 		}
 		if files := rf.stateFiles(); len(files) != 0 {
 			t.Fatalf("close after fetching missing worktree kept records: %v", files)
+		}
+		if out, err := exec.Command("git", "-C", remoteRepoPath(rf), "rev-parse", "--verify", "refs/heads/"+rec.Name).CombinedOutput(); err == nil {
+			t.Fatalf("close after fetching missing worktree left remote branch: %s", out)
+		}
+	})
+
+	t.Run("missing worktree reports branch left when branch deletion fails", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		if err := os.RemoveAll(rec.CWD); err != nil {
+			t.Fatal(err)
+		}
+		failSSHContaining(t, rf, "update-ref -d")
+
+		_, stderr, code := rf.run("close", rec.Name)
+		if code == 0 {
+			t.Fatalf("expected branch deletion failure to fail close")
+		}
+		assertContains(t, stderr, "could not delete remote branch "+rec.Name)
+		assertContains(t, stderr, "branch left")
+		assertContains(t, stderr, "kept record")
+		if len(rf.stateFiles()) != 1 {
+			t.Fatalf("branch deletion failure dropped record: %v", rf.stateFiles())
+		}
+		if out, err := exec.Command("git", "-C", remoteRepoPath(rf), "rev-parse", "--verify", "refs/heads/"+rec.Name).CombinedOutput(); err != nil {
+			t.Fatalf("branch deletion failure removed branch: %v\n%s", err, out)
 		}
 	})
 

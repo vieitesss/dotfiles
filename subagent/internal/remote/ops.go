@@ -186,7 +186,7 @@ func (c Conn) DirtyWorktree(ctx context.Context, wt string) ([]string, error) {
 // branchTip is non-empty and the branch still points at that commit.
 func (c Conn) RemoveWorktree(ctx context.Context, repo, wt, branch, branchTip string) error {
 	args := []string{repo, wt}
-	body := `git -C "$1" worktree remove --force "$2"`
+	body := `if [ -d "$2" ]; then git -C "$1" worktree remove --force "$2"; fi`
 	if branchTip != "" {
 		args = append(args, branch, branchTip)
 		body = `cur=$(git -C "$1" rev-parse --verify "refs/heads/$3^{commit}" 2>/dev/null) || cur=

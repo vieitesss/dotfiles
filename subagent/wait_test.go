@@ -1,6 +1,7 @@
 package subagent_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -1190,4 +1192,73 @@ func TestWaitRemoteHostAndValidation(t *testing.T) {
 			assertContains(t, stderr, "unknown window or Subagent name")
 		}
 	})
+}
+
+func TestWaitIgnoredSignalsDoNotStopWait(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		sig  syscall.Signal
+	}{
+		{name: "SIGHUP", sig: syscall.SIGHUP},
+		{name: "SIGINT", sig: syscall.SIGINT},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.setEnv("SUBAGENT_WAIT_POLL_MS", "20")
+			window, block, _, report := seedWaitRecord(t, f, "ignored-signal")
+			f.setRexProcessBlock(block, `{"last_exit":null}`)
+
+			cmd := exec.Command("/bin/sh", "-c", fmt.Sprintf("trap '' HUP INT TERM; exec '%s' wait '%s'", binaryPath, window))
+			cmd.Dir = f.repoDir
+			cmd.Env = f.buildEnv()
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout = &stdout
+			cmd.Stderr = &stderr
+			if err := cmd.Start(); err != nil {
+				t.Fatalf("start wait: %v", err)
+			}
+			waitDone := make(chan error, 1)
+			go func() { waitDone <- cmd.Wait() }()
+			waited := false
+			t.Cleanup(func() {
+				if !waited {
+					_ = cmd.Process.Kill()
+					select {
+					case <-waitDone:
+					case <-time.After(testWaitTimeout):
+					}
+				}
+			})
+			waitForCondition(t, "wait to poll rex", func() bool {
+				return strings.Contains(f.readLog("rex.log"), "block call -b "+block+" process")
+			})
+			if err := cmd.Process.Signal(tc.sig); err != nil {
+				t.Fatalf("send %s: %v", tc.name, err)
+			}
+			select {
+			case err := <-waitDone:
+				waited = true
+				t.Fatalf("wait exited after ignored %s: %v\nstderr:\n%s", tc.name, err, stderr.String())
+			case <-time.After(time.Second):
+			}
+			if err := os.WriteFile(report, []byte("Summary\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			f.setRexProcessBlock(block, `{"last_exit":0}`)
+			select {
+			case err := <-waitDone:
+				waited = true
+				if err != nil {
+					t.Fatalf("wait failed after ignored %s: %v\nstderr:\n%s", tc.name, err, stderr.String())
+				}
+			case <-time.After(testWaitTimeout):
+				t.Fatalf("wait did not finish after ignored %s", tc.name)
+			}
+			if got := parseWaitJSON(t, stdout.String()); got.Reason != "exited" {
+				t.Fatalf("reason = %q, want exited", got.Reason)
+			}
+		})
+	}
 }

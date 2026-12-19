@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -24,7 +23,7 @@ func runFetch(ctx context.Context, errOut io.Writer, args []string) error {
 	if len(args) != 1 || args[0] == "" || strings.HasPrefix(args[0], "-") {
 		return fmt.Errorf("fetch needs exactly one NAME")
 	}
-	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	ctx, stop := catchSignals(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	rec, _, ok, err := state.Open().Resolve(args[0])
 	if err != nil {
@@ -95,27 +94,26 @@ func runFetch(ctx context.Context, errOut io.Writer, args []string) error {
 	case exists && gitIsAncestor(ctx, rec.Main, target, localTip):
 		fmt.Fprintf(errOut, "[subagent] local branch %s already contains %s/%s\n", rec.Name, rec.Host, rec.Name)
 	default:
-		localAncestor := exists && gitIsAncestor(ctx, rec.Main, localTip, target)
 		source := target
 		if info.Tip != "" && target == info.Tip {
 			source = branchRef
 		}
 		out, fetchErr := gitFetch(ctx, conn.Target(), info.Repo, rec.Main, source+":refs/heads/"+rec.Name)
 		if fetchErr != nil {
-			text := string(out)
-			lower := strings.ToLower(text)
+			lower := strings.ToLower(string(out))
+			if exists && strings.Contains(lower, "checked out") && !localHasCommit(ctx, rec.Main, target) {
+				_, _ = gitFetch(ctx, conn.Target(), info.Repo, rec.Main, target)
+			}
+			if exists && localHasCommit(ctx, rec.Main, target) && !gitIsAncestor(ctx, rec.Main, localTip, target) {
+				return fmt.Errorf("local branch %s has diverged from %s/%s (local %s, remote %s); refusing to force-update it", rec.Name, rec.Host, rec.Name, localTip, target)
+			}
 			if strings.Contains(lower, "checked out") {
-				if m := checkedOutAtRe.FindStringSubmatch(text); len(m) > 1 {
+				if m := checkedOutAtRe.FindStringSubmatch(string(out)); len(m) > 1 {
 					return fmt.Errorf("local branch %s is checked out in worktree %s; refusing to move it", rec.Name, m[1])
 				}
-				return fmt.Errorf("local branch %s is checked out in a worktree; refusing to move it: %v", rec.Name, gitErr(fetchErr, text))
+				return fmt.Errorf("local branch %s is checked out in a worktree; refusing to move it: %v", rec.Name, gitErr(fetchErr, string(out)))
 			}
-			if exists && !localAncestor && (strings.Contains(lower, "non-fast-forward") ||
-				strings.Contains(lower, "not possible to fast-forward") || strings.Contains(lower, "fetch first")) {
-				return fmt.Errorf("local branch %s has diverged from %s/%s (local %s, remote %s); refusing to force-update it",
-					rec.Name, rec.Host, rec.Name, localTip, target)
-			}
-			return fmt.Errorf("git fetch from %s failed for branch %s: %v", conn.Target(), rec.Name, gitErr(fetchErr, text))
+			return fmt.Errorf("git fetch from %s failed for branch %s: %v", conn.Target(), rec.Name, gitErr(fetchErr, string(out)))
 		}
 		if exists {
 			fmt.Fprintf(errOut, "[subagent] fast-forwarded local branch %s to %s\n", rec.Name, target)

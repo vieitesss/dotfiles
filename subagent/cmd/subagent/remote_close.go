@@ -50,11 +50,18 @@ func closeRemote(ctx context.Context, errOut io.Writer, rec state.Record, stateP
 				return fmt.Errorf("remote worktree %s on %s is already gone; remote branch %s has commits not in the local repo (%s); kept record %s\n[subagent] run `subagent fetch %s`, then `subagent close %s`",
 					rec.CWD, rec.Host, rec.Name, info.Tip, statePath, rec.Name, rec.Name)
 			}
+			if err := conn.RemoveWorktree(ctx, info.Repo, rec.CWD, rec.Name, info.Tip); err != nil {
+				return fmt.Errorf("could not delete remote branch %s on %s: %v; branch left, kept record %s", rec.Name, rec.Host, err, statePath)
+			}
 		}
 		if err := state.RemoveFile(statePath); err != nil {
 			return err
 		}
-		fmt.Fprintf(errOut, "[subagent] remote worktree %s on %s is already gone\n", rec.CWD, rec.Host)
+		if info.Tip != "" {
+			fmt.Fprintf(errOut, "[subagent] remote worktree %s on %s is already gone; removed remote branch %s\n", rec.CWD, rec.Host, rec.Name)
+		} else {
+			fmt.Fprintf(errOut, "[subagent] remote worktree %s on %s is already gone\n", rec.CWD, rec.Host)
+		}
 		return nil
 	case "not-git":
 		return fmt.Errorf("remote worktree %s on %s is not a git checkout; kept record %s", rec.CWD, rec.Host, statePath)

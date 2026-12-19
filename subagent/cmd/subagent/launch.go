@@ -238,21 +238,7 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	// Catch termination signals from workspace setup until the window is open
 	// so remote resources and unrecorded prompt files are cleaned up on abort,
 	// while stdin brief reads retain OS default signal termination.
-	caught := make([]os.Signal, 0, 3)
-	for _, sig := range []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP} {
-		if sysSig, ok := sig.(syscall.Signal); ok && signal.Ignored(sysSig) {
-			continue
-		}
-		caught = append(caught, sig)
-	}
-	var sigCtx context.Context
-	var stop context.CancelFunc
-	if len(caught) == 0 {
-		// NotifyContext with no signals catches every signal; catch none instead.
-		sigCtx, stop = context.WithCancel(ctx)
-	} else {
-		sigCtx, stop = signal.NotifyContext(ctx, caught...)
-	}
+	sigCtx, stop := catchSignals(ctx, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 
 	prep, err := target.Prepare(sigCtx, rexClient, rec.Name, stageEntry.Skills)
@@ -275,6 +261,21 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	}
 
 	return json.NewEncoder(stdout).Encode(newLaunchResult(rec, fallback))
+}
+
+func catchSignals(ctx context.Context, signals ...os.Signal) (context.Context, context.CancelFunc) {
+	caught := make([]os.Signal, 0, len(signals))
+	for _, sig := range signals {
+		if sysSig, ok := sig.(syscall.Signal); ok && signal.Ignored(sysSig) {
+			continue
+		}
+		caught = append(caught, sig)
+	}
+	if len(caught) == 0 {
+		// NotifyContext with no signals catches every signal; catch none instead.
+		return ctx, func() {}
+	}
+	return signal.NotifyContext(ctx, caught...)
 }
 
 func resolveProfile(opts launchOptions) (catalog.StageEntry, catalog.Profile, bool, error) {
