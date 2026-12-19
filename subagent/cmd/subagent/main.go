@@ -76,6 +76,10 @@ Usage:
       no record show flagged untracked. An unreachable Host prints
       ` + "`HOST unreachable`" + `, and ls still exits 0.
 
+  subagent place
+      Measure the local Host and every ssh Host in machines.toml, print one
+      status line per Host, and print the chosen Host or a wait: reason.
+
 REX_BLOCK identifies the caller's Rex terminal (resolved via rex whoami), and recado whoami the caller's address.
 `
 
@@ -111,6 +115,14 @@ func main() {
 		}
 		if err := runLS(context.Background(), os.Stdout); err != nil {
 			die("%v", err)
+		}
+	case "place":
+		code, err := runPlace(context.Background(), os.Stdout, os.Stderr, args)
+		if err != nil {
+			die("%v", err)
+		}
+		if code != 0 {
+			os.Exit(code)
 		}
 	case "help", "-h", "--help":
 		fmt.Fprint(os.Stdout, usageText)
