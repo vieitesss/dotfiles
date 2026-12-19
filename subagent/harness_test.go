@@ -1125,9 +1125,27 @@ func (f *fixture) runWithStdinAsync(stdin string, args ...string) <-chan runResu
 
 func (f *fixture) runAsyncWith(stdin string, args ...string) <-chan runResult {
 	done := make(chan runResult, 1)
+	cmd := exec.Command(binaryPath, args...)
+	cmd.Dir = f.repoDir
+	cmd.Env = f.buildEnv()
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	p := startCmd(f.t, cmd)
 	go func() {
-		out, errOut, code := f.runWithStdin(stdin, args...)
-		done <- runResult{out, errOut, code}
+		<-p.done
+		code := 0
+		if p.err != nil {
+			if exitErr, ok := p.err.(*exec.ExitError); ok {
+				code = exitErr.ExitCode()
+			} else {
+				code = -1
+			}
+		}
+		done <- runResult{outBuf.String(), errBuf.String(), code}
 	}()
 	return done
 }
