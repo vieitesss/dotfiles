@@ -1199,6 +1199,55 @@ func TestLaunchUnreadableWindowOutputKeepsPromptAndReportsPath(t *testing.T) {
 	}
 }
 
+func TestLaunchRefusesNULBrief(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		stdin string
+	}{
+		{name: "embedded NUL", stdin: "first\x00second\n"},
+		{name: "leading NUL", stdin: "\x00brief\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			hookMarker := filepath.Join(f.root, "hook-ran")
+			hookPath := filepath.Join(f.repoDir, ".agents", "worktree-setup")
+			if err := os.MkdirAll(filepath.Dir(hookPath), 0o755); err != nil {
+				t.Fatalf("mkdir hook dir: %v", err)
+			}
+			if err := os.WriteFile(hookPath, []byte(fmt.Sprintf("#!/bin/sh\n: > %q\n", hookMarker)), 0o755); err != nil {
+				t.Fatalf("write hook: %v", err)
+			}
+
+			_, stderr, code := f.runWithStdin(tc.stdin,
+				"launch", "--stage", "build", "--item", "nul-brief")
+			if code == 0 {
+				t.Fatalf("expected non-zero exit code for NUL brief")
+			}
+			assertContains(t, stderr, "NUL")
+			if f.readLog("hook-ran") != "" {
+				t.Fatalf("worktree-setup hook ran despite NUL brief")
+			}
+			if f.readLog("rex.log") != "" {
+				t.Fatalf("rex ran despite NUL brief:\n%s", f.readLog("rex.log"))
+			}
+			if f.readLog("recado.log") != "" {
+				t.Fatalf("recado ran despite NUL brief:\n%s", f.readLog("recado.log"))
+			}
+			if f.readLog("pi.log") != "" {
+				t.Fatalf("pi ran despite NUL brief:\n%s", f.readLog("pi.log"))
+			}
+			tmpEntries, err := os.ReadDir(f.tmpDir)
+			if err != nil {
+				t.Fatalf("readdir tmpdir: %v", err)
+			}
+			if len(tmpEntries) > 0 {
+				t.Fatalf("NUL brief left prompt files in TMPDIR: %v", tmpEntries)
+			}
+		})
+	}
+}
+
 func TestLaunchPlacement(t *testing.T) {
 	t.Parallel()
 	t.Run("placement wait refuses launch before opening window", func(t *testing.T) {
