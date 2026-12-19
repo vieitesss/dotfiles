@@ -95,13 +95,39 @@ func (c *Client) Alive(ctx context.Context, server, block string) AliveStatus {
 	return StatusExited
 }
 
-func (c *Client) run(ctx context.Context, server string, args ...string) ([]byte, error) {
+// BlockProcess returns the raw JSON output of `rex block call -b block process`.
+func (c *Client) BlockProcess(ctx context.Context, server, block string) ([]byte, error) {
+	return c.run(ctx, server, "block", "call", "-b", block, "process")
+}
+
+// CloseWindow asks Rex to close window on server (empty for local).
+// It returns combined stdout/stderr (without trailing newlines), the exit code,
+// and any non-ExitError execution error.
+func (c *Client) CloseWindow(ctx context.Context, server, window string) (string, int, error) {
+	cmd := exec.CommandContext(ctx, c.BinPath, c.buildArgs(server, "window", "close", window)...)
+	out, err := cmd.CombinedOutput()
+	trimmed := strings.TrimRight(string(out), "\r\n")
+	if err == nil {
+		return trimmed, 0, nil
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return trimmed, exitErr.ExitCode(), nil
+	}
+	return trimmed, -1, err
+}
+
+func (c *Client) buildArgs(server string, args ...string) []string {
 	cmdArgs := make([]string, 0, len(args)+3)
 	if server != "" && server != "local" {
 		cmdArgs = append(cmdArgs, "-S", server)
 	}
 	cmdArgs = append(cmdArgs, "--autostart=false")
 	cmdArgs = append(cmdArgs, args...)
-	cmd := exec.CommandContext(ctx, c.BinPath, cmdArgs...)
+	return cmdArgs
+}
+
+func (c *Client) run(ctx context.Context, server string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, c.BinPath, c.buildArgs(server, args...)...)
 	return cmd.Output()
 }

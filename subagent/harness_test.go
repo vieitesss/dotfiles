@@ -151,6 +151,21 @@ case "$sub" in
         fi
         ;;
     window)
+        if [ "${1:-}" = close ]; then
+            if [ -f "$FIXTURE_DIR/rex-close-fail-$server" ]; then
+                printf 'Error: window target "%s" not found\n' "${2:-}" >&2
+                exit 3
+            fi
+            if [ -f "$FIXTURE_DIR/rex-close-refusal-$server" ]; then
+                printf 'Error: Rex session not found; window still open\n' >&2
+                exit 1
+            fi
+            if [ -f "$FIXTURE_DIR/rex-close-error-$server" ]; then
+                printf 'Rex connection reset; window still open\n' >&2
+                exit 1
+            fi
+            exit 0
+        fi
         if [ -f "$FIXTURE_DIR/rex-windows-$server.json" ]; then
             cat "$FIXTURE_DIR/rex-windows-$server.json"
         else
