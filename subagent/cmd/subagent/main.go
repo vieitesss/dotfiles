@@ -101,6 +101,10 @@ func main() {
 		if err := catalog.PrintStages(os.Stdout); err != nil {
 			die("%v", err)
 		}
+	case "launch":
+		if err := runLaunch(context.Background(), args, os.Stdin, os.Stdout, os.Stderr); err != nil {
+			die("%v", err)
+		}
 	case "ls":
 		if len(args) != 0 {
 			die("ls takes no arguments")

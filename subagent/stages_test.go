@@ -138,10 +138,10 @@ func TestHelpAndUnknownCommands(t *testing.T) {
 			wantStderr: "unknown command: cap",
 		},
 		{
-			name:       "unbuilt launch is unknown",
-			args:       []string{"launch"},
+			name:       "unbuilt wait is unknown",
+			args:       []string{"wait"},
 			wantCode:   1,
-			wantStderr: "unknown command: launch",
+			wantStderr: "unknown command: wait",
 		},
 	}
 

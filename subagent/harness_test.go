@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,9 +15,18 @@ import (
 	"time"
 )
 
-var binaryPath string
+var (
+	binaryPath        string
+	templateRepoDir   string
+	templateBinDir    string
+	templateSkillsDir string
+)
 
 func TestMain(m *testing.M) {
+	if os.Getenv("SUBAGENT_TEST_HOLD_LOCK") == "1" {
+		os.Exit(m.Run())
+	}
+
 	tmpDir, err := os.MkdirTemp("", "subagent-test-bin-*")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "create temp bin dir: %v\n", err)
@@ -30,6 +40,40 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	binaryPath = bin
+
+	templateRepoDir = filepath.Join(tmpDir, "repo-template")
+	if err := os.MkdirAll(templateRepoDir, 0o755); err != nil {
+		fmt.Fprintf(os.Stderr, "mkdir template repo: %v\n", err)
+		os.RemoveAll(tmpDir)
+		os.Exit(1)
+	}
+	if out, err := exec.Command("git", "-C", templateRepoDir, "init", "-q").CombinedOutput(); err != nil {
+		fmt.Fprintf(os.Stderr, "git init template: %v\n%s\n", err, out)
+		os.RemoveAll(tmpDir)
+		os.Exit(1)
+	}
+	if out, err := exec.Command(
+		"git", "-C", templateRepoDir,
+		"-c", "user.email=subagent@test",
+		"-c", "user.name=subagent",
+		"commit", "-q", "--allow-empty", "-m", "fixture",
+	).CombinedOutput(); err != nil {
+		fmt.Fprintf(os.Stderr, "git commit template: %v\n%s\n", err, out)
+		os.RemoveAll(tmpDir)
+		os.Exit(1)
+	}
+
+	templateBinDir = filepath.Join(tmpDir, "bin-template")
+	if err := os.MkdirAll(templateBinDir, 0o755); err != nil {
+		fmt.Fprintf(os.Stderr, "mkdir template bin: %v\n", err)
+		os.RemoveAll(tmpDir)
+		os.Exit(1)
+	}
+	writeStubTemplates(templateBinDir)
+
+	templateSkillsDir = filepath.Join(tmpDir, "skills-template")
+	writeSkillTemplates(templateSkillsDir)
+
 	code := m.Run()
 	os.RemoveAll(tmpDir)
 	os.Exit(code)
@@ -72,7 +116,11 @@ func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	t.Parallel()
 
-	root := t.TempDir()
+	rawRoot := t.TempDir()
+	root, err := filepath.EvalSymlinks(rawRoot)
+	if err != nil {
+		root = rawRoot
+	}
 	home := filepath.Join(root, "home")
 	stateDir := filepath.Join(root, "state")
 	tmpDir := filepath.Join(root, "tmp")
@@ -87,6 +135,7 @@ func newFixture(t *testing.T) *fixture {
 
 	initGitRepo(t, repoDir)
 	installStubs(t, binDir)
+	installStageSkills(t, home)
 
 	return &fixture{
 		t:        t,
@@ -97,34 +146,90 @@ func newFixture(t *testing.T) *fixture {
 		binDir:   binDir,
 		repoDir:  repoDir,
 		env: map[string]string{
-			"HOME":           home,
-			"XDG_STATE_HOME": stateDir,
-			"TMPDIR":         tmpDir,
-			"FIXTURE_DIR":    root,
-			"PATH":           binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+			"HOME":                   home,
+			"XDG_STATE_HOME":         stateDir,
+			"TMPDIR":                 tmpDir,
+			"FIXTURE_DIR":            root,
+			"STUB_BIN":               binDir,
+			"SHELL":                  filepath.Join(binDir, "shell"),
+			"REX_BLOCK":              "block:test",
+			"SUBAGENT_POLL_MS":       "2",
+			"SUBAGENT_STARTUP_POLLS": "1",
+			"SUBAGENT_BRIEF_POLLS":   "10",
+			"CLAUDECODE":             "1",
+			"PATH":                   binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 		},
+	}
+}
+
+func installStageSkills(t *testing.T, home string) {
+	t.Helper()
+	linkTree(t, templateSkillsDir, filepath.Join(home, ".agents", "skills"))
+}
+
+func writeSkillTemplates(skillsDir string) {
+	skills := []string{
+		"research", "why", "tdd", "coding", "principles",
+		"writing-for-agents", "unslop", "zero-tech-debt",
+		"retro", "review", "interrogate",
+	}
+	for _, skill := range skills {
+		dir := filepath.Join(skillsDir, skill)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			fmt.Fprintf(os.Stderr, "mkdir skill %s: %v\n", skill, err)
+			os.Exit(1)
+		}
+		content := fmt.Sprintf("---\nname: %s\n---\n", skill)
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(content), 0o644); err != nil {
+			fmt.Fprintf(os.Stderr, "write skill %s: %v\n", skill, err)
+			os.Exit(1)
+		}
+	}
+}
+
+func linkTree(t *testing.T, srcRoot, dstRoot string) {
+	t.Helper()
+	err := filepath.WalkDir(srcRoot, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(srcRoot, path)
+		if err != nil {
+			return err
+		}
+		dst := filepath.Join(dstRoot, rel)
+		if d.IsDir() {
+			return os.MkdirAll(dst, 0o755)
+		}
+		if err := os.Link(path, dst); err == nil {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(dst, data, info.Mode())
+	})
+	if err != nil {
+		t.Fatalf("link tree %s -> %s: %v", srcRoot, dstRoot, err)
 	}
 }
 
 func initGitRepo(t *testing.T, dir string) {
 	t.Helper()
-	gitInit := exec.Command("git", "-C", dir, "init", "-q")
-	if out, err := gitInit.CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v\n%s", err, out)
-	}
-	gitCommit := exec.Command(
-		"git", "-C", dir,
-		"-c", "user.email=subagent@test",
-		"-c", "user.name=subagent",
-		"commit", "-q", "--allow-empty", "-m", "fixture",
-	)
-	if out, err := gitCommit.CombinedOutput(); err != nil {
-		t.Fatalf("git commit: %v\n%s", err, out)
-	}
+	linkTree(t, templateRepoDir, dir)
 }
 
 func installStubs(t *testing.T, binDir string) {
 	t.Helper()
+	linkTree(t, templateBinDir, binDir)
+}
+
+func writeStubTemplates(binDir string) {
 
 	rexStub := `#!/bin/sh
 set -eu
@@ -143,6 +248,17 @@ fi
 sub="${1:-}"
 [ "$#" -gt 0 ] && shift
 case "$sub" in
+    whoami)
+        if [ -f "$FIXTURE_DIR/rex-whoami-fail" ]; then
+            printf 'Error: rex daemon unreachable\n' >&2
+            exit 1
+        fi
+        if [ -f "$FIXTURE_DIR/rex-whoami.json" ]; then
+            cat "$FIXTURE_DIR/rex-whoami.json"
+        else
+            printf '{"session_id":"session:test","block_id":"block:test"}\n'
+        fi
+        ;;
     ls)
         if [ -f "$FIXTURE_DIR/rex-sessions-$server" ]; then
             cat "$FIXTURE_DIR/rex-sessions-$server"
@@ -151,11 +267,60 @@ case "$sub" in
         fi
         ;;
     window)
-        if [ -f "$FIXTURE_DIR/rex-windows-$server.json" ]; then
-            cat "$FIXTURE_DIR/rex-windows-$server.json"
-        else
-            printf '{"windows":[]}\n'
-        fi
+        wsub="${1:-}"
+        case "$wsub" in
+            new)
+                if [ -f "$FIXTURE_DIR/rex-window-new-fail" ]; then
+                    cat "$FIXTURE_DIR/rex-window-new-fail" >&2
+                    exit 1
+                fi
+                if [ -f "$FIXTURE_DIR/rex-window-new-bad" ]; then
+                    cat "$FIXTURE_DIR/rex-window-new-bad"
+                    exit 0
+                fi
+                shift
+                label=""
+                while [ "$#" -gt 0 ]; do
+                    case "$1" in
+                        -s) shift; label="${2:-}"; shift ;;
+                        --) shift; break ;;
+                        *) shift ;;
+                    esac
+                done
+                [ "$#" -gt 0 ] || exit 1
+                if [ ! -f "$FIXTURE_DIR/rex-skip-child" ]; then
+                    "$@" >"$FIXTURE_DIR/rex-child-$$.log" 2>&1 || {
+                        cat "$FIXTURE_DIR/rex-child-$$.log" >&2
+                        exit 1
+                    }
+                fi
+                while ! mkdir "$FIXTURE_DIR/rex-stub.lock" 2>/dev/null; do :; done
+                n=1
+                if [ -f "$FIXTURE_DIR/rex-window-seq" ]; then
+                    n=$(($(cat "$FIXTURE_DIR/rex-window-seq") + 1))
+                fi
+                printf '%s\n' "$n" > "$FIXTURE_DIR/rex-window-seq"
+                printf '%s\twin-%s\n' "$label" "$n" >> "$FIXTURE_DIR/rex-windowlist-$server"
+                printf '{"windows":[' > "$FIXTURE_DIR/rex-windows-$server.json"
+                first=1
+                while IFS="$(printf '\t')" read -r w_label w_id; do
+                    [ -n "${w_id:-}" ] || continue
+                    [ "$first" -eq 1 ] || printf ',' >> "$FIXTURE_DIR/rex-windows-$server.json"
+                    first=0
+                    printf '{"label":"%s","window_id":"%s"}' "$w_label" "$w_id" >> "$FIXTURE_DIR/rex-windows-$server.json"
+                done < "$FIXTURE_DIR/rex-windowlist-$server"
+                printf ']}\n' >> "$FIXTURE_DIR/rex-windows-$server.json"
+                rmdir "$FIXTURE_DIR/rex-stub.lock"
+                printf '{"window_id":"win-%s","block_ids":["blk-%s"]}\n' "$n" "$n"
+                ;;
+            *)
+                if [ -f "$FIXTURE_DIR/rex-windows-$server.json" ]; then
+                    cat "$FIXTURE_DIR/rex-windows-$server.json"
+                else
+                    printf '{"windows":[]}\n'
+                fi
+                ;;
+        esac
         ;;
     block)
         block=""
@@ -167,6 +332,20 @@ case "$sub" in
             fi
             prev="$arg"
         done
+        if [ -f "$FIXTURE_DIR/rex-alive-polls" ]; then
+            max_polls=$(cat "$FIXTURE_DIR/rex-alive-polls")
+            calls=1
+            if [ -f "$FIXTURE_DIR/rex-calls" ]; then
+                calls=$(($(cat "$FIXTURE_DIR/rex-calls") + 1))
+            fi
+            printf '%s\n' "$calls" > "$FIXTURE_DIR/rex-calls"
+            if [ "$calls" -le "$max_polls" ]; then
+                printf '{"last_exit":null}\n'
+            else
+                printf '{"last_exit":0}\n'
+            fi
+            exit 0
+        fi
         if [ -n "$block" ] && [ -f "$FIXTURE_DIR/rex-process-$block.json" ]; then
             cat "$FIXTURE_DIR/rex-process-$block.json"
         elif [ -f "$FIXTURE_DIR/rex-process-$server.json" ]; then
@@ -175,10 +354,167 @@ case "$sub" in
             printf '{"last_exit":null}\n'
         fi
         ;;
+    capture)
+        if [ -f "$FIXTURE_DIR/rex-capture" ]; then
+            cat "$FIXTURE_DIR/rex-capture"
+        else
+            printf 'simulated agent crash on startup\n'
+        fi
+        ;;
     *)
         exit 1
         ;;
 esac
+`
+	shellStub := `#!/bin/sh
+set -eu
+case ":${PATH}:" in
+    *":${STUB_BIN}:"*) ;;
+    *) exit 99 ;;
+esac
+case "${1:-}" in
+    -c|-lc) shift ;;
+    *) exit 99 ;;
+esac
+exec /bin/sh -c "$@"
+`
+	recadoStub := `#!/bin/sh
+set -eu
+printf '%s\n' "$*" >> "$FIXTURE_DIR/recado.log"
+case "${1:-}" in
+    whoami)
+        if [ -f "$FIXTURE_DIR/recado-whoami-fail" ]; then
+            exit 1
+        fi
+        if [ -f "$FIXTURE_DIR/recado-whoami" ]; then
+            cat "$FIXTURE_DIR/recado-whoami"
+        else
+            printf 'recado://local/manager\n'
+        fi
+        ;;
+esac
+`
+	piStub := `#!/bin/sh
+set -eu
+case ":${PATH}:" in
+    *":${STUB_BIN}:"*) ;;
+    *) exit 99 ;;
+esac
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --model|--thinking|--append-system-prompt)
+            printf '%s=%s\n' "$1" "$2" >> "$FIXTURE_DIR/pi.log"
+            shift 2
+            ;;
+        --)
+            shift
+            [ "$#" -eq 1 ] || exit 1
+            printf '%s\n' "$1" > "$FIXTURE_DIR/prompt.md"
+            for name in RECADO_ADDR RECADO_MANAGER GIT_EDITOR GIT_SEQUENCE_EDITOR GIT_TERMINAL_PROMPT GIT_PAGER PAGER GH_PROMPT_DISABLED CLAUDECODE ANTIGRAVITY_CONVERSATION_ID; do
+                printf '%s=%s\n' "$name" "$(printenv "$name" || printf '<unset>')" >> "$FIXTURE_DIR/pi-env"
+            done
+            exit 0
+            ;;
+        *) exit 1 ;;
+    esac
+done
+exit 1
+`
+	agyStub := `#!/bin/sh
+set -eu
+case ":${PATH}:" in
+    *":${STUB_BIN}:"*) ;;
+    *) exit 99 ;;
+esac
+if [ "${1:-}" = "usage" ]; then
+    if [ -f "$FIXTURE_DIR/agy-usage-fail" ]; then
+        printf 'Error: cannot reach the quota service\n' >&2
+        exit 1
+    fi
+    if [ -f "$FIXTURE_DIR/agy-usage" ]; then
+        cat "$FIXTURE_DIR/agy-usage"
+    else
+        printf 'Gemini Models\tWeekly Limit Remaining\t100%%\t1970-01-01T00:00:00Z\n'
+        printf 'Gemini Models\tFive Hour Limit Remaining\tdisabled\t\n'
+        printf 'Claude and GPT models\tWeekly Limit Remaining\t100%%\t1970-01-01T00:00:00Z\n'
+        printf 'Claude and GPT models\tFive Hour Limit Remaining\t100%%\t1970-01-01T00:00:00Z\n'
+    fi
+    exit 0
+fi
+prompt=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --model|--mode|--settings)
+            printf '%s=%s\n' "$1" "$2" >> "$FIXTURE_DIR/agy.log"
+            shift 2
+            ;;
+        -i)
+            printf '%s\n' -i >> "$FIXTURE_DIR/agy.log"
+            shift
+            [ "$#" -eq 1 ] || exit 1
+            prompt="$1"
+            shift
+            ;;
+        *) exit 1 ;;
+    esac
+done
+[ -n "$prompt" ] || exit 1
+printf '%s\n' "$prompt" > "$FIXTURE_DIR/prompt.md"
+for name in RECADO_ADDR RECADO_MANAGER GIT_EDITOR GIT_SEQUENCE_EDITOR GIT_TERMINAL_PROMPT GIT_PAGER PAGER GH_PROMPT_DISABLED CI CLAUDECODE; do
+    printf '%s=%s\n' "$name" "$(printenv "$name" || printf '<unset>')" >> "$FIXTURE_DIR/agy-env"
+done
+`
+	claudeStub := `#!/bin/sh
+set -eu
+case ":${PATH}:" in
+    *":${STUB_BIN}:"*) ;;
+    *) exit 99 ;;
+esac
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --model|--effort|--permission-mode|--append-system-prompt)
+            printf '%s=%s\n' "$1" "$2" >> "$FIXTURE_DIR/claude.log"
+            shift 2
+            ;;
+        --)
+            shift
+            [ "$#" -eq 1 ] || exit 1
+            printf '%s\n' "$1" > "$FIXTURE_DIR/prompt.md"
+            printf 'CLAUDECODE=%s\n' "$(printenv CLAUDECODE || printf '<unset>')" >> "$FIXTURE_DIR/claude-env"
+            exit 0
+            ;;
+        *) exit 1 ;;
+    esac
+done
+exit 1
+`
+	opencodeStub := `#!/bin/sh
+set -eu
+case ":${PATH}:" in
+    *":${STUB_BIN}:"*) ;;
+    *) exit 99 ;;
+esac
+[ "${1:-}" = "mini" ] || exit 1
+printf 'subcmd=%s\n' "$1" >> "$FIXTURE_DIR/opencode.log"
+shift
+prompt=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --model)
+            printf '%s=%s\n' "$1" "$2" >> "$FIXTURE_DIR/opencode.log"
+            shift 2
+            ;;
+        --prompt)
+            shift
+            [ "$#" -eq 1 ] || exit 1
+            prompt="$1"
+            shift
+            ;;
+        *) exit 1 ;;
+    esac
+done
+[ -n "$prompt" ] || exit 1
+printf '%s\n' "$prompt" > "$FIXTURE_DIR/prompt.md"
 `
 	sshStub := `#!/bin/sh
 set -eu
@@ -204,14 +540,20 @@ if [ -f "$FIXTURE_DIR/ssh-fail-$target" ]; then
 fi
 exit 0
 `
-	writeExe(t, filepath.Join(binDir, "rex"), rexStub)
-	writeExe(t, filepath.Join(binDir, "ssh"), sshStub)
+	writeTemplateExe(filepath.Join(binDir, "rex"), rexStub)
+	writeTemplateExe(filepath.Join(binDir, "shell"), shellStub)
+	writeTemplateExe(filepath.Join(binDir, "recado"), recadoStub)
+	writeTemplateExe(filepath.Join(binDir, "pi"), piStub)
+	writeTemplateExe(filepath.Join(binDir, "agy"), agyStub)
+	writeTemplateExe(filepath.Join(binDir, "claude"), claudeStub)
+	writeTemplateExe(filepath.Join(binDir, "opencode"), opencodeStub)
+	writeTemplateExe(filepath.Join(binDir, "ssh"), sshStub)
 }
 
-func writeExe(t *testing.T, path, content string) {
-	t.Helper()
+func writeTemplateExe(path, content string) {
 	if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
-		t.Fatalf("write stub %s: %v", path, err)
+		fmt.Fprintf(os.Stderr, "write stub %s: %v\n", path, err)
+		os.Exit(1)
 	}
 }
 
@@ -225,9 +567,22 @@ func (f *fixture) unsetEnv(key string) {
 
 func (f *fixture) run(args ...string) (stdout, stderr string, exitCode int) {
 	f.t.Helper()
+	return f.runInDir(f.repoDir, "", args...)
+}
+
+func (f *fixture) runWithStdin(stdin string, args ...string) (stdout, stderr string, exitCode int) {
+	f.t.Helper()
+	return f.runInDir(f.repoDir, stdin, args...)
+}
+
+func (f *fixture) runInDir(dir, stdin string, args ...string) (stdout, stderr string, exitCode int) {
+	f.t.Helper()
 	cmd := exec.Command(binaryPath, args...)
-	cmd.Dir = f.repoDir
+	cmd.Dir = dir
 	cmd.Env = f.buildEnv()
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
@@ -241,6 +596,13 @@ func (f *fixture) run(args ...string) (stdout, stderr string, exitCode int) {
 		}
 	}
 	return outBuf.String(), errBuf.String(), exitCode
+}
+
+func (f *fixture) writeFixtureFile(name, content string) {
+	f.t.Helper()
+	if err := os.WriteFile(filepath.Join(f.root, name), []byte(content), 0o644); err != nil {
+		f.t.Fatalf("write fixture file %s: %v", name, err)
+	}
 }
 
 func (f *fixture) buildEnv() []string {

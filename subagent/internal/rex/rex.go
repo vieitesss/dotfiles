@@ -2,9 +2,11 @@
 package rex
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -93,6 +95,81 @@ func (c *Client) Alive(ctx context.Context, server, block string) AliveStatus {
 		return StatusRunning
 	}
 	return StatusExited
+}
+
+// WhoamiSession queries `rex whoami --json` and returns the caller's session_id.
+func (c *Client) WhoamiSession(ctx context.Context) (string, error) {
+	raw, err := c.run(ctx, "", "whoami", "--json")
+	if err != nil {
+		return "", errors.New("rex whoami failed; run from a live Rex terminal")
+	}
+	var payload struct {
+		SessionID string `json:"session_id"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil || payload.SessionID == "" {
+		return "", errors.New("rex whoami did not return a session_id; run from a live Rex terminal")
+	}
+	return payload.SessionID, nil
+}
+
+// WindowNew opens a detached Rex window and returns its window_id and first block_id.
+func (c *Client) WindowNew(ctx context.Context, server, session, name, cwd string, command []string) (windowID, blockID string, err error) {
+	args := make([]string, 0, len(command)+14)
+	if server != "" && server != "local" {
+		args = append(args, "-S", server)
+	}
+	args = append(args,
+		"--autostart=false",
+		"window", "new",
+		"-s", session, name,
+		"-c", cwd,
+		"--focus=false", "--keep-open", "--shell=none", "--json",
+		"--",
+	)
+	args = append(args, command...)
+
+	cmd := exec.CommandContext(ctx, c.BinPath, args...)
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	if runErr := cmd.Run(); runErr != nil {
+		hint := fmt.Sprintf("%s window ls -s %s", c.BinPath, session)
+		if server != "" && server != "local" {
+			hint = fmt.Sprintf("%s -S %s window ls -s %s", c.BinPath, server, session)
+		}
+		errMsg := strings.TrimRight(errBuf.String(), "\n")
+		if errMsg == "" {
+			errMsg = runErr.Error()
+		}
+		return "", "", fmt.Errorf("rex window new failed: %s\ncheck `%s` for a window named %s and close it before relaunching", errMsg, hint, name)
+	}
+
+	raw := strings.TrimSpace(outBuf.String())
+	var payload struct {
+		WindowID string   `json:"window_id"`
+		BlockIDs []string `json:"block_ids"`
+	}
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil || payload.WindowID == "" || len(payload.BlockIDs) == 0 || payload.BlockIDs[0] == "" {
+		return "", "", fmt.Errorf("cannot read rex window new output: %s", raw)
+	}
+	return payload.WindowID, payload.BlockIDs[0], nil
+}
+
+// CaptureTail returns up to the last n lines of a block's visible text.
+func (c *Client) CaptureTail(ctx context.Context, server, block string, n int) string {
+	raw, err := c.run(ctx, server, "capture", "-b", block, "--trim", "--unwrap")
+	if err != nil {
+		return ""
+	}
+	text := strings.TrimRight(string(raw), "\n")
+	if text == "" {
+		return ""
+	}
+	lines := strings.Split(text, "\n")
+	if n > 0 && len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (c *Client) run(ctx context.Context, server string, args ...string) ([]byte, error) {
