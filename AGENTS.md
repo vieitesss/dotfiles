@@ -60,13 +60,13 @@ The install script should:
    - `Darwin` means macOS.
    - `Linux` means Linux.
 2. Select the matching manifest automatically.
-3. For each manifest entry:
+3. Build `subagent/bin/subagent` with Go, or warn and skip the build when Go is not installed.
+4. For each manifest entry:
    - resolve the source relative to the repository root
    - expand the destination path
    - create the destination parent directory if needed
    - if the destination already exists as a file, directory, or symlink, warn the user and leave it unchanged
    - create the symlink only when the destination does not already exist
-4. Build `subagent/bin/subagent` with Go, or warn and skip the build when Go is not installed.
 5. Print clear actions as it runs.
 
 ## Development guidelines

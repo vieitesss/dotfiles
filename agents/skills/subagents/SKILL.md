@@ -6,9 +6,11 @@ description: Launch one or more Subagents in their own Rex windows — either fo
 Launch each Subagent in its own Rex window. Message it over recado until you
 accept its report, then fetch and close it.
 
-Use only `subagent` and `recado`, even when your harness provides built-in
-subagent, swarm, or messaging tools such as `agy`'s `invoke_subagent`, `swarm`,
-or `send_message`.
+Use `subagent` and `recado` instead of any built-in subagent, swarm, or
+messaging tool such as `agy`'s `invoke_subagent`, `swarm`, or `send_message`.
+Use `rex` only to inspect a window (`rex capture -b BLOCK`) or to close a window
+`subagent ls` marks `untracked` (`rex window close WINDOW`). Add `-S HOST`
+before the subcommand when the window is on a remote Host.
 
 `subagent` lives in `~/.local/bin`. If it is missing, run `./install.sh subagent`
 in the dotfiles repository, which requires Go. There is no script to call
@@ -22,7 +24,7 @@ each Stage's skills, profile, and fallback.
 | `pi`       | `<provider>/<model>`                                     |
 | `agy`      | `<model>`, for example `gemini-4-neon-high`              |
 | `claude`   | alias such as `opus` or `sonnet`, or full id             |
-| `opencode` | `<provider>/<model>`, or `<provider>/<model>#variant`    |
+| `opencode` | `<provider>/<model>`, or `<provider>/<model>#variant`; ignores `--effort`, set it with `#variant` |
 
 `subagent`, `recado`, `gh`, and commands targeting sibling worktrees reach state
 outside the workspace. On a sandboxed harness such as `agy`, run those commands
@@ -30,13 +32,17 @@ outside the sandbox directly rather than retrying after a sandbox denial.
 
 ## Launch
 
-- Create the worktree before calling `subagent launch` and pass its path with
-  `--cwd`.
+- Create the worktree before calling `subagent launch`, commit any files the
+  Subagent needs, and pass the worktree path with `--cwd`. A remote Subagent
+  runs in its own worktree on the Host, on a new branch named `NAME` starting
+  from the last commit of `--cwd`.
+- An ad-hoc launch without `--stage` uses the `builder` profile.
 - Leave the Stage name out of `--item`. Use `batch`, not `batch-review`.
-- To run multiple Subagents in parallel, call `subagent launch` once per
-  Subagent with a distinct `--item`, and keep each returned `name` and `window`.
-- A launch that fails after opening its window leaves the window open. Run
-  `subagent close WINDOW` before you relaunch.
+- Keep each returned `name`, `window`, and `block`. To run multiple Subagents in
+  parallel, call `subagent launch` once per Subagent with a distinct `--item`.
+- A launch that fails after opening its window leaves the window open. Close it
+  with `subagent close WINDOW`, or `rex [-S HOST] window close WINDOW` when
+  `subagent ls` marks it `untracked`, before you relaunch.
 
 ## Messages
 
@@ -49,8 +55,10 @@ message to its Subagent and task.
 - `QUESTION: <question>`. The Subagent waits for your answer. Reply with
   `recado reply ID "ANSWER"`, using the ID from the question.
 
-Send a follow-up with `recado send NAME "MESSAGE"`, using the `name` from
-launch. Each follow-up earns a fresh `TASK COMPLETE`.
+Send a follow-up with `recado send NAME "MESSAGE"` for a local Subagent, or
+`recado send recado://HOST/NAME "MESSAGE"` for a remote Subagent. Run
+`subagent ls` to see each Subagent's Host. Each follow-up earns a fresh
+`TASK COMPLETE`.
 
 ## Waiting
 
@@ -59,44 +67,47 @@ you and is the only signal to act on. Check `recado inbox` only on session
 start, after compaction, or on a user-initiated turn. Never poll in a loop, and
 never read another Subagent's session status.
 
-To guard against a Subagent writing its report and going idle without waking
-you, run `subagent wait WINDOW|NAME` as a background command. Each `wait` reason
-asks for a different action:
+Run `subagent wait WINDOW|NAME` as a background command to guard against a
+Subagent writing its report and going idle without waking you. Its JSON `reason`
+values ask for different actions:
 
-- Completion after the report is written. Read the report, then accept it or
-  send a follow-up. Check `env_problems` in the JSON output to spot recurring
-  friction before opening the report.
-- `harness-error`. The harness hit a quota limit, rate limit, provider error,
-  network error, or Claude's folder-trust prompt. Read `"line"` in the JSON
-  output to see which happened. For a folder-trust prompt, tell the user to
-  approve it in the Subagent's window. Otherwise close the window and relaunch
-  or report the block.
-- `stalled`. No worktree file changed within the stall window. Inspect the
-  Subagent's window before closing it, because a long read with no edits ends
-  the same way.
+- `inbox`, `idle`, or `exited`. The report file exists. Check `env_problems` in
+  the JSON, then read the report and accept it or send a follow-up. No follow-up
+  is possible after `exited`. After a follow-up, only a fresh `TASK COMPLETE`
+  means done; on `idle` without one, inspect the window with
+  `rex capture -b BLOCK`.
+- `harness-error`, only before the first report. The harness hit a quota, rate,
+  provider, or network error, or Claude's folder-trust prompt. Read `"line"` in
+  the JSON. For a folder-trust prompt, ask the user to approve it in the window
+  and run `wait` again. Otherwise close the window and relaunch or report the
+  block.
+- `stalled`, only before the first report and only for a local Subagent. No
+  worktree file changed in the stall window. Inspect the window with
+  `rex capture -b BLOCK` before closing it, because a long read ends the same
+  way.
 
-A Subagent can also stall on an approval that only the user can give. It waits
-in its window, so tell the user to answer it there.
+When `wait` exits 1 without JSON, read its error. "exited without writing
+report" means close and relaunch. "unreachable" means the Subagent may still be
+working, so check the Host or window before relaunching. A Subagent waiting on a
+user approval also sits in its window; tell the user to answer it there.
 
 ## Accept, fetch, and close
 
-Finish a Subagent in this order: accept its report, run `subagent fetch NAME`
-for a remote Subagent, and then run `subagent close`.
+Finish a Subagent in this order: accept its report, have it commit any remaining
+work, run `subagent fetch NAME` and merge branch `NAME` for a remote Subagent,
+and then run `subagent close`.
 
-`subagent fetch NAME` pulls the Subagent's branch into the local main checkout,
-brings back commits the Subagent made outside its branch, and copies the report
-to the local report path.
+`subagent fetch NAME` creates or fast-forwards local branch `NAME` and copies
+the report to the local report path. It does not merge, so merge `NAME` into
+your worktree before the next Stage. If the Subagent left its branch, its other
+commits come back as local branch `NAME-head`.
 
 On a remote Subagent, `subagent close` closes the remote Rex window and removes
-the remote worktree and branch. It refuses removal in three cases and prints the
-way out of each:
-
-- commits not yet fetched, on the branch or outside it
-- uncommitted or untracked files in the remote worktree
-- a branch that moved
-
-The remote window still closes on refusal. Resolve the printed condition, then
-run `subagent close` again.
+the remote worktree and branch. It refuses removal when commits are not yet
+fetched, files are uncommitted or untracked, or the branch moved. The window
+still closes on refusal, and the error prints how to keep the work and how to
+delete it. Read the listed files before you run a command that deletes them,
+then run `subagent close` again.
 
 ## Open Subagents and placement
 
