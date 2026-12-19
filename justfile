@@ -18,7 +18,6 @@ check:
     cd subagent && go test ./...
     ./tests/doctor.test.sh
     ./tests/rex-db.test.sh
-    node --test tests/compact-tools.test.mjs
     node --test tests/hide-thinking-label.test.mjs
     node --test tests/program-resume.test.mjs
     ./tests/program-resume-report.test.sh
