@@ -114,6 +114,10 @@ func main() {
 		if err := runWait(context.Background(), args, os.Stdout); err != nil {
 			die("%v", err)
 		}
+	case "fetch":
+		if err := runFetch(context.Background(), os.Stderr, args); err != nil {
+			die("%v", err)
+		}
 	case "close":
 		code, err := runClose(context.Background(), os.Stderr, args)
 		if err != nil {

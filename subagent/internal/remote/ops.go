@@ -109,3 +109,37 @@ func CopyReport(ctx context.Context, host, remotePath, localPath string) (bool, 
 	cleanup = false
 	return true, nil
 }
+
+// WorktreeInfoResult is the remote worktree state read on a Host.
+type WorktreeInfoResult struct {
+	Status string
+	Repo   string
+	Tip    string
+}
+
+// WorktreeInfo reports whether wt is a git worktree, its main repo and the
+// commit at branch. Status is ok, wt-missing, not-git or no-branch.
+func WorktreeInfo(ctx context.Context, host, wt, branch string) (WorktreeInfoResult, error) {
+	sshTarget, err := SSHTarget(host)
+	if err != nil {
+		return WorktreeInfoResult{}, err
+	}
+	out, err := runRemoteScript(ctx, sshTarget, nil, []string{wt, branch}, `if [ ! -d "$1" ]; then printf 'wt-missing\n\n\n'; exit 0; fi
+common=$(git -C "$1" rev-parse --git-common-dir 2>/dev/null) || { printf 'not-git\n\n\n'; exit 0; }
+case $common in /*) ;; *) common="$1/$common" ;; esac
+repo=$(CDPATH='' cd "$common/.." 2>/dev/null && pwd -P) || { printf 'not-git\n\n\n'; exit 0; }
+tip=$(git -C "$1" rev-parse --verify "refs/heads/$2^{commit}" 2>/dev/null) || { printf 'no-branch\n%s\n\n' "$repo"; exit 0; }
+printf 'ok\n%s\n%s\n' "$repo" "$tip"`)
+	if err != nil {
+		return WorktreeInfoResult{}, err
+	}
+	trimmed := strings.TrimSuffix(out, "\n")
+	lines := strings.Split(trimmed, "\n")
+	for i := range lines {
+		lines[i] = strings.TrimSuffix(lines[i], "\r")
+	}
+	for len(lines) < 3 {
+		lines = append(lines, "")
+	}
+	return WorktreeInfoResult{Status: lines[0], Repo: lines[1], Tip: lines[2]}, nil
+}
