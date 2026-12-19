@@ -1075,14 +1075,18 @@ func TestWaitIgnoredSignalsDoNotStopWait(t *testing.T) {
 			waitForCondition(t, "wait to poll rex", func() bool {
 				return strings.Contains(f.readLog("rex.log"), "block call -b "+block+" process")
 			})
+			basePolls := strings.Count(f.readLog("rex.log"), "block call -b "+block+" process")
 			if err := cmd.Process.Signal(tc.sig); err != nil {
 				t.Fatalf("send %s: %v", tc.name, err)
 			}
-			select {
-			case <-proc.done:
-				t.Fatalf("wait exited after ignored %s: %v\nstderr:\n%s", tc.name, proc.err, stderr.String())
-			case <-time.After(time.Second):
-			}
+			waitForCondition(t, "two more polls after ignored "+tc.name, func() bool {
+				select {
+				case <-proc.done:
+					t.Fatalf("wait exited after ignored %s: %v\nstderr:\n%s", tc.name, proc.err, stderr.String())
+				default:
+				}
+				return strings.Count(f.readLog("rex.log"), "block call -b "+block+" process") >= basePolls+2
+			})
 			if err := os.WriteFile(report, []byte("Summary\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
