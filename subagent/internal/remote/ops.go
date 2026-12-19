@@ -22,7 +22,7 @@ type Conn struct {
 
 // Connect validates host against machines.toml and resolves its ssh target.
 func Connect(host string) (Conn, error) {
-	target, err := SSHTarget(host)
+	target, err := sshTargetFor(host)
 	if err != nil {
 		return Conn{}, err
 	}
@@ -32,8 +32,7 @@ func Connect(host string) (Conn, error) {
 // Target returns the resolved ssh target.
 func (c Conn) Target() string { return c.sshTarget }
 
-// SSHTarget validates host against machines.toml and returns its ssh target.
-func SSHTarget(host string) (string, error) {
+func sshTargetFor(host string) (string, error) {
 	if _, err := exec.LookPath("ssh"); err != nil {
 		return "", fmt.Errorf("ssh is not on PATH; %s needs ssh", host)
 	}
@@ -90,8 +89,8 @@ func (c Conn) CopyReport(ctx context.Context, remotePath, localPath string) (boo
 	return true, nil
 }
 
-// WorktreeInfoResult is the remote worktree state read on a Host.
-type WorktreeInfoResult struct {
+// Worktree is the remote worktree state read on a Host.
+type Worktree struct {
 	Status string
 	Repo   string
 	Tip    string
@@ -101,7 +100,7 @@ type WorktreeInfoResult struct {
 // WorktreeInfo reports whether wt is a git worktree, its main repo, the
 // commit at branch and the worktree HEAD commit. Status is ok, wt-missing,
 // not-git or no-branch. repoHint lets wt-missing still report the branch tip.
-func (c Conn) WorktreeInfo(ctx context.Context, repoHint, wt, branch string) (WorktreeInfoResult, error) {
+func (c Conn) WorktreeInfo(ctx context.Context, repoHint, wt, branch string) (Worktree, error) {
 	out, err := c.runScript(ctx, nil, []string{repoHint, wt, branch}, `if [ ! -d "$2" ]; then
   tip=
   if [ -n "$1" ]; then tip=$(git -C "$1" rev-parse --verify "refs/heads/$3^{commit}" 2>/dev/null) || tip=; fi
@@ -116,14 +115,14 @@ tip=$(git -C "$2" rev-parse --verify "refs/heads/$3^{commit}" 2>/dev/null) || ti
 if [ -z "$tip" ]; then printf 'no-branch\n%s\n\n%s\n' "$repo" "$head"; exit 0; fi
 printf 'ok\n%s\n%s\n%s\n' "$repo" "$tip" "$head"`)
 	if err != nil {
-		return WorktreeInfoResult{}, err
+		return Worktree{}, err
 	}
 	trimmed := strings.TrimSuffix(out, "\n")
 	lines := strings.Split(trimmed, "\n")
 	for len(lines) < 4 {
 		lines = append(lines, "")
 	}
-	return WorktreeInfoResult{Status: lines[0], Repo: lines[1], Tip: lines[2], Head: lines[3]}, nil
+	return Worktree{Status: lines[0], Repo: lines[1], Tip: lines[2], Head: lines[3]}, nil
 }
 
 // DirtyWorktree returns the porcelain status lines of a remote worktree.
