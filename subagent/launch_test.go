@@ -1290,6 +1290,41 @@ func TestLaunchRexWindowNewAcceptsWaitDelay(t *testing.T) {
 	}
 }
 
+func TestLaunchWindowNewFailureAfterOpenKeepsPrompt(t *testing.T) {
+	f := newFixture(t)
+	f.writeFixtureFile("rex-skip-child", "1")
+	rexPath := filepath.Join(f.binDir, "rex")
+	data, err := os.ReadFile(rexPath)
+	if err != nil {
+		t.Fatalf("read rex stub: %v", err)
+	}
+	marker := `printf '{"window_id":"win-%s","block_ids":["blk-%s"]}\n' "$n" "$n"`
+	if !strings.Contains(string(data), marker) {
+		t.Fatal("rex stub missing window JSON printf")
+	}
+	wrapped := strings.Replace(string(data), marker, `printf 'Error: connection lost\n' >&2; exit 1`, 1)
+	writeExe(t, rexPath, wrapped)
+
+	_, stderr, code := f.runWithStdin("Brief.\n",
+		"launch", "--host", "local", "--stage", "build", "--item", "widget")
+	if code == 0 {
+		t.Fatalf("expected non-zero exit")
+	}
+	assertContains(t, stderr, "rex window new failed")
+	assertContains(t, stderr, "still open on local")
+	tmpEntries, err := os.ReadDir(f.tmpDir)
+	if err != nil {
+		t.Fatalf("readdir tmpdir: %v", err)
+	}
+	if len(tmpEntries) != 1 {
+		t.Fatalf("expected kept prompt file in TMPDIR, got %v", tmpEntries)
+	}
+	assertContains(t, stderr, filepath.Join(f.tmpDir, tmpEntries[0].Name()))
+	if recs := f.readRecords(); len(recs) != 0 {
+		t.Fatalf("expected no state records, got %+v", recs)
+	}
+}
+
 func TestLaunchUnreadableWindowOutputKeepsPromptAndReportsPath(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

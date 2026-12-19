@@ -1247,6 +1247,88 @@ read _ < %q || true
 	})
 }
 
+func TestRemoteLaunchWindowNewFailureAfterOpenKeepsResources(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		lsFails bool
+	}{
+		{name: "window still listed"},
+		{name: "rex cannot list windows", lsFails: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rf := newRemoteFixture(t)
+			rf.writeFixtureFile("rex-skip-child", "1")
+			rexPath := filepath.Join(rf.binDir, "rex")
+			data, err := os.ReadFile(rexPath)
+			if err != nil {
+				t.Fatalf("read rex stub: %v", err)
+			}
+			marker := `printf '{"window_id":"win-%s","block_ids":["blk-%s"]}\n' "$n" "$n"`
+			if !strings.Contains(string(data), marker) {
+				t.Fatal("rex stub missing window JSON printf")
+			}
+			wrapped := strings.Replace(string(data), marker, `printf 'Error: connection lost\n' >&2; exit 1`, 1)
+			if tc.lsFails {
+				lsMarker := "        wsub=\"${1:-}\"\n        case \"$wsub\" in"
+				if !strings.Contains(wrapped, lsMarker) {
+					t.Fatal("rex stub missing window case")
+				}
+				wrapped = strings.Replace(wrapped, lsMarker,
+					"        wsub=\"${1:-}\"\n        if [ \"$wsub\" = \"ls\" ]; then exit 1; fi\n        case \"$wsub\" in", 1)
+			}
+			writeExe(t, rexPath, wrapped)
+
+			_, stderr, code := rf.runInDir(rf.workRepo, "Brief.\n",
+				"launch", "--host", "rpi", "--stage", "build", "--item", "widget")
+			if code == 0 {
+				t.Fatalf("expected non-zero exit")
+			}
+			assertContains(t, stderr, "rex window new failed")
+			assertContains(t, stderr, "connection lost")
+			if tc.lsFails {
+				assertContains(t, stderr, "cannot confirm")
+			} else {
+				assertContains(t, stderr, "still open on rpi")
+			}
+
+			personalDir := filepath.Join(rf.remoteHome, "personal")
+			entries, err := os.ReadDir(personalDir)
+			if err != nil || len(entries) != 1 {
+				t.Fatalf("expected kept remote worktree in %s, got %v (err %v)", personalDir, entries, err)
+			}
+			worktree := filepath.Join(personalDir, entries[0].Name())
+			branch := strings.TrimPrefix(entries[0].Name(), "work-")
+			assertContains(t, stderr, worktree)
+			assertContains(t, stderr, branch)
+
+			out, err := exec.Command("git", "-C", filepath.Join(rf.remoteHome, "work"),
+				"for-each-ref", "--format=%(refname:short)", "refs/heads").Output()
+			if err != nil {
+				t.Fatalf("list remote refs: %v", err)
+			}
+			assertContains(t, string(out), branch)
+
+			tmpEntries, err := os.ReadDir(rf.tmpDir)
+			if err != nil {
+				t.Fatalf("readdir tmpdir: %v", err)
+			}
+			var kept []string
+			for _, e := range tmpEntries {
+				if strings.HasPrefix(e.Name(), "subagent-prompt.") {
+					kept = append(kept, filepath.Join(rf.tmpDir, e.Name()))
+				}
+			}
+			if len(kept) != 1 {
+				t.Fatalf("expected kept remote prompt file, got %v", kept)
+			}
+			assertContains(t, stderr, kept[0])
+			if recs := rf.readRecords(); len(recs) != 0 {
+				t.Fatalf("expected no state records, got %+v", recs)
+			}
+		})
+	}
+}
+
 func TestRemoteLaunchSpecialCharsInPathAndItem(t *testing.T) {
 	rf := newRemoteFixture(t)
 
