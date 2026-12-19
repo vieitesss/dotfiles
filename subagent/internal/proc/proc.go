@@ -2,7 +2,6 @@
 package proc
 
 import (
-	"encoding/json"
 	"strconv"
 	"strings"
 )
@@ -17,12 +16,11 @@ type Process struct {
 }
 
 // ParsePS parses output from `ps -axo pid=,ppid=,pgid=,sess=,rss=` (when withSession is true)
-// or `ps -axo pid=,ppid=,pgid=,rss=` (when withSession is false). The trailing rss column
-// is optional so callers that only need PIDs can omit it.
+// or `ps -axo pid=,ppid=,pgid=,rss=` (when withSession is false).
 func ParsePS(raw string, withSession bool) []Process {
-	minCols := 3
+	minCols := 4
 	if withSession {
-		minCols = 4
+		minCols = 5
 	}
 
 	var procs []Process
@@ -42,10 +40,8 @@ func ParsePS(raw string, withSession bool) []Process {
 		var rss int64
 		if withSession {
 			sess = parseNonNegInt(fields[3])
-			if len(fields) >= 5 {
-				rss = parseNonNegInt64(fields[4])
-			}
-		} else if len(fields) >= 4 {
+			rss = parseNonNegInt64(fields[4])
+		} else {
 			rss = parseNonNegInt64(fields[3])
 		}
 
@@ -61,9 +57,9 @@ func ParsePS(raw string, withSession bool) []Process {
 }
 
 // SelectTree returns processes in procs belonging to rootPID's process tree:
-// rootPID, its descendants, and any same-pgid or (when useSession) same-session peers,
+// rootPID, its descendants, and any same-pgid or same-session peers,
 // excluding selfPID, its ancestors, and their process groups/sessions.
-func SelectTree(procs []Process, rootPID, selfPID int, useSession bool) []Process {
+func SelectTree(procs []Process, rootPID, selfPID int) []Process {
 	if rootPID <= 0 || len(procs) == 0 {
 		return nil
 	}
@@ -82,8 +78,7 @@ func SelectTree(procs []Process, rootPID, selfPID int, useSession bool) []Proces
 	}
 
 	kept := make(map[int]bool)
-	p := selfPID
-	for steps := 0; p > 1 && steps < 10000; steps++ {
+	for p := selfPID; p > 1; {
 		proc, ok := byPID[p]
 		if !ok || kept[p] {
 			break
@@ -99,7 +94,7 @@ func SelectTree(procs []Process, rootPID, selfPID int, useSession bool) []Proces
 		if proc.PGID > 0 {
 			blockedPGID[proc.PGID] = true
 		}
-		if useSession && proc.Sess > 0 {
+		if proc.Sess > 0 {
 			blockedSess[proc.Sess] = true
 		}
 	}
@@ -124,7 +119,7 @@ func SelectTree(procs []Process, rootPID, selfPID int, useSession bool) []Proces
 		if proc.PGID > 0 && !blockedPGID[proc.PGID] {
 			targetPGID[proc.PGID] = true
 		}
-		if useSession && proc.Sess > 0 && !blockedSess[proc.Sess] {
+		if proc.Sess > 0 && !blockedSess[proc.Sess] {
 			targetSess[proc.Sess] = true
 		}
 	}
@@ -134,7 +129,7 @@ func SelectTree(procs []Process, rootPID, selfPID int, useSession bool) []Proces
 		if kept[proc.PID] {
 			continue
 		}
-		if seen[proc.PID] || targetPGID[proc.PGID] || (useSession && targetSess[proc.Sess]) {
+		if seen[proc.PID] || targetPGID[proc.PGID] || targetSess[proc.Sess] {
 			selected = append(selected, proc)
 		}
 	}
@@ -148,27 +143,6 @@ func TotalRSSKB(procs []Process) int64 {
 		total += p.RSSKB
 	}
 	return total
-}
-
-// ParseRexChildPID extracts child.pid from `rex block call -b <id> process` JSON
-// only when it is a positive integer.
-func ParseRexChildPID(raw []byte) (int, bool) {
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" {
-		return 0, false
-	}
-	var payload struct {
-		Child *struct {
-			PID *int `json:"pid"`
-		} `json:"child"`
-	}
-	if err := json.Unmarshal([]byte(trimmed), &payload); err != nil {
-		return 0, false
-	}
-	if payload.Child == nil || payload.Child.PID == nil || *payload.Child.PID <= 0 {
-		return 0, false
-	}
-	return *payload.Child.PID, true
 }
 
 func parseNonNegInt(s string) int {

@@ -99,6 +99,9 @@ func TestLaunchHelpAndValidationBeforeWindow(t *testing.T) {
 			t.Fatalf("launch --help exit = %d, want 0; stderr:\n%s", code, stderr)
 		}
 		assertContains(t, stdout, "Usage:")
+		assertContains(t, stdout, "skips Placement; without it, Placement chooses the Host")
+		assertContains(t, stdout, ".agents/worktree-setup")
+		assertNotContains(t, stdout, "subagent-place")
 		if f.readLog("rex.log") != "" {
 			t.Fatalf("rex should not be called for --help")
 		}

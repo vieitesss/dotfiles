@@ -20,7 +20,7 @@ Usage:
       Build the prompt, open a Rex window in the caller's session, and print
       {"name", "window", "block", "report"} as JSON. The brief comes on stdin.
       --host runs the Subagent on a recado ssh machine HOST, or local, and
-          skips subagent-place; without it, subagent-place chooses the Host.
+          skips Placement; without it, Placement chooses the Host.
       --stage selects a Stage's skills, role prompt, and default model profile.
           Omit --stage for an ad-hoc Subagent with no Stage skills injected.
       A preflight runs before the window opens: when the resolved harness cannot
@@ -39,6 +39,7 @@ Usage:
       --effort overrides the thinking effort:
           off, minimal, low, medium, high, xhigh, or max. agy ignores it:
           each agy model id carries its effort (gemini-4-neon-high).
+      Runs .agents/worktree-setup if executable; a failing hook stops the launch.
 
   subagent wait WINDOW|NAME [--idle-seconds SECONDS] [--stall-seconds SECONDS]
       Wait until the window's report file is non-empty and either a completion
@@ -129,7 +130,10 @@ func main() {
 			die("%v", err)
 		}
 	case "place":
-		code, err := runPlace(context.Background(), os.Stdout, os.Stderr, args)
+		if len(args) != 0 {
+			die("place takes no arguments")
+		}
+		code, err := runPlace(context.Background(), os.Stdout)
 		if err != nil {
 			die("%v", err)
 		}

@@ -101,12 +101,8 @@ func snapshotWindowWorktree(ctx context.Context, rexClient *rex.Client, rec stat
 		return worktree, boundary, true, nil, true
 	}
 
-	rawProc, err := rexClient.BlockProcess(ctx, "", rec.Block)
-	if err != nil {
-		return worktree, boundary, false, nil, false
-	}
-	rootPID, ok := proc.ParseRexChildPID(rawProc)
-	if !ok {
+	_, rootPID := rexClient.AlivePID(ctx, "", rec.Block)
+	if rootPID <= 0 {
 		return worktree, boundary, false, nil, false
 	}
 	candidates, treeKnown = proc.SnapshotTree(ctx, rootPID)

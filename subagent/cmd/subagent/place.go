@@ -8,12 +8,7 @@ import (
 	"subagent/internal/placement"
 )
 
-func runPlace(ctx context.Context, out, errOut io.Writer, args []string) (int, error) {
-	if len(args) != 0 {
-		fmt.Fprintln(errOut, "usage: subagent place")
-		return 2, nil
-	}
-
+func runPlace(ctx context.Context, out io.Writer) (int, error) {
 	res, err := placement.Place(ctx)
 	if err != nil {
 		return 1, err
