@@ -40,7 +40,7 @@ func closeRemote(ctx context.Context, errOut io.Writer, rec state.Record, stateP
 		return 1, nil
 	}
 
-	info, err := remote.WorktreeInfo(ctx, rec.Host, rec.CWD, rec.Name)
+	info, err := remote.WorktreeInfo(ctx, rec.Host, remoteRepoForRecord(rec), rec.CWD, rec.Name)
 	if err != nil {
 		fmt.Fprintf(errOut, "[subagent] ssh %s failed while checking %s: %v; kept record %s\n", rec.Host, rec.CWD, err, statePath)
 		return 1, nil
@@ -68,7 +68,7 @@ func closeRemote(ctx context.Context, errOut io.Writer, rec state.Record, stateP
 	}
 
 	refused := false
-	if info.Status == "ok" {
+	if info.Status == "ok" || (info.Status == "no-branch" && info.Head != "") {
 		if rec.Main == "" {
 			fmt.Fprintf(errOut, "[subagent] no local main checkout recorded for remote branch %s; kept remote worktree %s, branch %s and record %s\n",
 				rec.Name, rec.CWD, rec.Name, statePath)
@@ -79,9 +79,18 @@ func closeRemote(ctx context.Context, errOut io.Writer, rec state.Record, stateP
 				rec.Main, rec.CWD, rec.Name, statePath)
 			return 1, nil
 		}
-		if !localContainsCommit(ctx, rec.Main, info.Tip) {
+		missing := false
+		if info.Tip != "" && !localContainsCommit(ctx, rec.Main, info.Tip) {
 			fmt.Fprintf(errOut, "[subagent] remote branch %s on %s has commits not in the local repo (%s); kept remote worktree %s, branch %s and record %s\n",
 				rec.Name, rec.Host, info.Tip, rec.CWD, rec.Name, statePath)
+			missing = true
+		}
+		if info.Head != "" && info.Head != info.Tip && !localContainsCommit(ctx, rec.Main, info.Head) {
+			fmt.Fprintf(errOut, "[subagent] remote worktree HEAD on %s has commits not in the local repo (%s); kept remote worktree %s, branch %s and record %s\n",
+				rec.Host, info.Head, rec.CWD, rec.Name, statePath)
+			missing = true
+		}
+		if missing {
 			fmt.Fprintf(errOut, "[subagent] run `subagent fetch %s`, then `subagent close %s`\n", rec.Name, rec.Name)
 			refused = true
 		}

@@ -119,21 +119,30 @@ type WorktreeInfoResult struct {
 	Status string
 	Repo   string
 	Tip    string
+	Head   string
 }
 
-// WorktreeInfo reports whether wt is a git worktree, its main repo and the
-// commit at branch. Status is ok, wt-missing, not-git or no-branch.
-func WorktreeInfo(ctx context.Context, host, wt, branch string) (WorktreeInfoResult, error) {
+// WorktreeInfo reports whether wt is a git worktree, its main repo, the
+// commit at branch and the worktree HEAD commit. Status is ok, wt-missing,
+// not-git or no-branch. repoHint lets wt-missing still report the branch tip.
+func WorktreeInfo(ctx context.Context, host, repoHint, wt, branch string) (WorktreeInfoResult, error) {
 	sshTarget, err := SSHTarget(host)
 	if err != nil {
 		return WorktreeInfoResult{}, err
 	}
-	out, err := runRemoteScript(ctx, sshTarget, nil, []string{wt, branch}, `if [ ! -d "$1" ]; then printf 'wt-missing\n\n\n'; exit 0; fi
-common=$(git -C "$1" rev-parse --git-common-dir 2>/dev/null) || { printf 'not-git\n\n\n'; exit 0; }
-case $common in /*) ;; *) common="$1/$common" ;; esac
-repo=$(CDPATH='' cd "$common/.." 2>/dev/null && pwd -P) || { printf 'not-git\n\n\n'; exit 0; }
-tip=$(git -C "$1" rev-parse --verify "refs/heads/$2^{commit}" 2>/dev/null) || { printf 'no-branch\n%s\n\n' "$repo"; exit 0; }
-printf 'ok\n%s\n%s\n' "$repo" "$tip"`)
+	out, err := runRemoteScript(ctx, sshTarget, nil, []string{repoHint, wt, branch}, `if [ ! -d "$2" ]; then
+  tip=
+  if [ -n "$1" ]; then tip=$(git -C "$1" rev-parse --verify "refs/heads/$3^{commit}" 2>/dev/null) || tip=; fi
+  printf 'wt-missing\n%s\n%s\n\n' "$1" "$tip"
+  exit 0
+fi
+common=$(git -C "$2" rev-parse --git-common-dir 2>/dev/null) || { printf 'not-git\n\n\n\n'; exit 0; }
+case $common in /*) ;; *) common="$2/$common" ;; esac
+repo=$(CDPATH='' cd "$common/.." 2>/dev/null && pwd -P) || { printf 'not-git\n\n\n\n'; exit 0; }
+head=$(git -C "$2" rev-parse --verify "HEAD^{commit}" 2>/dev/null) || head=
+tip=$(git -C "$2" rev-parse --verify "refs/heads/$3^{commit}" 2>/dev/null) || tip=
+if [ -z "$tip" ]; then printf 'no-branch\n%s\n\n%s\n' "$repo" "$head"; exit 0; fi
+printf 'ok\n%s\n%s\n%s\n' "$repo" "$tip" "$head"`)
 	if err != nil {
 		return WorktreeInfoResult{}, err
 	}
@@ -142,10 +151,10 @@ printf 'ok\n%s\n%s\n' "$repo" "$tip"`)
 	for i := range lines {
 		lines[i] = strings.TrimSuffix(lines[i], "\r")
 	}
-	for len(lines) < 3 {
+	for len(lines) < 4 {
 		lines = append(lines, "")
 	}
-	return WorktreeInfoResult{Status: lines[0], Repo: lines[1], Tip: lines[2]}, nil
+	return WorktreeInfoResult{Status: lines[0], Repo: lines[1], Tip: lines[2], Head: lines[3]}, nil
 }
 
 // DirtyWorktree returns the porcelain status lines of a remote worktree.
