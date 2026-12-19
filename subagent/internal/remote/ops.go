@@ -141,18 +141,40 @@ func (c Conn) DirtyWorktree(ctx context.Context, wt string) ([]string, error) {
 }
 
 // RemoveWorktree removes a remote worktree and deletes its branch only when
-// branchTip is non-empty and the branch still points at that commit.
-func (c Conn) RemoveWorktree(ctx context.Context, repo, wt, branch, branchTip string) error {
-	args := []string{repo, wt}
-	body := `if [ -d "$2" ]; then git -C "$1" worktree remove --force "$2"; fi`
+// branchTip is non-empty and the branch still points at that commit. When
+// head is non-empty, removal refuses if the worktree HEAD moved from it.
+func (c Conn) RemoveWorktree(ctx context.Context, repo, wt, branch, branchTip, head string) error {
+	args := []string{repo, wt, branch, branchTip, head}
+	checks := ""
+	if head != "" {
+		checks += `curHead=$(git -C "$2" rev-parse --verify "HEAD^{commit}" 2>/dev/null) || curHead=
+if [ "$curHead" != "$5" ]; then
+  printf 'remote worktree HEAD moved from %s to %s\n' "$5" "$curHead" >&2
+  exit 1
+fi
+`
+	}
 	if branchTip != "" {
-		args = append(args, branch, branchTip)
-		body = `cur=$(git -C "$1" rev-parse --verify "refs/heads/$3^{commit}" 2>/dev/null) || cur=
+		checks += `cur=$(git -C "$1" rev-parse --verify "refs/heads/$3^{commit}" 2>/dev/null) || cur=
 if [ -z "$cur" ] || [ "$cur" != "$4" ]; then
   printf 'remote branch %s no longer points at %s\n' "$3" "$4" >&2
   exit 1
 fi
-` + body + ` && git -C "$1" update-ref -d "refs/heads/$3" "$4"`
+`
+	}
+	body := checks + `if [ -d "$2" ]; then
+  git -C "$1" worktree remove --force "$2" || exit $?
+else
+  git -C "$1" worktree remove --force "$2" 2>/dev/null || true
+fi`
+	if branchTip != "" {
+		body += `
+cur=$(git -C "$1" rev-parse --verify "refs/heads/$3^{commit}" 2>/dev/null) || cur=
+if [ -z "$cur" ] || [ "$cur" != "$4" ]; then
+  printf 'remote branch %s no longer points at %s\n' "$3" "$4" >&2
+  exit 1
+fi
+git -C "$1" branch -D "$3"`
 	}
 	_, err := c.runScript(ctx, nil, args, body)
 	return err

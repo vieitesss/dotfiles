@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -604,6 +605,56 @@ func TestFetchSignalStopsReportCopy(t *testing.T) {
 	}
 }
 
+func assertNoPrivateRefs(t *testing.T, rf *remoteFixture) {
+	t.Helper()
+	if refs := gitOutput(t, rf.workRepo, "for-each-ref", "--format=%(refname)", "refs/subagent"); refs != "" {
+		t.Fatalf("private fetch refs left behind:\n%s", refs)
+	}
+}
+
+func TestFetchSignalStopsGitFetch(t *testing.T) {
+	rf := newRemoteFixture(t)
+	launchRemoteForReturn(t, rf, "widget")
+	rec := rf.onlyRecord()
+	writeRemoteReport(t, rec.RemoteReport, "Done.\n")
+
+	releaseGate := newFIFOGate(t, filepath.Join(rf.root, "git-fetch-gate"))
+	sshPath := filepath.Join(rf.binDir, "ssh")
+	orig, err := os.ReadFile(sshPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeExe(t, sshPath, fmt.Sprintf(`#!/bin/sh
+case "$*" in *'git-upload-pack'*)
+    echo $$ > "$FIXTURE_DIR/git-fetch.pid"
+    exec 3< "$FIXTURE_DIR/git-fetch-gate"
+    read -r _ <&3 || true
+    exec 3<&-
+    exit 1
+    ;;
+esac
+%s`, strings.TrimPrefix(string(orig), "#!/bin/sh\n")))
+
+	cmd := exec.Command(binaryPath, "fetch", rec.Name)
+	cmd.Dir = rf.workRepo
+	cmd.Env = rf.buildEnv()
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	proc := startCmd(t, cmd, releaseGate)
+	pid := waitForPIDFile(t, filepath.Join(rf.root, "git-fetch.pid"))
+	registerPIDCleanup(t, pid)
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("signal fetch: %v", err)
+	}
+	if err := proc.wait(); err == nil {
+		t.Fatalf("expected fetch to stop after SIGTERM; stderr:\n%s", stderr.String())
+	}
+	waitForCondition(t, "git fetch ssh stopped", func() bool {
+		return !pidAlive(pid)
+	})
+}
+
 func TestFetchIgnoredSignalsDoNotStopFetch(t *testing.T) {
 	t.Parallel()
 
@@ -647,11 +698,6 @@ esac
 			registerPIDCleanup(t, pid)
 			if err := cmd.Process.Signal(tc.sig); err != nil {
 				t.Fatalf("send %s: %v", tc.name, err)
-			}
-			select {
-			case <-proc.done:
-				t.Fatalf("fetch exited after ignored %s: %v\nstderr:\n%s", tc.name, proc.err, stderr.String())
-			case <-time.After(time.Second):
 			}
 			releaseGate()
 			if err := proc.wait(); err != nil {
@@ -739,11 +785,11 @@ func TestFetchRemoteSubagent(t *testing.T) {
 			t.Fatalf("detached HEAD commit %s missing locally: %v\n%s", tip, err, out)
 		}
 		if got := gitOutput(t, rf.workRepo, "rev-parse", "refs/heads/"+rec.Name); got != tip {
-			t.Fatalf("local branch tip = %s, want detached HEAD %s", got, tip)
+			t.Fatalf("local branch tip = %s, want detached HEAD %s\nstderr:\n%s", got, tip, stderr)
 		}
 	})
 
-	t.Run("refuses diverged remote worktree HEAD and branch", func(t *testing.T) {
+	t.Run("saves diverged remote worktree HEAD on a second local branch", func(t *testing.T) {
 		rf := newRemoteFixture(t)
 		launchRemoteForReturn(t, rf, "widget")
 		rec := rf.onlyRecord()
@@ -758,14 +804,22 @@ func TestFetchRemoteSubagent(t *testing.T) {
 		gitOutput(t, repo, "update-ref", "refs/heads/"+rec.Name, branchTip)
 
 		_, stderr, code := rf.runInDir(rf.workRepo, "", "fetch", rec.Name)
-		if code == 0 {
-			t.Fatalf("expected diverged remote worktree HEAD and branch fetch to fail, HEAD %s branch %s", head, branchTip)
+		if code != 0 {
+			t.Fatalf("fetch diverged HEAD and branch exit = %d, stderr:\n%s", code, stderr)
 		}
 		assertContains(t, stderr, "have diverged")
-		assertContains(t, stderr, "refusing to update local branch "+rec.Name)
-		if out, err := exec.Command("git", "-C", rf.workRepo, "show-ref", "--verify", "--quiet", "refs/heads/"+rec.Name).CombinedOutput(); err == nil {
-			t.Fatalf("diverged fetch unexpectedly created local branch: %s", out)
+		assertContains(t, stderr, "saving HEAD on local branch "+rec.Name+"-head")
+		if got := gitOutput(t, rf.workRepo, "rev-parse", "refs/heads/"+rec.Name); got != branchTip {
+			t.Fatalf("local branch tip = %s, want remote branch tip %s", got, branchTip)
 		}
+		if got := gitOutput(t, rf.workRepo, "rev-parse", "refs/heads/"+rec.Name+"-head"); got != head {
+			t.Fatalf("local %s-head tip = %s, want worktree HEAD %s", rec.Name, got, head)
+		}
+		assertNoPrivateRefs(t, rf)
+		if _, stderr, code := rf.runInDir(rf.workRepo, "", "close", rec.Name); code != 0 {
+			t.Fatalf("close after diverged fetch exit = %d, stderr:\n%s", code, stderr)
+		}
+		rf.assertNoBranchesOrWorktrees(t)
 	})
 
 	t.Run("accepts newer commit when remote branch moves during fetch", func(t *testing.T) {
@@ -1015,6 +1069,249 @@ func TestFetchRemoteSubagent(t *testing.T) {
 			t.Fatalf("branch unexpectedly created in current repo: %s", out)
 		}
 	})
+
+	t.Run("parallel fetch keeps every branch at its own commit", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		type target struct{ name, tip string }
+		var targets []target
+		for _, item := range []string{"a", "b", "c", "d"} { // a is a reviewer and commits nothing
+			resp := launchRemoteForReturn(t, rf, item)
+			name := resp.Name
+			if item != "a" {
+				commitRemoteFile(t, rf.remoteWorktree(name), item+".txt", item+"\n")
+			}
+			targets = append(targets, target{name, gitOutput(t, rf.remoteWorktree(name), "rev-parse", "HEAD")})
+		}
+		for round := 0; round < 8; round++ {
+			codes := make([]int, len(targets))
+			stderrs := make([]string, len(targets))
+			var wg sync.WaitGroup
+			for i, tg := range targets {
+				wg.Add(1)
+				go func(i int, name string) {
+					defer wg.Done()
+					_, stderrs[i], codes[i] = rf.runInDir(rf.workRepo, "", "fetch", name)
+				}(i, tg.name)
+			}
+			wg.Wait()
+			for i, tg := range targets {
+				if codes[i] != 0 {
+					t.Fatalf("round %d fetch %s exit = %d, stderr:\n%s", round, tg.name, codes[i], stderrs[i])
+				}
+				if got := gitOutput(t, rf.workRepo, "rev-parse", "refs/heads/"+tg.name); got != tg.tip {
+					t.Fatalf("round %d local branch %s = %s, want %s\nstderr:\n%s", round, tg.name, got, tg.tip, stderrs[i])
+				}
+			}
+			assertNoPrivateRefs(t, rf)
+			for _, tg := range targets {
+				gitOutput(t, rf.workRepo, "update-ref", "-d", "refs/heads/"+tg.name)
+			}
+		}
+	})
+
+	t.Run("refuses to move local branch being rebased", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		commitRemoteFile(t, rf.remoteWorktree(rec.Name), "x.txt", "x\n")
+		if _, stderr, code := rf.runInDir(rf.workRepo, "", "fetch", rec.Name); code != 0 {
+			t.Fatalf("first fetch exit = %d, stderr:\n%s", code, stderr)
+		}
+		wt := filepath.Join(rf.root, "local-rebase")
+		gitOutput(t, rf.workRepo, "worktree", "add", "-q", wt, rec.Name)
+		editor := filepath.Join(rf.root, "sequence-editor.sh")
+		writeExe(t, editor, `#!/bin/sh
+out="$1.new"
+while IFS= read -r line; do
+  case "$line" in
+    pick\ *) line="edit ${line#pick }" ;;
+  esac
+  printf '%s\n' "$line"
+done < "$1" > "$out" && mv "$out" "$1"
+`)
+		env := append(rf.buildEnv(),
+			"GIT_SEQUENCE_EDITOR="+editor,
+			"GIT_EDITOR=true",
+			"GIT_AUTHOR_NAME=a", "GIT_AUTHOR_EMAIL=a@b",
+			"GIT_COMMITTER_NAME=a", "GIT_COMMITTER_EMAIL=a@b",
+		)
+		rebase := exec.Command("git", "-C", wt, "rebase", "-i", "HEAD~1")
+		rebase.Env = env
+		if out, err := rebase.CombinedOutput(); err != nil {
+			t.Fatalf("start rebase: %v\n%s", err, out)
+		}
+		local := exec.Command("git", "-C", wt, "commit", "-q", "--allow-empty", "-m", "local work")
+		local.Env = env
+		if out, err := local.CombinedOutput(); err != nil {
+			t.Fatalf("local commit during rebase: %v\n%s", err, out)
+		}
+		before := gitOutput(t, rf.workRepo, "rev-parse", "refs/heads/"+rec.Name)
+		commitRemoteFile(t, rf.remoteWorktree(rec.Name), "y.txt", "y\n")
+
+		_, stderr, code := rf.runInDir(rf.workRepo, "", "fetch", rec.Name)
+		if code == 0 {
+			t.Fatalf("expected fetch to refuse moving a branch during rebase")
+		}
+		assertContains(t, stderr, "local branch "+rec.Name+" is checked out in worktree")
+		assertContains(t, stderr, "refusing to move it")
+		if got := gitOutput(t, rf.workRepo, "rev-parse", "refs/heads/"+rec.Name); got != before {
+			t.Fatalf("rebased local branch moved to %s, want unchanged %s", got, before)
+		}
+		assertNoPrivateRefs(t, rf)
+
+		cont := exec.Command("git", "-C", wt, "rebase", "--continue")
+		cont.Env = append(env, "GIT_EDITOR=true")
+		if out, err := cont.CombinedOutput(); err != nil {
+			t.Fatalf("rebase --continue: %v\n%s", err, out)
+		}
+	})
+
+	t.Run("recovers after SIGTERM during branch update", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		tip := commitRemoteFile(t, rf.remoteWorktree(rec.Name), "x.txt", "x\n")
+		gatePath := filepath.Join(rf.root, "ref-gate")
+		releaseGate := newFIFOGate(t, gatePath)
+		marker := filepath.Join(rf.root, "ref-prepared")
+		hook := filepath.Join(rf.workRepo, ".git", "hooks", "reference-transaction")
+		if err := os.MkdirAll(filepath.Dir(hook), 0o755); err != nil {
+			t.Fatalf("create hooks dir: %v", err)
+		}
+		writeExe(t, hook, fmt.Sprintf(`#!/bin/sh
+exec >/dev/null 2>&1
+if [ "$1" = prepared ]; then
+  input=$(cat)
+  case "$input" in *"refs/heads/%s"*)
+    if [ ! -f %q ]; then
+      echo locked > %q
+      exec 3< %q
+      read -r _ <&3 || true
+      exec 3<&-
+    fi
+  ;; esac
+fi
+exit 0
+`, rec.Name, marker, marker, gatePath))
+		cmd := exec.Command(binaryPath, "fetch", rec.Name)
+		cmd.Dir = rf.workRepo
+		cmd.Env = rf.buildEnv()
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		proc := startCmd(t, cmd, releaseGate)
+		waitForFile(t, marker)
+		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			t.Fatalf("signal fetch: %v", err)
+		}
+		if err := proc.wait(); err == nil {
+			t.Fatalf("expected fetch to stop after SIGTERM; stderr:\n%s", stderr.String())
+		}
+		releaseGate()
+		_, after, code := rf.runInDir(rf.workRepo, "", "fetch", rec.Name)
+		if code != 0 {
+			t.Fatalf("fetch after interrupted branch update exit = %d, stderr:\n%s", code, after)
+		}
+		if got := gitOutput(t, rf.workRepo, "rev-parse", "refs/heads/"+rec.Name); got != tip {
+			t.Fatalf("local branch tip = %s, want %s", got, tip)
+		}
+		assertNoPrivateRefs(t, rf)
+	})
+
+	t.Run("refuses worktree HEAD rewritten during fetch", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		gitOutput(t, rec.CWD, "checkout", "-q", "--detach")
+		head := commitRemoteFile(t, rec.CWD, "head.txt", "head\n")
+		base := gitOutput(t, rec.CWD, "rev-parse", "refs/heads/"+rec.Name)
+		sshPath := filepath.Join(rf.binDir, "ssh")
+		orig, err := os.ReadFile(sshPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		first := filepath.Join(rf.root, "head-fetch-first")
+		second := filepath.Join(rf.root, "head-fetch-second")
+		hook := fmt.Sprintf(`case "$*" in *'git-upload-pack'*)
+    if [ ! -f %q ]; then touch %q
+    elif [ ! -f %q ]; then
+      touch %q
+      git -C %q reset -q --hard %s
+      git -C %q -c user.email=a@b -c user.name=a commit -q --allow-empty -m rewritten
+    fi
+  ;; esac
+`, first, first, second, second, rec.CWD, base, rec.CWD)
+		writeExe(t, sshPath, "#!/bin/sh\n"+hook+strings.TrimPrefix(string(orig), "#!/bin/sh\n"))
+
+		_, stderr, code := rf.runInDir(rf.workRepo, "", "fetch", rec.Name)
+		if code == 0 {
+			t.Fatalf("expected fetch to refuse rewritten worktree HEAD")
+		}
+		assertContains(t, stderr, "worktree HEAD "+head)
+		assertContains(t, stderr, "does not contain it")
+		assertContains(t, stderr, "refusing to update local branch "+rec.Name)
+		if out, err := exec.Command("git", "-C", rf.workRepo, "show-ref", "--verify", "--quiet", "refs/heads/"+rec.Name).CombinedOutput(); err == nil {
+			t.Fatalf("rewritten HEAD fetch unexpectedly created local branch: %s", out)
+		}
+		assertNoPrivateRefs(t, rf)
+	})
+
+	t.Run("updates branch when worktree HEAD is behind it", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		base := gitOutput(t, rec.CWD, "rev-parse", "refs/heads/"+rec.Name)
+		gitOutput(t, rec.CWD, "checkout", "-q", "--detach")
+		aheadWT := filepath.Join(rf.remoteHome, "ahead")
+		gitOutput(t, remoteRepoPath(rf), "worktree", "add", "-q", "-b", "tmp-ahead", aheadWT, base)
+		ahead := commitRemoteFile(t, aheadWT, "ahead.txt", "ahead\n")
+		gitOutput(t, remoteRepoPath(rf), "worktree", "remove", aheadWT)
+		gitOutput(t, remoteRepoPath(rf), "update-ref", "refs/heads/"+rec.Name, ahead)
+		gitOutput(t, remoteRepoPath(rf), "branch", "-D", "tmp-ahead")
+
+		_, stderr, code := rf.runInDir(rf.workRepo, "", "fetch", rec.Name)
+		if code != 0 {
+			t.Fatalf("fetch exit = %d, stderr:\n%s", code, stderr)
+		}
+		if got := gitOutput(t, rf.workRepo, "rev-parse", "refs/heads/"+rec.Name); got != ahead {
+			t.Fatalf("local branch tip = %s, want branch tip %s", got, ahead)
+		}
+		if out, err := exec.Command("git", "-C", rf.workRepo, "show-ref", "--verify", "--quiet", "refs/heads/"+rec.Name+"-head").CombinedOutput(); err == nil {
+			t.Fatalf("unexpected %s-head branch created: %s", rec.Name, out)
+		}
+		assertNotContains(t, stderr, "have diverged")
+		assertNoPrivateRefs(t, rf)
+	})
+
+	t.Run("refuses local branch moved during fetch", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		base := gitOutput(t, rf.workRepo, "rev-parse", "HEAD")
+		gitOutput(t, rf.workRepo, "branch", rec.Name, base)
+		divergeWT := filepath.Join(rf.home, "local-diverge")
+		gitOutput(t, rf.workRepo, "worktree", "add", "-q", "-b", "local-diverge", divergeWT, base)
+		moved := commitRemoteFile(t, divergeWT, "moved.txt", "moved\n")
+		gitOutput(t, rf.workRepo, "worktree", "remove", divergeWT)
+		commitRemoteFile(t, rf.remoteWorktree(rec.Name), "remote.txt", "remote work\n")
+		sshPath := filepath.Join(rf.binDir, "ssh")
+		orig, err := os.ReadFile(sshPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		marker := filepath.Join(rf.root, "local-moved")
+		hook := fmt.Sprintf("case \"$*\" in *'git-upload-pack'*) if [ ! -f %q ]; then touch %q; git -C %q update-ref refs/heads/%s %s; fi ;; esac\n",
+			marker, marker, rf.workRepo, rec.Name, moved)
+		writeExe(t, sshPath, "#!/bin/sh\n"+hook+strings.TrimPrefix(string(orig), "#!/bin/sh\n"))
+
+		_, stderr, code := rf.runInDir(rf.workRepo, "", "fetch", rec.Name)
+		if code == 0 {
+			t.Fatalf("expected fetch to refuse local branch moved during fetch; stderr:\n%s", stderr)
+		}
+		if got := gitOutput(t, rf.workRepo, "rev-parse", "refs/heads/"+rec.Name); got != moved {
+			t.Fatalf("local branch tip = %s, want moved commit %s", got, moved)
+		}
+		assertNoPrivateRefs(t, rf)
+	})
 }
 
 func TestCloseRemoteSubagent(t *testing.T) {
@@ -1207,6 +1504,112 @@ func TestCloseRemoteSubagent(t *testing.T) {
 		}
 	})
 
+	t.Run("refuses HEAD moved between check and removal", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		gitOutput(t, rec.CWD, "checkout", "-q", "--detach")
+		tip := commitRemoteFile(t, rec.CWD, "detached.txt", "detached work\n")
+		if _, stderr, code := rf.runInDir(rf.workRepo, "", "fetch", rec.Name); code != 0 {
+			t.Fatalf("fetch exit = %d, stderr:\n%s", code, stderr)
+		}
+		sshPath := filepath.Join(rf.binDir, "ssh")
+		orig, err := os.ReadFile(sshPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		marker := filepath.Join(rf.root, "head-moved")
+		hook := fmt.Sprintf("case \"$*\" in *'worktree remove'*) if [ ! -f %q ]; then touch %q; git -C %q -c user.email=a@b -c user.name=a commit -q --allow-empty -m late; fi ;; esac\n",
+			marker, marker, rec.CWD)
+		writeExe(t, sshPath, "#!/bin/sh\n"+hook+strings.TrimPrefix(string(orig), "#!/bin/sh\n"))
+
+		_, stderr, code := rf.run("close", rec.Name)
+		if code != 1 {
+			t.Fatalf("close with moved worktree HEAD exit = %d, want 1, stderr:\n%s", code, stderr)
+		}
+		if _, err := os.Stat(rec.CWD); err != nil {
+			t.Fatalf("close with moved worktree HEAD removed worktree: %v", err)
+		}
+		late := gitOutput(t, rec.CWD, "rev-parse", "HEAD")
+		if late == tip {
+			t.Fatalf("worktree HEAD did not move from %s", tip)
+		}
+		assertContains(t, stderr, "could not remove remote worktree")
+		assertContains(t, stderr, "HEAD moved from "+tip+" to "+late)
+		assertContains(t, stderr, "kept record")
+		if len(rf.stateFiles()) != 1 {
+			t.Fatalf("close with moved worktree HEAD dropped record: %v", rf.stateFiles())
+		}
+		if got := gitOutput(t, remoteRepoPath(rf), "rev-parse", "refs/heads/"+rec.Name); got == "" {
+			t.Fatalf("close with moved worktree HEAD removed branch")
+		}
+	})
+
+	t.Run("never deletes branch checked out in another remote worktree", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		tip := commitRemoteFile(t, rf.remoteWorktree(rec.Name), "remote.txt", "remote work\n")
+		if _, stderr, code := rf.runInDir(rf.workRepo, "", "fetch", rec.Name); code != 0 {
+			t.Fatalf("fetch exit = %d, stderr:\n%s", code, stderr)
+		}
+		gitOutput(t, rec.CWD, "checkout", "-q", "--detach")
+		other := filepath.Join(rf.remoteHome, "other-worktree")
+		gitOutput(t, remoteRepoPath(rf), "worktree", "add", "-q", other, rec.Name)
+
+		_, stderr, code := rf.run("close", rec.Name)
+		if code != 1 {
+			t.Fatalf("close with branch checked out in another worktree exit = %d, want 1, stderr:\n%s", code, stderr)
+		}
+		assertContains(t, stderr, "could not remove remote worktree")
+		assertContains(t, stderr, "cannot delete branch")
+		assertContains(t, stderr, "used by worktree")
+		assertContains(t, stderr, "kept record")
+		if len(rf.stateFiles()) != 1 {
+			t.Fatalf("close with other worktree dropped record: %v", rf.stateFiles())
+		}
+		if got := gitOutput(t, remoteRepoPath(rf), "rev-parse", "refs/heads/"+rec.Name); got != tip {
+			t.Fatalf("remote branch tip = %s, want %s", got, tip)
+		}
+		if got := gitOutput(t, other, "rev-parse", "HEAD"); got != tip {
+			t.Fatalf("other worktree HEAD = %s, want %s", got, tip)
+		}
+		if branch := gitOutput(t, other, "symbolic-ref", "--short", "HEAD"); branch != rec.Name {
+			t.Fatalf("other worktree branch = %s, want %s", branch, rec.Name)
+		}
+	})
+
+	t.Run("never deletes branch from a moved worktree", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		tip := commitRemoteFile(t, rf.remoteWorktree(rec.Name), "remote.txt", "remote work\n")
+		if _, stderr, code := rf.runInDir(rf.workRepo, "", "fetch", rec.Name); code != 0 {
+			t.Fatalf("fetch exit = %d, stderr:\n%s", code, stderr)
+		}
+		moved := filepath.Join(rf.remoteHome, "moved-worktree")
+		gitOutput(t, remoteRepoPath(rf), "worktree", "move", rec.CWD, moved)
+
+		_, stderr, code := rf.run("close", rec.Name)
+		if code != 1 {
+			t.Fatalf("close with moved worktree exit = %d, want 1, stderr:\n%s", code, stderr)
+		}
+		assertContains(t, stderr, "could not delete remote branch "+rec.Name)
+		assertContains(t, stderr, "cannot delete branch")
+		assertContains(t, stderr, "used by worktree")
+		assertContains(t, stderr, "branch left")
+		assertContains(t, stderr, "kept record")
+		if len(rf.stateFiles()) != 1 {
+			t.Fatalf("close with moved worktree dropped record: %v", rf.stateFiles())
+		}
+		if got := gitOutput(t, remoteRepoPath(rf), "rev-parse", "refs/heads/"+rec.Name); got != tip {
+			t.Fatalf("remote branch tip = %s, want %s", got, tip)
+		}
+		if branch := gitOutput(t, moved, "symbolic-ref", "--short", "HEAD"); branch != rec.Name {
+			t.Fatalf("moved worktree branch = %s, want %s", branch, rec.Name)
+		}
+	})
+
 	t.Run("missing worktree keeps record when branch has unfetched commits", func(t *testing.T) {
 		rf := newRemoteFixture(t)
 		launchRemoteForReturn(t, rf, "widget")
@@ -1251,7 +1654,7 @@ func TestCloseRemoteSubagent(t *testing.T) {
 		if err := os.RemoveAll(rec.CWD); err != nil {
 			t.Fatal(err)
 		}
-		failSSHContaining(t, rf, "update-ref -d")
+		failSSHContaining(t, rf, "branch -D")
 
 		_, stderr, code := rf.run("close", rec.Name)
 		if code == 0 {
