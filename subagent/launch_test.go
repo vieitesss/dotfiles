@@ -1,6 +1,7 @@
 package subagent_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -1894,4 +1895,174 @@ func TestLaunchRelativeXDGStateHomeWritesUnderHome(t *testing.T) {
 		t.Fatalf("ls exit = %d, stderr:\n%s", lsCode, lsErr)
 	}
 	assertContains(t, lsOut, resp.Name)
+}
+
+func TestLaunchSignalWhileReadingStdin(t *testing.T) {
+	f := newFixture(t)
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = w.Close()
+		_ = r.Close()
+	})
+
+	cmd := exec.Command(binaryPath, "launch", "--host", "local", "--stage", "build", "--item", "stdin-sig")
+	cmd.Dir = f.repoDir
+	cmd.Env = f.buildEnv()
+	cmd.Stdin = r
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start launch: %v", err)
+	}
+	_ = r.Close()
+
+	writeDone := make(chan error, 1)
+	go func() {
+		_, err := w.Write(bytes.Repeat([]byte("a"), 512*1024))
+		writeDone <- err
+	}()
+	select {
+	case err := <-writeDone:
+		if err != nil {
+			t.Fatalf("write stdin: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		t.Fatalf("launch did not read stdin within 5s")
+	}
+
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("send SIGTERM: %v", err)
+	}
+	waitDone := make(chan error, 1)
+	go func() { waitDone <- cmd.Wait() }()
+	select {
+	case err := <-waitDone:
+		if err == nil {
+			t.Fatalf("expected non-zero exit after SIGTERM while reading stdin")
+		}
+	case <-time.After(2 * time.Second):
+		_ = cmd.Process.Kill()
+		<-waitDone
+		t.Fatalf("launch did not stop within 2s on SIGTERM while reading stdin")
+	}
+}
+
+func TestLaunchSignalWhileWaitingForLock(t *testing.T) {
+	f := newFixture(t)
+	lockPath := filepath.Join(f.stateDir, "subagent", "launch.lock")
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
+		t.Fatalf("mkdir lock dir: %v", err)
+	}
+	lockFile, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		t.Fatalf("open lock file: %v", err)
+	}
+	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatalf("flock: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
+		_ = lockFile.Close()
+	})
+
+	hookPath := filepath.Join(f.repoDir, ".agents", "worktree-setup")
+	if err := os.MkdirAll(filepath.Dir(hookPath), 0o755); err != nil {
+		t.Fatalf("mkdir hook dir: %v", err)
+	}
+	beforeLock := filepath.Join(f.root, "before-lock")
+	if err := os.WriteFile(hookPath, []byte(fmt.Sprintf("#!/bin/sh\n: > %q\n", beforeLock)), 0o755); err != nil {
+		t.Fatalf("write hook: %v", err)
+	}
+
+	cmd := exec.Command(binaryPath, "launch", "--host", "local", "--stage", "build", "--item", "lock-sig")
+	cmd.Dir = f.repoDir
+	cmd.Env = f.buildEnv()
+	cmd.Stdin = strings.NewReader("Wait for launch lock.\n")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start launch: %v", err)
+	}
+
+	waitForFile(t, beforeLock)
+	time.Sleep(50 * time.Millisecond)
+
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("send SIGTERM: %v", err)
+	}
+	waitDone := make(chan error, 1)
+	go func() { waitDone <- cmd.Wait() }()
+	select {
+	case err := <-waitDone:
+		if err == nil {
+			t.Fatalf("expected non-zero exit after SIGTERM while waiting for lock")
+		}
+	case <-time.After(2 * time.Second):
+		_ = cmd.Process.Kill()
+		<-waitDone
+		t.Fatalf("launch did not stop within 2s on SIGTERM while waiting for lock")
+	}
+}
+
+func TestCloseInterruptedDuringGraceSendsNoFurtherSignals(t *testing.T) {
+	f := newFixture(t)
+	wt := filepath.Join(f.root, "wt")
+	createWorktree(t, f.repoDir, wt, "wt")
+
+	readyFile := filepath.Join(f.root, "stubborn.ready")
+	gotIntFile := filepath.Join(f.root, "got.int")
+	gotTermFile := filepath.Join(f.root, "got.term")
+	script := fmt.Sprintf(
+		`trap ': > %q' INT; trap ': > %q' TERM; echo $$ > %q; while :; do sleep 0.1; done`,
+		gotIntFile, gotTermFile, readyFile,
+	)
+	stubborn := startProcInDir(t, wt, "bash", "-c", script)
+	_ = waitForPIDFile(t, readyFile)
+
+	f.seedRecord("", stateRecord{
+		Window: "win-1",
+		Block:  "block-1",
+		Name:   "subagent-build-grace",
+		Item:   "grace",
+		Caller: "recado://local/manager",
+		CWD:    wt,
+		Host:   "local",
+	})
+	f.setRexProcessBlock("block-1", fmt.Sprintf(`{"last_exit":null,"child":{"pid":%d}}`, stubborn.pid))
+	f.setEnv("SUBAGENT_REAP_GRACE_MS", "5000")
+	f.setEnv("SUBAGENT_REAP_POLL_MS", "20")
+
+	cmd := exec.Command(binaryPath, "close", "win-1")
+	cmd.Dir = f.repoDir
+	cmd.Env = f.buildEnv()
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start close: %v", err)
+	}
+
+	waitForFile(t, gotIntFile)
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("send SIGTERM: %v", err)
+	}
+
+	waitDone := make(chan error, 1)
+	go func() { waitDone <- cmd.Wait() }()
+	select {
+	case err := <-waitDone:
+		if err == nil {
+			t.Fatalf("expected non-zero exit when close is interrupted during grace period")
+		}
+	case <-time.After(2 * time.Second):
+		_ = cmd.Process.Kill()
+		<-waitDone
+		t.Fatalf("close did not exit within 2s after SIGTERM")
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	if _, err := os.Stat(gotTermFile); !os.IsNotExist(err) {
+		t.Fatalf("interrupted close sent SIGTERM to child process before grace period ended")
+	}
+	if !stubborn.alive() {
+		t.Fatalf("interrupted close killed child process before grace period ended")
+	}
 }
