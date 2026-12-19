@@ -1417,6 +1417,100 @@ func TestLaunchRefusesNULBrief(t *testing.T) {
 	}
 }
 
+func TestLaunchIgnoredSignalsDoNotStopLaunch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		sig  syscall.Signal
+	}{
+		{name: "SIGHUP", sig: syscall.SIGHUP},
+		{name: "SIGINT", sig: syscall.SIGINT},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			_, releaseGate := newFIFOGate(t, filepath.Join(f.root, "rex-gate"))
+			pidFile := filepath.Join(f.root, "rex-gate.pid")
+			rexPath := filepath.Join(f.binDir, "rex")
+			data, err := os.ReadFile(rexPath)
+			if err != nil {
+				t.Fatalf("read rex stub: %v", err)
+			}
+			newMarker := "            new)\n"
+			if !strings.Contains(string(data), newMarker) {
+				t.Fatal("rex stub missing window new branch")
+			}
+			wrapped := strings.Replace(string(data), newMarker,
+				"            new)\n"+
+					"                exec 3< \"$FIXTURE_DIR/rex-gate\"\n"+
+					"                echo $$ > \"$FIXTURE_DIR/rex-gate.pid\"\n"+
+					"                : > \"$FIXTURE_DIR/rex-gating\"\n"+
+					"                read -r _ <&3 || true\n"+
+					"                exec 3<&-\n", 1)
+			writeExe(t, rexPath, wrapped)
+
+			cmd := exec.Command("/bin/sh", "-c", fmt.Sprintf("trap '' HUP INT; exec '%s' launch --host local --stage build --item ignored-signal", binaryPath))
+			cmd.Dir = f.repoDir
+			cmd.Env = f.buildEnv()
+			cmd.Stdin = strings.NewReader("Ignored signal.\n")
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout = &stdout
+			cmd.Stderr = &stderr
+			if err := cmd.Start(); err != nil {
+				t.Fatalf("start launch: %v", err)
+			}
+			waitDone := make(chan error, 1)
+			go func() { waitDone <- cmd.Wait() }()
+			waited := false
+			t.Cleanup(func() {
+				_ = cmd.Process.Kill()
+				releaseGate()
+				killRecordedPID(t, pidFile)
+				if !waited {
+					select {
+					case <-waitDone:
+					case <-time.After(testWaitTimeout):
+					}
+				}
+			})
+
+			waitForFile(t, filepath.Join(f.root, "rex-gating"))
+			rexPID := waitForPIDFile(t, pidFile)
+			if err := cmd.Process.Signal(tc.sig); err != nil {
+				t.Fatalf("send %s: %v", tc.name, err)
+			}
+
+			select {
+			case err := <-waitDone:
+				waited = true
+				t.Fatalf("launch exited after ignored %s: %v\nstderr:\n%s", tc.name, err, stderr.String())
+			case <-time.After(time.Second):
+			}
+			if !pidAlive(rexPID) {
+				t.Fatalf("rex window new was canceled after ignored %s", tc.name)
+			}
+
+			releaseGate()
+			select {
+			case err := <-waitDone:
+				waited = true
+				if err != nil {
+					t.Fatalf("launch failed after ignored %s: %v\nstderr:\n%s", tc.name, err, stderr.String())
+				}
+			case <-time.After(testWaitTimeout):
+				_ = cmd.Process.Kill()
+				<-waitDone
+				waited = true
+				t.Fatalf("launch did not finish after ignored %s", tc.name)
+			}
+			resp := parseLaunchJSON(t, stdout.String())
+			rec := f.onlyRecord()
+			if rec.Window != resp.Window {
+				t.Fatalf("record window = %q, want %q", rec.Window, resp.Window)
+			}
+		})
+	}
+}
+
 func TestLaunchSignalWhileWindowOpens(t *testing.T) {
 	t.Parallel()
 	signals := []struct {
