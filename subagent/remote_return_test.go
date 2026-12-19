@@ -1139,6 +1139,43 @@ func TestCloseRemoteSubagent(t *testing.T) {
 		}
 	})
 
+	t.Run("discard command removes nested git repository", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		gitOutput(t, rec.CWD, "init", "-q", "nested")
+		commitRemoteFile(t, filepath.Join(rec.CWD, "nested"), "n.txt", "n\n")
+
+		_, stderr, code := rf.run("close", rec.Name)
+		if code == 0 {
+			t.Fatalf("expected close to refuse nested git repository")
+		}
+		assertContains(t, stderr, "uncommitted changes")
+		assertContains(t, stderr, "?? nested/")
+		assertContains(t, stderr, "clean -ffd")
+		var discardCmd string
+		for _, line := range strings.Split(stderr, "\n") {
+			if idx := strings.Index(line, "ssh vieitesrpi "); idx >= 0 {
+				discardCmd = line[idx:]
+				break
+			}
+		}
+		if discardCmd == "" {
+			t.Fatalf("no discard ssh command in stderr:\n%s", stderr)
+		}
+		cmd := exec.Command("/bin/sh", "-c", discardCmd)
+		cmd.Env = rf.buildEnv()
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("discard command %q failed: %v\n%s", discardCmd, err, out)
+		}
+		if _, stderr, code := rf.run("close", rec.Name); code != 0 {
+			t.Fatalf("close after discarding nested repo exit = %d, stderr:\n%s", code, stderr)
+		}
+		if files := rf.stateFiles(); len(files) != 0 {
+			t.Fatalf("close after discarding nested repo kept records: %v", files)
+		}
+	})
+
 	t.Run("refuses uncommitted changes and prints discard ssh command", func(t *testing.T) {
 		rf := newRemoteFixture(t)
 		launchRemoteForReturn(t, rf, "widget")
