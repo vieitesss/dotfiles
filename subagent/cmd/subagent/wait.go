@@ -212,6 +212,10 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 		switch {
 		case !dec.Done:
 			finalCopied = !isRemote
+			if reportNonEmpty(rec.Report) {
+				copyFailingSince = time.Time{}
+				copyFailingErr = nil
+			}
 		case !finalCopied:
 			// The local copy may be partial: fetch the final report, then look again.
 			copyTried = true
