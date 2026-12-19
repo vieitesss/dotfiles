@@ -457,6 +457,39 @@ func TestPlaceMemoryExactBoundaryAccepted(t *testing.T) {
 	}
 }
 
+func TestPlaceDarwinProbeForcesCLocale(t *testing.T) {
+	pf := newPlaceFixture(t)
+	pf.failSSHTarget("vieitesrpi")
+	pf.setEnv("LC_ALL", "es_ES.UTF-8")
+	writeExe(t, filepath.Join(pf.binDir, "sysctl"), `#!/bin/sh
+set -eu
+[ "${1:-}" = -n ] || exit 1
+case "${2:-}" in
+    hw.ncpu) printf '%s\n' "${SYSCTL_NCPU:-8}" ;;
+    vm.loadavg)
+        if [ "${LC_ALL:-}" = "C" ]; then
+            printf '{ 0.40 1.00 1.00 }\n'
+        else
+            printf '{ 0,40 1,00 1,00 }\n'
+        fi
+        ;;
+    hw.memsize) printf '%s\n' "${SYSCTL_MEMSIZE:-8589934592}" ;;
+    *) exit 1 ;;
+esac
+`)
+
+	stdout, stderr, code := pf.run("place")
+	if code != 0 {
+		t.Fatalf("expected local reachable under LC_ALL=es_ES.UTF-8, got code %d; stdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	localRow := hostLine(stdout, "local")
+	assertContains(t, localRow, "load=0.40/8")
+	assertContains(t, localRow, "reachable")
+	if !strings.HasPrefix(lastLine(stdout), "local:") {
+		t.Fatalf("expected local chosen, got:\n%s", stdout)
+	}
+}
+
 func TestPlaceTemperatureCutoff(t *testing.T) {
 	t.Run("74.9C passes", func(t *testing.T) {
 		pf := newPlaceFixture(t)
