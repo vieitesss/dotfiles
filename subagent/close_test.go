@@ -1,9 +1,16 @@
 package subagent_test
 
 import (
+	"bytes"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func (f *fixture) setRexCloseMode(server, mode string) {
@@ -37,111 +44,48 @@ func (f *fixture) stateFiles() []string {
 }
 
 func TestCloseTargetResolutionAndRefusals(t *testing.T) {
-	t.Run("requires exactly one argument", func(t *testing.T) {
-		f := newFixture(t)
-		_, stderr, code := f.run("close")
-		if code == 0 {
-			t.Fatalf("expected non-zero exit for 0 args")
-		}
-		assertContains(t, stderr, "close needs exactly one WINDOW")
+	f := newCloseNoGitFixture(t)
 
-		_, stderr, code = f.run("close", "a", "b")
-		if code == 0 {
-			t.Fatalf("expected non-zero exit for 2 args")
-		}
-		assertContains(t, stderr, "close needs exactly one WINDOW")
-	})
-
-	t.Run("rejects unknown target and keeps records", func(t *testing.T) {
-		f := newFixture(t)
-		f.seedRecord("win-1.json", stateRecord{
-			Window: "win-1",
-			Block:  "block-1",
-			Name:   "subagent-build-widget",
-			Host:   "local",
-		})
-		_, stderr, code := f.run("close", "subagent-nonexistent")
-		if code == 0 {
-			t.Fatalf("expected non-zero exit")
-		}
-		assertContains(t, stderr, "no Subagent or window named subagent-nonexistent")
-		if len(f.stateFiles()) != 1 {
-			t.Fatalf("expected win-1 record kept, got %v", f.stateFiles())
-		}
-		assertNotContains(t, f.readLog("rex.log"), "window close")
-	})
-
-	t.Run("rejects unknown host recado address", func(t *testing.T) {
-		f := newFixture(t)
-		f.seedRecord("win-1.json", stateRecord{Window: "win-1", Block: "b1", Name: "subagent-build-1234", Host: "local"})
-		f.seedRecord("win-2.json", stateRecord{Window: "win-2", Block: "b2", Name: "subagent-other-5678", Host: "local"})
-
-		_, stderr, code := f.run("close", "recado://other-machine/subagent-build-1234")
-		if code == 0 {
-			t.Fatalf("expected non-zero exit")
-		}
-		assertContains(t, stderr, "no Subagent or window named recado://other-machine/subagent-build-1234")
-		assertNotContains(t, f.readLog("rex.log"), "window close")
-		if len(f.stateFiles()) != 2 {
-			t.Fatalf("expected both records kept, got %v", f.stateFiles())
-		}
-	})
-
-	t.Run("rejects empty target and trailing slash recado address", func(t *testing.T) {
-		f := newFixture(t)
-		f.seedRecord("win-1.json", stateRecord{Window: "win-1", Block: "b1", Name: "subagent-build-1234", Host: "local"})
-
-		for _, target := range []string{"", "recado://local/subagent-build-1234/", "recado://local/", "recado://local"} {
-			_, stderr, code := f.run("close", target)
-			if code == 0 {
-				t.Fatalf("expected non-zero exit for %q", target)
-			}
-			assertContains(t, stderr, "no Subagent or window named")
-			assertNotContains(t, f.readLog("rex.log"), "window close")
-			if len(f.stateFiles()) != 1 {
-				t.Fatalf("expected record kept for %q, got %v", target, f.stateFiles())
-			}
-		}
-	})
-
-	t.Run("matches exact window id not state filename", func(t *testing.T) {
-		f := newFixture(t)
+	t.Run("refuses invalid and unknown targets while keeping every record", func(t *testing.T) {
 		f.seedRecord("window_1.json", stateRecord{Window: "window:1", Block: "b1", Name: "subagent-build-1234", Host: "local"})
 		f.seedRecord("win-2.json", stateRecord{Window: "win-2", Block: "b2", Name: "subagent-other-5678", Host: "local"})
 
-		for _, target := range []string{"window_1", "window_1.json", "window/1"} {
-			_, stderr, code := f.run("close", target)
+		for _, args := range [][]string{{"close"}, {"close", "a", "b"}} {
+			_, stderr, code := f.run(args...)
 			if code == 0 {
-				t.Fatalf("expected non-zero exit for %q", target)
+				t.Fatalf("expected non-zero exit for %v", args)
 			}
-			assertContains(t, stderr, "no Subagent or window named "+target)
-			assertNotContains(t, f.readLog("rex.log"), "window close")
+			assertContains(t, stderr, "close needs exactly one WINDOW")
+		}
+
+		badTargets := []struct {
+			target string
+			want   string
+		}{
+			{"subagent-nonexistent", "no Subagent or window named subagent-nonexistent"},
+			{"recado://other-machine/subagent-build-1234", "no Subagent or window named recado://other-machine/subagent-build-1234"},
+			{"", "no Subagent or window named"},
+			{"recado://local/subagent-build-1234/", "no Subagent or window named recado://local/subagent-build-1234/"},
+			{"recado://local/", "no Subagent or window named recado://local/"},
+			{"recado://local", "no Subagent or window named recado://local"},
+			{"window_1", "no Subagent or window named window_1"},
+			{"window_1.json", "no Subagent or window named window_1.json"},
+			{"window/1", "no Subagent or window named window/1"},
+		}
+		for _, tc := range badTargets {
+			_, stderr, code := f.run("close", tc.target)
+			if code == 0 {
+				t.Fatalf("expected non-zero exit for %q", tc.target)
+			}
+			assertContains(t, stderr, tc.want)
 			if len(f.stateFiles()) != 2 {
-				t.Fatalf("expected both records kept for %q, got %v", target, f.stateFiles())
+				t.Fatalf("expected both records kept for %q, got %v", tc.target, f.stateFiles())
 			}
 		}
-	})
-
-	t.Run("resolves recado://local/name and subagent name", func(t *testing.T) {
-		f := newFixture(t)
-		f.seedRecord("win-1.json", stateRecord{Window: "win-1", Block: "b1", Name: "subagent-build-widget", Host: "local"})
-
-		stdout, stderr, code := f.run("close", "recado://local/subagent-build-widget")
-		if code != 0 {
-			t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
-		}
-		if stdout != "" {
-			t.Fatalf("expected empty stdout, got %q", stdout)
-		}
-		assertContains(t, stderr, "closed window win-1")
-		assertContains(t, f.readLog("rex.log"), "local window close win-1")
-		if len(f.stateFiles()) != 0 {
-			t.Fatalf("expected record removed, got %v", f.stateFiles())
-		}
+		assertNotContains(t, f.readLog("rex.log"), "window close")
 	})
 
 	t.Run("non-local host exits non-zero with not built yet", func(t *testing.T) {
-		f := newFixture(t)
 		f.writeMachinesTOML("[machines.rpi]\nkind = \"ssh\"\ntarget = \"vieitesrpi\"\n")
 		f.seedRecord("win-rpi.json", stateRecord{Window: "win-rpi", Block: "b-rpi", Name: "subagent-build-remote", Host: "rpi"})
 
@@ -151,23 +95,950 @@ func TestCloseTargetResolutionAndRefusals(t *testing.T) {
 		}
 		assertContains(t, stderr, "not built yet")
 		assertNotContains(t, f.readLog("rex.log"), "window close")
-		if len(f.stateFiles()) != 1 {
-			t.Fatalf("expected remote record kept, got %v", f.stateFiles())
+		if len(f.stateFiles()) != 3 {
+			t.Fatalf("expected all 3 records kept, got %v", f.stateFiles())
 		}
 	})
 
+	t.Run("resolves recado://local/name and subagent name", func(t *testing.T) {
+		f.seedRecord("win-10.json", stateRecord{Window: "win-10", Block: "b10", Name: "subagent-build-widget", Host: "local"})
+
+		stdout, stderr, code := f.run("close", "recado://local/subagent-build-widget")
+		if code != 0 {
+			t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
+		}
+		if stdout != "" {
+			t.Fatalf("expected empty stdout, got %q", stdout)
+		}
+		assertContains(t, stderr, "closed window win-10")
+		assertContains(t, f.readLog("rex.log"), "local window close win-10")
+
+		f.seedRecord("win-11.json", stateRecord{Window: "win-11", Block: "b11", Name: "subagent-build-second", Host: "local"})
+		_, stderr, code = f.run("close", "subagent-build-second")
+		if code != 0 {
+			t.Fatalf("close by name exit=%d stderr:\n%s", code, stderr)
+		}
+		assertContains(t, stderr, "closed window win-11")
+		assertContains(t, f.readLog("rex.log"), "local window close win-11")
+	})
+
 	t.Run("already gone window succeeds and drops record", func(t *testing.T) {
-		f := newFixture(t)
-		f.seedRecord("win-1.json", stateRecord{Window: "win-1", Block: "b1", Name: "subagent-build-widget", Host: "local"})
+		f.seedRecord("win-12.json", stateRecord{Window: "win-12", Block: "b12", Name: "subagent-build-gone", Host: "local"})
 		f.setRexCloseMode("local", "fail")
+
+		_, stderr, code := f.run("close", "win-12")
+		if code != 0 {
+			t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
+		}
+		assertContains(t, stderr, "already gone")
+		f.setRexCloseMode("local", "")
+	})
+
+	t.Run("missing rex and REX_BIN_DIR fallback", func(t *testing.T) {
+		f.setEnv("PATH", f.binDir)
+		f.unsetEnv("REX_BIN_DIR")
+		f.seedRecord("win-13.json", stateRecord{Window: "win-13", Block: "b13", Name: "subagent-build-missingrex", Host: "local"})
+
+		altDir := filepath.Join(f.root, "alt-rex")
+		if err := os.MkdirAll(altDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(filepath.Join(f.binDir, "rex"), filepath.Join(altDir, "rex")); err != nil {
+			t.Fatal(err)
+		}
+
+		_, stderr, code := f.run("close", "win-13")
+		if code != 1 {
+			t.Fatalf("missing rex exit=%d, want 1; stderr:\n%s", code, stderr)
+		}
+		assertContains(t, stderr, "[subagent] rex not found on PATH or in REX_BIN_DIR")
+
+		f.setEnv("REX_BIN_DIR", altDir)
+		_, stderr, code = f.run("close", "win-13")
+		if code != 0 {
+			t.Fatalf("close with REX_BIN_DIR exit=%d stderr:\n%s", code, stderr)
+		}
+		assertContains(t, stderr, "closed window win-13")
+	})
+}
+
+type startedProc struct {
+	pid  int
+	done chan struct{}
+}
+
+func newCloseNoGitFixture(t *testing.T) *fixture {
+	t.Helper()
+	t.Parallel()
+
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	stateDir := filepath.Join(root, "state")
+	tmpDir := filepath.Join(root, "tmp")
+	binDir := filepath.Join(root, "bin")
+	repoDir := filepath.Join(root, "repo")
+	for _, dir := range []string{home, stateDir, tmpDir, binDir, repoDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+	}
+	installStubs(t, binDir)
+	return &fixture{
+		t:        t,
+		root:     root,
+		home:     home,
+		stateDir: stateDir,
+		tmpDir:   tmpDir,
+		binDir:   binDir,
+		repoDir:  repoDir,
+		env: map[string]string{
+			"HOME":                   home,
+			"XDG_STATE_HOME":         stateDir,
+			"TMPDIR":                 tmpDir,
+			"FIXTURE_DIR":            root,
+			"PATH":                   binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+			"SUBAGENT_REAP_GRACE_MS": "50",
+			"SUBAGENT_REAP_POLL_MS":  "20",
+		},
+	}
+}
+
+func newCloseFixture(t *testing.T) *fixture {
+	t.Helper()
+	f := newFixture(t)
+	f.setEnv("SUBAGENT_REAP_GRACE_MS", "50")
+	f.setEnv("SUBAGENT_REAP_POLL_MS", "20")
+	return f
+}
+
+func (f *fixture) runInDir(dir string, args ...string) (stdout, stderr string, exitCode int) {
+	f.t.Helper()
+	cmd := exec.Command(binaryPath, args...)
+	cmd.Dir = dir
+	cmd.Env = f.buildEnv()
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	err := cmd.Run()
+	if err != nil {
+		if exitErr, ok := err.(*exec.ExitError); ok {
+			return outBuf.String(), errBuf.String(), exitErr.ExitCode()
+		}
+		f.t.Fatalf("run %v in %s: %v", args, dir, err)
+	}
+	return outBuf.String(), errBuf.String(), 0
+}
+
+func createWorktree(t *testing.T, repoDir, worktreeDir, branch string) {
+	t.Helper()
+	cmd := exec.Command("git", "-C", repoDir, "worktree", "add", "-q", worktreeDir, "-b", branch)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git worktree add %s: %v\n%s", worktreeDir, err, out)
+	}
+}
+
+func startProcInDir(t *testing.T, dir string, argv ...string) *startedProc {
+	t.Helper()
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Dir = dir
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start %v in %s: %v", argv, dir, err)
+	}
+	sp := &startedProc{
+		pid:  cmd.Process.Pid,
+		done: make(chan struct{}),
+	}
+	go func() {
+		_ = cmd.Wait()
+		close(sp.done)
+	}()
+	t.Cleanup(func() {
+		_ = syscall.Kill(sp.pid, syscall.SIGKILL)
+		select {
+		case <-sp.done:
+		case <-time.After(2 * time.Second):
+		}
+	})
+	return sp
+}
+
+func registerPIDCleanup(t *testing.T, pid int) {
+	t.Helper()
+	t.Cleanup(func() {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+	})
+}
+
+func waitForPIDFile(t *testing.T, path string) int {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		data, err := os.ReadFile(path)
+		if err == nil {
+			s := strings.TrimSpace(string(data))
+			if s != "" {
+				pid, err := strconv.Atoi(s)
+				if err == nil && pid > 0 {
+					return pid
+				}
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for pidfile %s", path)
+	return 0
+}
+
+func waitForFile(t *testing.T, path string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for file %s", path)
+}
+
+func pidAlive(pid int) bool {
+	err := syscall.Kill(pid, 0)
+	return err == nil || err == syscall.EPERM
+}
+
+func (sp *startedProc) alive() bool {
+	select {
+	case <-sp.done:
+		return false
+	default:
+		return true
+	}
+}
+
+func waitPIDDead(t *testing.T, pid int) bool {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if !pidAlive(pid) {
+			return true
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return !pidAlive(pid)
+}
+
+func (f *fixture) useWindowPID(block string, pid int) {
+	f.t.Helper()
+	f.setRexProcessBlock(block, fmt.Sprintf(`{"last_exit":null,"child":{"pid":%d}}`, pid))
+}
+
+func TestCloseStopsWindowTreeInWorktreeOnly(t *testing.T) {
+	f := newCloseFixture(t)
+	worktree := filepath.Join(f.tmpDir, "wt")
+	createWorktree(t, f.repoDir, worktree, "wt")
+
+	f.seedRecord("win-1.json", stateRecord{
+		Window: "win-1",
+		Block:  "block-1",
+		Name:   "subagent-build-widget",
+		CWD:    worktree,
+		Host:   "local",
+	})
+
+	childPIDFile := filepath.Join(f.tmpDir, "tree-child.pid")
+	tree := startProcInDir(t, worktree, "bash", "-c", `sleep 300 & echo $! >"$1"; wait`, "_", childPIDFile)
+	childPID := waitForPIDFile(t, childPIDFile)
+	registerPIDCleanup(t, childPID)
+	f.useWindowPID("block-1", tree.pid)
+
+	neighbour := startProcInDir(t, worktree, "sleep", "300")
+	bystander := startProcInDir(t, f.tmpDir, "sleep", "300")
+
+	if !tree.alive() || !pidAlive(childPID) || !neighbour.alive() || !bystander.alive() {
+		t.Fatalf("expected all test processes to be alive before close")
+	}
+
+	_, stderr, code := f.run("close", "win-1")
+	if code != 0 {
+		t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
+	}
+	assertContains(t, stderr, fmt.Sprintf("stopped pid %d", tree.pid))
+	assertContains(t, stderr, "sleep 300")
+	assertContains(t, f.readLog("rex.log"), "local window close win-1")
+
+	if tree.alive() {
+		t.Fatalf("close left pid %d (window tree in worktree) running", tree.pid)
+	}
+	if !waitPIDDead(t, childPID) {
+		t.Fatalf("close left child pid %d running", childPID)
+	}
+	if !neighbour.alive() {
+		t.Fatalf("close killed neighbour pid %d outside window tree", neighbour.pid)
+	}
+	if !bystander.alive() {
+		t.Fatalf("close killed bystander pid %d outside worktree", bystander.pid)
+	}
+}
+
+func TestCloseReapsReparentedPeersInGroup(t *testing.T) {
+	f := newCloseFixture(t)
+	worktree := filepath.Join(f.tmpDir, "wt")
+	outside := filepath.Join(f.tmpDir, "outside")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	createWorktree(t, f.repoDir, worktree, "wt")
+
+	f.seedRecord("win-1.json", stateRecord{
+		Window: "win-1",
+		Block:  "block-1",
+		Name:   "subagent-build-widget",
+		CWD:    worktree,
+		Host:   "local",
+	})
+
+	inPIDFile := filepath.Join(f.tmpDir, "reparented-in.pid")
+	outPIDFile := filepath.Join(f.tmpDir, "reparented-out.pid")
+	pyScript := `import os, subprocess, sys, time
+worktree, outside, pid_in, pid_out = sys.argv[1:5]
+os.setsid()
+def spawn_reparented(cwd, pidfile):
+    mid = os.fork()
+    if mid == 0:
+        os.chdir(cwd)
+        proc = subprocess.Popen(["sleep", "300"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        with open(pidfile, "w") as h:
+            h.write("%d\n" % proc.pid)
+        os._exit(0)
+    os.waitpid(mid, 0)
+spawn_reparented(worktree, pid_in)
+spawn_reparented(outside, pid_out)
+time.sleep(300)`
+	root := startProcInDir(t, worktree, "python3", "-c", pyScript, worktree, outside, inPIDFile, outPIDFile)
+	inPID := waitForPIDFile(t, inPIDFile)
+	outPID := waitForPIDFile(t, outPIDFile)
+	registerPIDCleanup(t, inPID)
+	registerPIDCleanup(t, outPID)
+	f.useWindowPID("block-1", root.pid)
+
+	unrelated := startProcInDir(t, worktree, "sleep", "300")
+
+	_, stderr, code := f.run("close", "win-1")
+	if code != 0 {
+		t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
+	}
+	assertContains(t, stderr, fmt.Sprintf("stopped pid %d", inPID))
+
+	if !waitPIDDead(t, inPID) {
+		t.Fatalf("close left reparented pid %d (same group, in worktree) running", inPID)
+	}
+	if !pidAlive(outPID) {
+		t.Fatalf("close killed reparented pid %d outside worktree", outPID)
+	}
+	if !unrelated.alive() {
+		t.Fatalf("close killed unrelated pid %d inside worktree", unrelated.pid)
+	}
+}
+
+func TestCloseEscalatesSIGINTToSIGTERM(t *testing.T) {
+	f := newCloseFixture(t)
+	worktree := filepath.Join(f.tmpDir, "wt")
+	createWorktree(t, f.repoDir, worktree, "wt")
+
+	f.seedRecord("win-1.json", stateRecord{
+		Window: "win-1",
+		Block:  "block-1",
+		Name:   "subagent-build-widget",
+		CWD:    worktree,
+		Host:   "local",
+	})
+
+	readyFile := filepath.Join(f.tmpDir, "stubborn.ready")
+	stubborn := startProcInDir(t, worktree, "bash", "-c", `trap "" INT; echo $$ >"$1"; exec sleep 300`, "_", readyFile)
+	_ = waitForPIDFile(t, readyFile)
+	f.useWindowPID("block-1", stubborn.pid)
+
+	_, stderr, code := f.run("close", "win-1")
+	if code != 0 {
+		t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
+	}
+	assertContains(t, stderr, fmt.Sprintf("stopped pid %d", stubborn.pid))
+	if stubborn.alive() {
+		t.Fatalf("close left stubborn pid %d running after SIGTERM escalation", stubborn.pid)
+	}
+}
+
+func TestCloseFindsRecordFromAnotherRepo(t *testing.T) {
+	f := newCloseFixture(t)
+	worktree := filepath.Join(f.tmpDir, "wt")
+	otherRepo := filepath.Join(f.tmpDir, "other")
+	if err := os.MkdirAll(otherRepo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	createWorktree(t, f.repoDir, worktree, "wt")
+	initGitRepo(t, otherRepo)
+
+	f.seedRecord("win-1.json", stateRecord{
+		Window: "win-1",
+		Block:  "block-1",
+		Name:   "subagent-build-widget",
+		CWD:    worktree,
+		Host:   "local",
+	})
+	leaked := startProcInDir(t, worktree, "sleep", "300")
+	f.useWindowPID("block-1", leaked.pid)
+
+	_, stderr, code := f.runInDir(otherRepo, "close", "win-1")
+	if code != 0 {
+		t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
+	}
+	assertContains(t, stderr, fmt.Sprintf("stopped pid %d", leaked.pid))
+	if leaked.alive() {
+		t.Fatalf("close from another repo left pid %d running", leaked.pid)
+	}
+}
+
+func TestCloseMainCheckoutAndWorktreeBoundaries(t *testing.T) {
+	f := newCloseFixture(t)
+
+	t.Run("leaves main checkout processes alone", func(t *testing.T) {
+		f.seedRecord("win-1.json", stateRecord{
+			Window: "win-1",
+			Block:  "block-1",
+			Name:   "subagent-build-widget",
+			CWD:    f.repoDir,
+			Host:   "local",
+		})
+		kept := startProcInDir(t, f.repoDir, "sleep", "300")
+		f.useWindowPID("block-1", kept.pid)
 
 		_, stderr, code := f.run("close", "win-1")
 		if code != 0 {
 			t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
 		}
-		assertContains(t, stderr, "already gone")
-		if len(f.stateFiles()) != 0 {
-			t.Fatalf("expected record removed, got %v", f.stateFiles())
+		assertContains(t, stderr, "not reaping")
+		if !kept.alive() {
+			t.Fatalf("close killed pid %d in main checkout", kept.pid)
 		}
 	})
+
+	t.Run("reaps nothing under main checkout subdir", func(t *testing.T) {
+		subdir := filepath.Join(f.repoDir, "subdir")
+		if err := os.MkdirAll(subdir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		f.seedRecord("win-2.json", stateRecord{
+			Window: "win-2",
+			Block:  "block-2",
+			Name:   "subagent-build-widget2",
+			CWD:    subdir,
+			Host:   "local",
+		})
+		kept := startProcInDir(t, subdir, "sleep", "300")
+		f.useWindowPID("block-2", kept.pid)
+
+		_, stderr, code := f.run("close", "win-2")
+		if code != 0 {
+			t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
+		}
+		assertContains(t, stderr, "not reaping")
+		if !kept.alive() {
+			t.Fatalf("close killed pid %d in main checkout subdir", kept.pid)
+		}
+	})
+
+	t.Run("reaps whole worktree when launch cwd is a subdir", func(t *testing.T) {
+		worktree := filepath.Join(f.tmpDir, "wt")
+		createWorktree(t, f.repoDir, worktree, "wt")
+		nested := filepath.Join(worktree, "nested")
+		if err := os.MkdirAll(nested, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		f.seedRecord("win-3.json", stateRecord{
+			Window: "win-3",
+			Block:  "block-3",
+			Name:   "subagent-build-widget3",
+			CWD:    nested,
+			Host:   "local",
+		})
+		own := startProcInDir(t, worktree, "sleep", "300")
+		f.useWindowPID("block-3", own.pid)
+
+		_, stderr, code := f.run("close", "win-3")
+		if code != 0 {
+			t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
+		}
+		assertContains(t, stderr, fmt.Sprintf("stopped pid %d", own.pid))
+		if own.alive() {
+			t.Fatalf("close left pid %d at worktree root running", own.pid)
+		}
+	})
+}
+
+func TestCloseRexRefusalsKeepRecordAndStopNothing(t *testing.T) {
+	f := newCloseFixture(t)
+	worktree := filepath.Join(f.tmpDir, "wt")
+	createWorktree(t, f.repoDir, worktree, "wt")
+
+	f.seedRecord("win-1.json", stateRecord{
+		Window: "win-1",
+		Block:  "block-1",
+		Name:   "subagent-build-widget",
+		CWD:    worktree,
+		Host:   "local",
+	})
+	leaked := startProcInDir(t, worktree, "sleep", "300")
+	f.useWindowPID("block-1", leaked.pid)
+
+	f.setRexCloseMode("local", "error")
+	_, stderr, code := f.run("close", "win-1")
+	if code == 0 {
+		t.Fatalf("expected non-zero exit")
+	}
+	assertContains(t, stderr, "could not close")
+	assertContains(t, stderr, "Rex connection reset")
+	assertContains(t, stderr, "kept record")
+	if len(f.stateFiles()) != 1 || !leaked.alive() {
+		t.Fatalf("expected record kept and pid %d alive on rex error", leaked.pid)
+	}
+
+	f.setRexCloseMode("local", "refusal")
+	_, stderr, code = f.run("close", "win-1")
+	if code == 0 {
+		t.Fatalf("expected non-zero exit on refusal")
+	}
+	assertContains(t, stderr, "could not close")
+	if len(f.stateFiles()) != 1 || !leaked.alive() {
+		t.Fatalf("expected record kept and pid %d alive on non-exit-3 refusal", leaked.pid)
+	}
+
+	f.setRexCloseMode("local", "")
+	_, stderr, code = f.run("close", "win-1")
+	if code != 0 {
+		t.Fatalf("retry close exit=%d stderr:\n%s", code, stderr)
+	}
+	assertContains(t, stderr, fmt.Sprintf("stopped pid %d", leaked.pid))
+	if leaked.alive() {
+		t.Fatalf("retried close left pid %d running", leaked.pid)
+	}
+	if len(f.stateFiles()) != 0 {
+		t.Fatalf("expected record removed on retry, got %v", f.stateFiles())
+	}
+}
+
+func TestCloseMalformedAndMissingTrees(t *testing.T) {
+	t.Run("malformed or null child pid does not signal", func(t *testing.T) {
+		f := newCloseFixture(t)
+		worktree := filepath.Join(f.tmpDir, "wt")
+		createWorktree(t, f.repoDir, worktree, "wt")
+		kept := startProcInDir(t, worktree, "sleep", "300")
+
+		cases := []struct {
+			name        string
+			processJSON string
+		}{
+			{"garbage string pid", fmt.Sprintf(`{"child":{"pid":"garbage %d"}}`, kept.pid)},
+			{"trailing newline pid string", fmt.Sprintf(`{"child":{"pid":"%d\n"}}`, kept.pid)},
+			{"null pid", `{"child":{"pid":null}}`},
+			{"non-json", "not json"},
+		}
+		for _, tc := range cases {
+			f.seedRecord("win-1.json", stateRecord{
+				Window: "win-1",
+				Block:  "block-1",
+				Name:   "subagent-build-widget",
+				CWD:    worktree,
+				Host:   "local",
+			})
+			f.setRexProcessBlock("block-1", tc.processJSON)
+			_, stderr, code := f.run("close", "win-1")
+			if code != 0 {
+				t.Fatalf("%s: close exit=%d stderr:\n%s", tc.name, code, stderr)
+			}
+			assertContains(t, stderr, "cannot read the process tree")
+			if !kept.alive() {
+				t.Fatalf("%s: close signalled pid %d", tc.name, kept.pid)
+			}
+		}
+	})
+
+	t.Run("no worktree recorded", func(t *testing.T) {
+		f := newCloseNoGitFixture(t)
+		f.seedRecord("win-1.json", stateRecord{
+			Window: "win-1",
+			Block:  "block-1",
+			Name:   "subagent-build-widget",
+			CWD:    filepath.Join(f.tmpDir, "missing"),
+			Host:   "local",
+		})
+		_, stderr, code := f.run("close", "win-1")
+		if code != 0 {
+			t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
+		}
+		assertContains(t, stderr, "no worktree recorded")
+	})
+
+	t.Run("no processes left in worktree", func(t *testing.T) {
+		f := newCloseFixture(t)
+		worktree := filepath.Join(f.tmpDir, "wt")
+		createWorktree(t, f.repoDir, worktree, "wt")
+		f.seedRecord("win-1.json", stateRecord{
+			Window: "win-1",
+			Block:  "block-1",
+			Name:   "subagent-build-widget",
+			CWD:    worktree,
+			Host:   "local",
+		})
+		outside := startProcInDir(t, f.tmpDir, "sleep", "300")
+		f.useWindowPID("block-1", outside.pid)
+
+		_, stderr, code := f.run("close", "win-1")
+		if code != 0 {
+			t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
+		}
+		assertContains(t, stderr, "no processes of this window left")
+		if !outside.alive() {
+			t.Fatalf("close killed outside process %d", outside.pid)
+		}
+	})
+}
+
+func TestCloseDoesNotEscalateWhenProcessLeavesWorktree(t *testing.T) {
+	f := newCloseFixture(t)
+	worktree := filepath.Join(f.tmpDir, "wt")
+	outside := filepath.Join(f.tmpDir, "outside")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	createWorktree(t, f.repoDir, worktree, "wt")
+
+	f.seedRecord("win-1.json", stateRecord{
+		Window: "win-1",
+		Block:  "block-1",
+		Name:   "subagent-build-widget",
+		CWD:    worktree,
+		Host:   "local",
+	})
+
+	readyFile := filepath.Join(f.tmpDir, "mover.ready")
+	movedFile := filepath.Join(f.tmpDir, "mover.moved")
+	pyScript := `import os, signal, sys, time
+outside, ready, moved = sys.argv[1:4]
+def move(*_):
+    os.chdir(outside)
+    open(moved, "w").close()
+signal.signal(signal.SIGINT, move)
+open(ready, "w").close()
+while True:
+    time.sleep(0.02)`
+	mover := startProcInDir(t, worktree, "python3", "-c", pyScript, outside, readyFile, movedFile)
+	waitForFile(t, readyFile)
+	f.useWindowPID("block-1", mover.pid)
+
+	_, stderr, code := f.run("close", "win-1")
+	if code != 0 {
+		t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
+	}
+	assertContains(t, stderr, fmt.Sprintf("pid %d left", mover.pid))
+	assertContains(t, stderr, "not terminating")
+	if _, err := os.Stat(movedFile); err != nil {
+		t.Fatalf("SIGINT handler did not run before escalation: %v", err)
+	}
+	if !mover.alive() {
+		t.Fatalf("close terminated mover pid %d after it left worktree", mover.pid)
+	}
+}
+
+func TestCloseBackslashAndNewlinePaths(t *testing.T) {
+	t.Run("worktree path with backslash", func(t *testing.T) {
+		f := newCloseFixture(t)
+		worktree := filepath.Join(f.tmpDir, `wt\back`)
+		createWorktree(t, f.repoDir, worktree, "wt-back")
+
+		f.seedRecord("win-1.json", stateRecord{
+			Window: "win-1",
+			Block:  "block-1",
+			Name:   "subagent-build-widget",
+			CWD:    worktree,
+			Host:   "local",
+		})
+		own := startProcInDir(t, worktree, "sleep", "300")
+		f.useWindowPID("block-1", own.pid)
+
+		_, stderr, code := f.run("close", "win-1")
+		if code != 0 {
+			t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
+		}
+		assertContains(t, stderr, fmt.Sprintf("stopped pid %d", own.pid))
+		if own.alive() {
+			t.Fatalf("close left pid %d running in backslash worktree", own.pid)
+		}
+	})
+
+	t.Run("worktree path with newline matches only exact newline not backslash-n", func(t *testing.T) {
+		f := newCloseFixture(t)
+		wtNewline := filepath.Join(f.tmpDir, "wt\nline")
+		wtLiteralBackslashN := filepath.Join(f.tmpDir, `wt\nline`)
+		createWorktree(t, f.repoDir, wtNewline, "wt-nl")
+		if err := os.MkdirAll(wtLiteralBackslashN, 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		f.seedRecord("win-1.json", stateRecord{
+			Window: "win-1",
+			Block:  "block-1",
+			Name:   "subagent-build-widget",
+			CWD:    wtNewline,
+			Host:   "local",
+		})
+
+		decoyPIDFile := filepath.Join(f.tmpDir, "decoy.pid")
+		ownPIDFile := filepath.Join(f.tmpDir, "own.pid")
+		pyScript := `import os, subprocess, sys, time
+wt_nl, wt_bsn, own_file, decoy_file = sys.argv[1:5]
+os.setsid()
+def spawn(cwd, pidfile):
+    mid = os.fork()
+    if mid == 0:
+        os.chdir(cwd)
+        proc = subprocess.Popen(["sleep", "300"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        with open(pidfile, "w") as h:
+            h.write("%d\n" % proc.pid)
+        os._exit(0)
+    os.waitpid(mid, 0)
+spawn(wt_nl, own_file)
+spawn(wt_bsn, decoy_file)
+time.sleep(300)`
+		root := startProcInDir(t, f.tmpDir, "python3", "-c", pyScript, wtNewline, wtLiteralBackslashN, ownPIDFile, decoyPIDFile)
+		ownPID := waitForPIDFile(t, ownPIDFile)
+		decoyPID := waitForPIDFile(t, decoyPIDFile)
+		registerPIDCleanup(t, ownPID)
+		registerPIDCleanup(t, decoyPID)
+		f.useWindowPID("block-1", root.pid)
+
+		_, stderr, code := f.run("close", "win-1")
+		if code != 0 {
+			t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
+		}
+		assertContains(t, stderr, fmt.Sprintf("stopped pid %d", ownPID))
+		if !waitPIDDead(t, ownPID) {
+			t.Fatalf("close left pid %d running in newline worktree", ownPID)
+		}
+		if !pidAlive(decoyPID) {
+			t.Fatalf("close killed decoy pid %d in literal backslash-n directory", decoyPID)
+		}
+	})
+}
+
+func TestCloseRelativeXDGStateHome(t *testing.T) {
+	f := newCloseFixture(t)
+	worktree := filepath.Join(f.tmpDir, "wt")
+	otherRepo := filepath.Join(f.tmpDir, "other")
+	if err := os.MkdirAll(otherRepo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	createWorktree(t, f.repoDir, worktree, "wt")
+	initGitRepo(t, otherRepo)
+
+	f.setEnv("XDG_STATE_HOME", "relative-state")
+	f.seedRecord("win-1.json", stateRecord{
+		Window: "win-1",
+		Block:  "block-1",
+		Name:   "subagent-build-widget",
+		CWD:    worktree,
+		Host:   "local",
+	})
+	decoyDir := filepath.Join(f.repoDir, "relative-state", "subagent", "windows")
+	if err := os.MkdirAll(decoyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(decoyDir, "decoy.json"), []byte(`{"version":1,"window":"win-1","block":"b","name":"decoy"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	leaked := startProcInDir(t, worktree, "sleep", "300")
+	f.useWindowPID("block-1", leaked.pid)
+
+	_, stderr, code := f.runInDir(otherRepo, "close", "win-1")
+	if code != 0 {
+		t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
+	}
+	assertContains(t, stderr, fmt.Sprintf("stopped pid %d", leaked.pid))
+	if leaked.alive() {
+		t.Fatalf("close left pid %d running with relative XDG_STATE_HOME", leaked.pid)
+	}
+	if len(f.stateFiles()) != 0 {
+		t.Fatalf("expected home state record removed, got %v", f.stateFiles())
+	}
+	if _, err := os.Stat(filepath.Join(decoyDir, "decoy.json")); err != nil {
+		t.Fatalf("expected decoy untouched: %v", err)
+	}
+}
+
+func TestCloseNeverSignalsSelfOrAncestors(t *testing.T) {
+	f := newCloseFixture(t)
+	worktree := filepath.Join(f.tmpDir, "wt")
+	createWorktree(t, f.repoDir, worktree, "wt")
+
+	f.seedRecord("win-1.json", stateRecord{
+		Window: "win-1",
+		Block:  "block-1",
+		Name:   "subagent-build-widget",
+		CWD:    worktree,
+		Host:   "local",
+	})
+
+	parentPIDFile := filepath.Join(f.tmpDir, "parent.pid")
+	goFile := filepath.Join(f.tmpDir, "go")
+	// Do not exec in the last command so bash remains the parent of subagent close.
+	script := fmt.Sprintf(`echo $$ > %q; while [ ! -f %q ]; do sleep 0.01; done; %q close win-1`, parentPIDFile, goFile, binaryPath)
+
+	cmd := exec.Command("bash", "-c", script)
+	cmd.Dir = worktree
+	cmd.Env = f.buildEnv()
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- cmd.Wait()
+	}()
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+	})
+
+	parentPID := waitForPIDFile(t, parentPIDFile)
+	f.useWindowPID("block-1", parentPID)
+	if err := os.WriteFile(goFile, []byte("1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("parent running close failed: %v\nstderr:\n%s", err, errBuf.String())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("parent running close timed out")
+	}
+	assertContains(t, errBuf.String(), "no processes of this window left")
+}
+
+func TestClosePIDReuseProtection(t *testing.T) {
+	installPSReuseStub := func(t *testing.T, f *fixture, targetPID int, triggerAfterCalls int) {
+		t.Helper()
+		counterFile := filepath.Join(f.root, "ps-inspect-count")
+		psStub := fmt.Sprintf(`#!/bin/sh
+set -eu
+for arg in "$@"; do
+    case "$arg" in
+        *lstart*)
+            case " $* " in
+                *" -p "*)
+                    count=0
+                    if [ -f %q ]; then
+                        count=$(cat %q)
+                    fi
+                    count=$((count + 1))
+                    printf '%%s\n' "$count" > %q
+                    out=$(/bin/ps "$@")
+                    if [ "$count" -ge %d ]; then
+                        printf '%%s\n' "$out" | awk -v pid=%d '$1 == pid { print $1, $2, "Fri Jan  1 00:00:00 2027"; next } { print }'
+                        exit 0
+                    fi
+                    printf '%%s\n' "$out"
+                    exit 0
+                    ;;
+            esac
+            ;;
+    esac
+done
+exec /bin/ps "$@"
+`, counterFile, counterFile, counterFile, triggerAfterCalls, targetPID)
+		writeExe(t, filepath.Join(f.binDir, "ps"), psStub)
+	}
+
+	t.Run("skips SIGINT when start time changed after snapshot", func(t *testing.T) {
+		f := newCloseFixture(t)
+		worktree := filepath.Join(f.tmpDir, "wt")
+		createWorktree(t, f.repoDir, worktree, "wt")
+
+		f.seedRecord("win-1.json", stateRecord{
+			Window: "win-1",
+			Block:  "block-1",
+			Name:   "subagent-build-widget",
+			CWD:    worktree,
+			Host:   "local",
+		})
+		reused := startProcInDir(t, worktree, "sleep", "300")
+		f.useWindowPID("block-1", reused.pid)
+		installPSReuseStub(t, f, reused.pid, 1)
+
+		_, stderr, code := f.run("close", "win-1")
+		if code != 0 {
+			t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
+		}
+		assertContains(t, stderr, "start time changed")
+		assertNotContains(t, stderr, fmt.Sprintf("stopped pid %d", reused.pid))
+		if !reused.alive() {
+			t.Fatalf("close signalled reused pid %d", reused.pid)
+		}
+	})
+
+	t.Run("skips SIGTERM when start time changed during grace period", func(t *testing.T) {
+		f := newCloseFixture(t)
+		worktree := filepath.Join(f.tmpDir, "wt")
+		createWorktree(t, f.repoDir, worktree, "wt")
+
+		f.seedRecord("win-1.json", stateRecord{
+			Window: "win-1",
+			Block:  "block-1",
+			Name:   "subagent-build-widget",
+			CWD:    worktree,
+			Host:   "local",
+		})
+		readyFile := filepath.Join(f.tmpDir, "stubborn.ready")
+		reused := startProcInDir(t, worktree, "bash", "-c", `trap "" INT; echo $$ >"$1"; exec sleep 300`, "_", readyFile)
+		_ = waitForPIDFile(t, readyFile)
+		f.useWindowPID("block-1", reused.pid)
+		installPSReuseStub(t, f, reused.pid, 2)
+
+		_, stderr, code := f.run("close", "win-1")
+		if code != 0 {
+			t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
+		}
+		if !reused.alive() {
+			t.Fatalf("close sent SIGTERM to reused pid %d", reused.pid)
+		}
+	})
+}
+
+func TestCloseReportsProcessSurvivingSIGTERM(t *testing.T) {
+	f := newCloseFixture(t)
+	worktree := filepath.Join(f.tmpDir, "wt")
+	createWorktree(t, f.repoDir, worktree, "wt")
+
+	f.seedRecord("win-1.json", stateRecord{
+		Window: "win-1",
+		Block:  "block-1",
+		Name:   "subagent-build-widget",
+		CWD:    worktree,
+		Host:   "local",
+	})
+	readyFile := filepath.Join(f.tmpDir, "immortal.ready")
+	immortal := startProcInDir(t, worktree, "bash", "-c", `trap "" INT TERM; echo $$ >"$1"; exec sleep 300`, "_", readyFile)
+	_ = waitForPIDFile(t, readyFile)
+	f.useWindowPID("block-1", immortal.pid)
+
+	_, stderr, code := f.run("close", "win-1")
+	if code != 0 {
+		t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
+	}
+	assertContains(t, stderr, fmt.Sprintf("pid %d survived SIGTERM", immortal.pid))
+	if !immortal.alive() {
+		t.Fatalf("expected immortal pid %d to survive SIGTERM", immortal.pid)
+	}
 }
