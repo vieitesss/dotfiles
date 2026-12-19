@@ -1,11 +1,13 @@
 package subagent_test
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -321,7 +323,7 @@ func TestWaitRemoteCopiesReportAndAsksHost(t *testing.T) {
 		if res.code == 0 {
 			t.Fatalf("expected wait to fail when final copy stays unreachable, stdout:\n%s", res.stdout)
 		}
-		assertContains(t, res.stderr, "unreachable while copying final report")
+		assertContains(t, res.stderr, "unreachable while copying report")
 		assertContains(t, res.stderr, "ssh rpi failed while copying")
 		if strings.TrimSpace(res.stdout) != "" {
 			t.Fatalf("wait emitted result with partial report: %q", res.stdout)
@@ -399,6 +401,206 @@ func TestWaitRemoteCopiesReportAndAsksHost(t *testing.T) {
 			t.Fatalf("final report = %q", data)
 		}
 	})
+}
+
+func TestWaitRemoteCopyFailureEndsWait(t *testing.T) {
+	t.Parallel()
+
+	t.Run("ssh failure with healthy rex ends wait with host and ssh error", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		rf.setEnv("SUBAGENT_WAIT_POLL_MS", "10")
+		rf.setEnv("SUBAGENT_REMOTE_REPORT_POLL_MS", "20")
+		rf.setEnv("SUBAGENT_REX_TIMEOUT_MS", "300")
+		remoteReport := filepath.Join(rf.root, "remote-report.md")
+		writeRemoteReport(t, remoteReport, "Done.\n")
+		rf.seedRecord("", stateRecord{
+			Window:       "win-copy-fail",
+			Block:        "blk-copy-fail",
+			Name:         "subagent-build-copy-fail",
+			Stage:        "build",
+			Item:         "copy-fail",
+			Caller:       "recado://local/manager",
+			CWD:          rf.workRepo,
+			Host:         "rpi",
+			Report:       filepath.Join(rf.root, ".agents", "reports", "copy-fail-build.md"),
+			RemoteReport: remoteReport,
+			BriefRead:    true,
+		})
+		rf.setRexProcessBlock("blk-copy-fail", `{"last_exit":null}`)
+		rf.failSSHTarget("vieitesrpi")
+
+		type result struct {
+			stdout string
+			stderr string
+			code   int
+		}
+		done := make(chan result, 1)
+		go func() {
+			out, errOut, code := rf.run("wait", "win-copy-fail")
+			done <- result{out, errOut, code}
+		}()
+		var res result
+		select {
+		case res = <-done:
+		case <-time.After(testWaitTimeout):
+			t.Fatalf("wait did not return while ssh failed; rex.log:\n%s", rf.readLog("rex.log"))
+		}
+		if res.code == 0 {
+			t.Fatalf("expected non-zero exit, stdout:\n%s", res.stdout)
+		}
+		if strings.TrimSpace(res.stdout) != "" {
+			t.Fatalf("wait emitted a result without the report: %q", res.stdout)
+		}
+		assertContains(t, res.stderr, "host rpi")
+		assertContains(t, res.stderr, "ssh rpi failed while copying")
+	})
+
+	t.Run("unwritable local report directory ends wait the same way", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		rf.setEnv("SUBAGENT_WAIT_POLL_MS", "10")
+		rf.setEnv("SUBAGENT_REMOTE_REPORT_POLL_MS", "20")
+		rf.setEnv("SUBAGENT_REX_TIMEOUT_MS", "300")
+		remoteReport := filepath.Join(rf.root, "remote-report.md")
+		writeRemoteReport(t, remoteReport, "Done.\n")
+		blocker := filepath.Join(rf.root, "not-a-directory")
+		if err := os.WriteFile(blocker, []byte("file\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		rf.seedRecord("", stateRecord{
+			Window:       "win-unwritable",
+			Block:        "blk-unwritable",
+			Name:         "subagent-build-unwritable",
+			Stage:        "build",
+			Item:         "unwritable",
+			Caller:       "recado://local/manager",
+			CWD:          rf.workRepo,
+			Host:         "rpi",
+			Report:       filepath.Join(blocker, "report.md"),
+			RemoteReport: remoteReport,
+			BriefRead:    true,
+		})
+		rf.setRexProcessBlock("blk-unwritable", `{"last_exit":null}`)
+
+		type result struct {
+			stdout string
+			stderr string
+			code   int
+		}
+		done := make(chan result, 1)
+		go func() {
+			out, errOut, code := rf.run("wait", "win-unwritable")
+			done <- result{out, errOut, code}
+		}()
+		var res result
+		select {
+		case res = <-done:
+		case <-time.After(testWaitTimeout):
+			t.Fatalf("wait did not return while local report directory was unwritable")
+		}
+		if res.code == 0 {
+			t.Fatalf("expected non-zero exit, stdout:\n%s", res.stdout)
+		}
+		if strings.TrimSpace(res.stdout) != "" {
+			t.Fatalf("wait emitted a result without the report: %q", res.stdout)
+		}
+		assertContains(t, res.stderr, "host rpi")
+		assertContains(t, res.stderr, "cannot create report directory")
+	})
+}
+
+func TestWaitSignalStopsReportCopy(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		sig   syscall.Signal
+		group bool
+	}{
+		{name: "SIGINT", sig: syscall.SIGINT, group: true},
+		{name: "SIGTERM", sig: syscall.SIGTERM, group: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rf := newRemoteFixture(t)
+			rf.setEnv("SUBAGENT_WAIT_POLL_MS", "10")
+			rf.setEnv("SUBAGENT_REMOTE_REPORT_POLL_MS", "20")
+			rf.setEnv("SUBAGENT_REX_TIMEOUT_MS", "60000")
+			remoteReport := filepath.Join(rf.root, "remote-report.md")
+			writeRemoteReport(t, remoteReport, "Done.\n")
+			report := filepath.Join(rf.root, ".agents", "reports", "signal-build.md")
+			if err := os.MkdirAll(filepath.Dir(report), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			rf.seedRecord("", stateRecord{
+				Window:       "win-copy-signal",
+				Block:        "blk-copy-signal",
+				Name:         "subagent-build-copy-signal",
+				Stage:        "build",
+				Item:         "copy-signal",
+				Caller:       "recado://local/manager",
+				CWD:          rf.workRepo,
+				Host:         "rpi",
+				Report:       report,
+				RemoteReport: remoteReport,
+				BriefRead:    true,
+			})
+			rf.setRexProcessBlock("blk-copy-signal", `{"last_exit":null}`)
+
+			sshPath := filepath.Join(rf.binDir, "ssh")
+			orig, err := os.ReadFile(sshPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pidPath := filepath.Join(rf.root, "copy-ssh.pid")
+			writeExe(t, sshPath, fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *'exit 3; fi; cat'*) echo $$ > %s; exec sleep 20 ;; esac\n%s",
+				pidPath, strings.TrimPrefix(string(orig), "#!/bin/sh\n")))
+
+			cmd := exec.Command(binaryPath, "wait", "win-copy-signal")
+			cmd.Dir = rf.workRepo
+			cmd.Env = rf.buildEnv()
+			if tc.group {
+				cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			}
+			var out bytes.Buffer
+			cmd.Stdout = &out
+			cmd.Stderr = &out
+			if err := cmd.Start(); err != nil {
+				t.Fatalf("start wait: %v", err)
+			}
+			pid := waitForPIDFile(t, pidPath)
+			registerPIDCleanup(t, pid)
+			if tc.group {
+				if err := syscall.Kill(-cmd.Process.Pid, tc.sig); err != nil {
+					t.Fatalf("signal process group: %v", err)
+				}
+			} else if err := cmd.Process.Signal(tc.sig); err != nil {
+				t.Fatalf("signal wait: %v", err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- cmd.Wait() }()
+			select {
+			case err := <-done:
+				if err == nil {
+					t.Fatalf("expected wait to stop after %s; output:\n%s", tc.name, out.String())
+				}
+			case <-time.After(testWaitTimeout):
+				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+				<-done
+				t.Fatalf("wait did not stop after %s; output:\n%s", tc.name, out.String())
+			}
+			waitForCondition(t, "copy ssh stopped", func() bool {
+				return !pidAlive(pid)
+			})
+			entries, err := os.ReadDir(filepath.Dir(report))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, entry := range entries {
+				if strings.HasPrefix(entry.Name(), ".subagent-report-") {
+					t.Fatalf("temporary report left behind: %s", entry.Name())
+				}
+			}
+		})
+	}
 }
 
 func remoteRepoPath(rf *remoteFixture) string {

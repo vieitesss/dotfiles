@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"subagent/internal/remote"
@@ -99,6 +101,8 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 	if opts.target == "" {
 		return errors.New("wait needs a WINDOW")
 	}
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
 	rexClient, err := rex.Find()
 	if err != nil {
@@ -140,13 +144,17 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 
 	isRemote := rec.Host != "local"
 	var lastRemotePoll, copyFailingSince time.Time
+	var copyFailingErr error
 	finalCopied := !isRemote
 	for {
 		now := time.Now()
+		var copyErr error
+		copyTried := false
 		if isRemote && rec.RemoteReport != "" && !reportNonEmpty(rec.Report) &&
 			now.Sub(lastRemotePoll) >= remoteReportPoll {
 			lastRemotePoll = now
-			_, _ = remote.CopyReport(ctx, rec.Host, rec.RemoteReport, rec.Report)
+			copyTried = true
+			_, copyErr = remote.CopyReport(ctx, rec.Host, rec.RemoteReport, rec.Report)
 		}
 		// Check Rex liveness before statting the report so a Subagent that writes
 		// its report just before exiting is never observed as exited without one.
@@ -173,23 +181,16 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 		dec, st = wait.Decide(now, obs, st, cfg)
 		switch {
 		case !dec.Done:
-			finalCopied, copyFailingSince = !isRemote, time.Time{}
+			finalCopied = !isRemote
 		case !finalCopied:
 			// The local copy may be partial: fetch the final report, then look again.
-			_, copyErr := remote.CopyReport(ctx, rec.Host, rec.RemoteReport, rec.Report)
+			copyTried = true
+			_, copyErr = remote.CopyReport(ctx, rec.Host, rec.RemoteReport, rec.Report)
 			if copyErr == nil {
 				finalCopied = true
+				copyFailingSince = time.Time{}
+				copyFailingErr = nil
 				continue
-			}
-			if copyFailingSince.IsZero() {
-				copyFailingSince = now
-				if !st.RexUnreachableSince.IsZero() {
-					copyFailingSince = st.RexUnreachableSince
-				}
-			}
-			if rexUnreachableTimeout > 0 && now.Sub(copyFailingSince) >= rexUnreachableTimeout {
-				return fmt.Errorf("host %s unreachable while copying final report for %s (%s) after %s: %w",
-					rec.Host, rec.Name, rec.Window, rexUnreachableTimeout, copyErr)
 			}
 		case dec.Err != nil:
 			return dec.Err
@@ -202,6 +203,26 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 				EnvProblems: wait.EnvProblems(rec.Report),
 				Line:        dec.Line,
 			})
+		}
+
+		if copyTried {
+			if copyErr == nil {
+				copyFailingSince = time.Time{}
+				copyFailingErr = nil
+			} else {
+				copyFailingErr = copyErr
+				if copyFailingSince.IsZero() {
+					copyFailingSince = now
+					if !st.RexUnreachableSince.IsZero() {
+						copyFailingSince = st.RexUnreachableSince
+					}
+				}
+			}
+		}
+		if !copyFailingSince.IsZero() && rexUnreachableTimeout > 0 &&
+			now.Sub(copyFailingSince) >= rexUnreachableTimeout {
+			return fmt.Errorf("host %s unreachable while copying report for %s (%s) after %s: %w",
+				rec.Host, rec.Name, rec.Window, rexUnreachableTimeout, copyFailingErr)
 		}
 
 		if !wait.Pause(ctx, pollInterval) {
