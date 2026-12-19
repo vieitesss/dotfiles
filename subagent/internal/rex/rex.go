@@ -220,7 +220,11 @@ func (c *Client) WindowNew(ctx context.Context, server, session, name, cwd strin
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
-	if runErr := cmd.Run(); runErr != nil {
+	runErr := cmd.Run()
+	if errors.Is(runErr, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
+		runErr = nil
+	}
+	if runErr != nil {
 		if ctx.Err() != nil {
 			return "", "", fmt.Errorf("rex window new canceled: %w", ctx.Err())
 		}
