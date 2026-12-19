@@ -153,7 +153,7 @@ func runLS(ctx context.Context, out io.Writer) error {
 		if err := printRecordRow(
 			out,
 			rec.Name,
-			fallbackDash(rec.Stage),
+			fallbackDash(stageLabel(rec.Stage, rec.Axis)),
 			fallbackDash(rec.Item),
 			rec.Window,
 			fallbackDash(rec.Caller),
@@ -209,6 +209,13 @@ func printRecordRow(out io.Writer, name, stage, item, window, caller, cwd, note,
 	_, err := fmt.Fprintf(out, "%-26s %-14s %-18s %-10s %s  %s  %s\n",
 		name, stage, item, window, caller, cwd, host)
 	return err
+}
+
+func stageLabel(stage, axis string) string {
+	if stage != "" && axis != "" {
+		return stage + " " + axis
+	}
+	return stage
 }
 
 func fallbackDash(v string) string {

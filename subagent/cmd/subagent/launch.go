@@ -55,7 +55,6 @@ type openParams struct {
 	tag        string
 	stage      string
 	axis       string
-	stageLabel string
 	item       string
 	manager    string
 	cwd        string
@@ -247,7 +246,7 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		return err
 	}
 
-	name, tag, reportName, stageLabel := launchIdentity(opts.stage, opts.axis, opts.item)
+	name, tag, reportName := launchIdentity(opts.stage, opts.axis, opts.item)
 
 	store := state.DefaultStore()
 	lock := state.NewLock(state.SubagentHome())
@@ -256,7 +255,6 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		tag:        tag,
 		stage:      opts.stage,
 		axis:       opts.axis,
-		stageLabel: stageLabel,
 		item:       opts.item,
 		manager:    manager,
 		cwd:        cwd,
@@ -398,9 +396,9 @@ func preflightWithFallback(ctx context.Context, stderr io.Writer, lp *launchProf
 	return fallback, nil
 }
 
-func launchIdentity(stage, axis, item string) (name, tag, reportName, stageLabel string) {
+func launchIdentity(stage, axis, item string) (name, tag, reportName string) {
 	if stage != "" {
-		stageLabel = stage
+		stageLabel := stage
 		if axis != "" {
 			stageLabel = stage + " " + axis
 		}
@@ -410,13 +408,12 @@ func launchIdentity(stage, axis, item string) (name, tag, reportName, stageLabel
 		if axis != "" {
 			reportName += "-" + axis
 		}
-		return name, tag, reportName, stageLabel
+		return name, tag, reportName
 	}
-	stageLabel = "-"
 	name = fmt.Sprintf("subagent-adhoc-%d", os.Getpid())
 	tag = fmt.Sprintf("%s · %s", name, item)
 	reportName = item
-	return name, tag, reportName, stageLabel
+	return name, tag, reportName
 }
 
 func openAndRecord(ctx context.Context, rexClient *rex.Client, store *state.Store, lock *state.Lock, stderr io.Writer, p openParams) (windowID, blockID, reportPath, promptPath string, err error) {
@@ -477,7 +474,7 @@ func openAndRecord(ctx context.Context, rexClient *rex.Client, store *state.Stor
 		Window: windowID,
 		Block:  blockID,
 		Name:   p.name,
-		Stage:  p.stageLabel,
+		Stage:  p.stage,
 		Axis:   p.axis,
 		Item:   p.item,
 		Caller: p.manager,
