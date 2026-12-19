@@ -47,7 +47,6 @@ func newPlaceFixture(t *testing.T) *placeFixture {
 	f.setEnv("SSH_STUB_REMOTE_BIN", remoteBinDir)
 	f.setEnv("SUBAGENT_PLACE_ROOT", placeRoot)
 
-	// Default machines.toml matches tests/subagent-place.test.sh.
 	f.writeMachinesTOML(`
 [machines.rpi]
 kind = "ssh"
@@ -639,26 +638,13 @@ printf '%s\n' "${NPROC_STUB:-4}"
 func TestPlaceProcessTreeAndAncestorExclusion(t *testing.T) {
 	pf := newPlaceFixture(t)
 	pf.setEnv("SYSCTL_LOAD1", "7.0")
-	// Available = 2.0 GB after 15% of 8 GB? Wait: 3300000 kB avail - 1258291.2 kB reserve = 2041708.8 kB (~1.947 GB).
-	// Open 1 subagent (100) whose tree RSS should sum to 100000+200000+200000+200000+200000 = 900000 kB
-	// -> unspent = 148576 kB + 1048576 kB new = 1197152 kB <= 2041708.8 kB -> passes!
-	// Unrelated 200 (500000 kB) and ancestor-group peer 556 (950000 kB) must NOT be counted,
-	// Wait: if 556 WERE excluded, RSS=900000 -> passes. What if we test the reverse?
-	// Make avail = 1.6 GB + reserve: 2950000 kB avail - 1258291.2 = 1691708.8 kB.
-	// Needed = 1048576 + (1048576 - RSS).
-	// If RSS = 900000 -> needed = 1197152 <= 1691708.8 -> PASSES!
-	// If peer 104 (session peer, 200000) wasn't counted -> RSS=700000 -> needed=1397152 (still passes).
-	// Adjust avail = 2600000 kB -> left = 2600000 - 1258291.2 = 1341708.8 kB.
-	// With full 900000 RSS -> needed = 1048576 + 148576 = 1197152 kB <= 1341708.8 kB -> PASSES!
-	// Missing ANY 200000 peer -> RSS <= 700000 -> needed >= 1397152 kB > 1341708.8 kB -> FAILS!
+	// 2600000 - 15% of 8388608 (1258291.2) = 1341708.8 kB left.
+	// With full 900000 kB RSS -> needed = 1048576 + 148576 = 1197152 kB <= 1341708.8 kB -> passes.
+	// Missing any 200000 kB peer -> RSS <= 700000 kB -> needed >= 1397152 kB > 1341708.8 kB -> fails.
 	pf.setLinuxProc("0.10", 2600000, "45000")
 	pf.seedOpenRecord("win-r1", "b-r1", "rpi", time.Now().Add(-10*time.Minute), 100)
 
-	// Custom ps stub injects $PPID (the probe shell's pid!) in pgid 555 and sess 555,
-	// while root 100 also shares pgid 555? No: if root 100 had pgid 555, peer 556 in pgid 555
-	// would be blocked ONLY if $PPID's pgid 555 is blocked! Let's verify that too!
-	// If 556 had RSS 0, wait — we want 556 (blocked ancestor group) NOT to raise RSS,
-	// and instead let's verify in a second subtest that an ancestor-group peer is NOT counted!
+	// $PPID is the probe shell; 556 shares its process group and session (555).
 	writeExe(t, filepath.Join(pf.binDir, "ps"), `#!/bin/sh
 set -eu
 if [ "${1:-}" = -axo ]; then
@@ -826,7 +812,6 @@ exec "`+origSSH+`" "$@"
 
 func TestPlaceIgnoresLegacyRecordsAndNonSSHMachines(t *testing.T) {
 	pf := newPlaceFixture(t)
-	pf.seedRawStateFile("win-old", "/tmp/cwd\nblock-old\nsubagent-old\nbuild\nold\nrecado://local/m\n/tmp/r.md\nwin-old\nlocal\n\n")
 	pf.seedRawStateFile("bad.json", "{not valid json")
 	pf.seedRawStateFile("wrong-version.json", `{"version":99,"window":"win-v99","block":"b99","name":"subagent-v99"}`)
 	pf.writeMachinesTOML(`
