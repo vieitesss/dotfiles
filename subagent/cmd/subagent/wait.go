@@ -55,7 +55,10 @@ func parseWaitArgs(args []string) (waitOptions, bool, error) {
 					val = args[i+1]
 					i++
 				}
-				n, err := parseNonNegInt(val)
+				n, err := parseWaitSeconds(val)
+				if errors.Is(err, errWaitSecondsTooLarge) {
+					return opts, false, fmt.Errorf("wait: %s must be at most %d seconds, not %s", flag, maxWaitSeconds, val)
+				}
 				if err != nil {
 					return opts, false, fmt.Errorf("wait: %s takes a non-negative integer, not %s", flag, val)
 				}
@@ -77,7 +80,11 @@ func parseWaitArgs(args []string) (waitOptions, bool, error) {
 	return opts, false, nil
 }
 
-func parseNonNegInt(s string) (int, error) {
+const maxWaitSeconds = (1<<63 - 1) / 1_000_000_000
+
+var errWaitSecondsTooLarge = errors.New("wait seconds too large")
+
+func parseWaitSeconds(s string) (int, error) {
 	if s == "" {
 		return 0, errors.New("empty")
 	}
@@ -86,7 +93,11 @@ func parseNonNegInt(s string) (int, error) {
 			return 0, errors.New("not digits")
 		}
 	}
-	return strconv.Atoi(s)
+	n, err := strconv.ParseUint(s, 10, 64)
+	if err != nil || n > maxWaitSeconds {
+		return 0, errWaitSecondsTooLarge
+	}
+	return int(n), nil
 }
 
 func runWait(ctx context.Context, args []string, stdout io.Writer) error {
@@ -130,7 +141,7 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 	st := wait.State{StallSince: start}
 	watchWorktree := rec.Host == "local" && opts.stallSeconds > 0 && isDir(rec.CWD)
 	if watchWorktree {
-		st.LastChangeSeen = wait.LatestWorktreeChange(ctx, rec.CWD)
+		st.LastWorktreeFingerprint = wait.WorktreeFingerprint(ctx, rec.CWD)
 	}
 	lastStallWalk := start
 	cfg := wait.Config{
@@ -168,7 +179,7 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 			if watchWorktree && now.Sub(lastStallWalk) >= stallCheckInterval {
 				lastStallWalk = now
 				obs.WorktreeChecked = true
-				obs.LastWorktreeChange = wait.LatestWorktreeChange(ctx, rec.CWD)
+				obs.LastWorktreeFingerprint = wait.WorktreeFingerprint(ctx, rec.CWD)
 			}
 		} else {
 			obs.InboxComplete = wait.QueryInboxComplete(ctx, rec.Caller, rec.Name, rec.Report)

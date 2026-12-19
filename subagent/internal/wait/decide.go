@@ -21,21 +21,21 @@ type Config struct {
 
 // Observation captures one poll cycle's external readings.
 type Observation struct {
-	ReportPresent      bool
-	InboxComplete      bool
-	Process            rex.AliveStatus
-	AgentIdle          bool
-	ErrorLine          string
-	WorktreeChecked    bool
-	LastWorktreeChange time.Time
+	ReportPresent           bool
+	InboxComplete           bool
+	Process                 rex.AliveStatus
+	AgentIdle               bool
+	ErrorLine               string
+	WorktreeChecked         bool
+	LastWorktreeFingerprint uint64
 }
 
 // State holds the pure time-tracking state carried across poll cycles.
 type State struct {
-	IdleSince           time.Time
-	StallSince          time.Time
-	LastChangeSeen      time.Time
-	RexUnreachableSince time.Time
+	IdleSince               time.Time
+	StallSince              time.Time
+	LastWorktreeFingerprint uint64
+	RexUnreachableSince     time.Time
 }
 
 // Decision is the result of evaluating one Observation at timestamp now.
@@ -70,8 +70,8 @@ func Decide(now time.Time, obs Observation, st State, cfg Config) (Decision, Sta
 			}, next
 		}
 		if obs.WorktreeChecked {
-			if obs.LastWorktreeChange.After(next.LastChangeSeen) {
-				next.LastChangeSeen = obs.LastWorktreeChange
+			if obs.LastWorktreeFingerprint != next.LastWorktreeFingerprint {
+				next.LastWorktreeFingerprint = obs.LastWorktreeFingerprint
 				next.StallSince = now
 			} else if now.Sub(next.StallSince) >= cfg.StallTimeout {
 				return Decision{Done: true, Reason: "stalled"}, next

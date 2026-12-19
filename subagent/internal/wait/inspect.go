@@ -3,15 +3,16 @@ package wait
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
-	"errors"
+	"hash"
+	"hash/fnv"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
-	"time"
 )
 
 // HarnessErrorLines is the number of trailing screen lines inspected for harness errors.
@@ -168,21 +169,62 @@ func agentIdle(raw []byte, name string) bool {
 	return false
 }
 
-// LatestWorktreeChange returns the newest modification time among non-ignored
-// files in worktree (skipping .git, node_modules, and gitignored files).
-// When worktree is not a git repository, it walks worktree skipping .git and
-// node_modules. Files deleted mid-walk are ignored.
-func LatestWorktreeChange(ctx context.Context, worktree string) time.Time {
+// WorktreeFingerprint returns a fingerprint of non-ignored paths and their
+// sizes, modes, and dates in worktree (skipping .git and node_modules).
+// Submodule and nested-repository directories returned by git ls-files are
+// walked, and a non-git worktree is walked directly. Files deleted mid-walk
+// are ignored.
+func WorktreeFingerprint(ctx context.Context, worktree string) uint64 {
 	if worktree == "" {
-		return time.Time{}
+		return 0
 	}
-	if maxTime, ok := latestGitWorktreeChange(ctx, worktree); ok {
-		return maxTime
+	if fp, ok := gitWorktreeFingerprint(ctx, worktree); ok {
+		return fp
 	}
-	return latestWalkDirChange(worktree)
+	return walkDirFingerprint(worktree)
 }
 
-func latestGitWorktreeChange(ctx context.Context, worktree string) (time.Time, bool) {
+type worktreeHasher struct {
+	h hash.Hash64
+}
+
+func newWorktreeHasher() *worktreeHasher {
+	return &worktreeHasher{h: fnv.New64a()}
+}
+
+func (w *worktreeHasher) addDir(rel string) {
+	w.addKind('d', rel, nil)
+}
+
+func (w *worktreeHasher) addMissing(rel string) {
+	w.addKind('m', rel, nil)
+}
+
+func (w *worktreeHasher) addFile(rel string, info fs.FileInfo) {
+	w.addKind('f', rel, info)
+}
+
+func (w *worktreeHasher) addKind(kind byte, rel string, info fs.FileInfo) {
+	var buf [8]byte
+	_, _ = w.h.Write([]byte{kind})
+	binary.LittleEndian.PutUint64(buf[:], uint64(len(rel)))
+	_, _ = w.h.Write(buf[:])
+	_, _ = w.h.Write([]byte(rel))
+	if info == nil {
+		return
+	}
+	_, _ = w.h.Write([]byte{byte(info.Mode() >> 24), byte(info.Mode() >> 16), byte(info.Mode() >> 8), byte(info.Mode())})
+	binary.LittleEndian.PutUint64(buf[:], uint64(info.Size()))
+	_, _ = w.h.Write(buf[:])
+	binary.LittleEndian.PutUint64(buf[:], uint64(info.ModTime().UnixNano()))
+	_, _ = w.h.Write(buf[:])
+}
+
+func (w *worktreeHasher) sum() uint64 {
+	return w.h.Sum64()
+}
+
+func gitWorktreeFingerprint(ctx context.Context, worktree string) (uint64, bool) {
 	cmd := exec.CommandContext(
 		ctx,
 		"git", "-C", worktree,
@@ -191,41 +233,38 @@ func latestGitWorktreeChange(ctx context.Context, worktree string) (time.Time, b
 	)
 	out, err := cmd.Output()
 	if err != nil {
-		return time.Time{}, false
+		return 0, false
 	}
-	var maxTime time.Time
+	wp := newWorktreeHasher()
 	for _, rawRel := range bytes.Split(out, []byte{0}) {
 		if len(rawRel) == 0 {
 			continue
 		}
-		rel := string(rawRel)
-		if hasSkippedComponent(rel) {
+		rel := strings.TrimSuffix(string(rawRel), "/")
+		if rel == "" || hasSkippedComponent(rel) {
 			continue
 		}
-		info, err := os.Lstat(filepath.Join(worktree, filepath.FromSlash(rel)))
+		abs := filepath.Join(worktree, filepath.FromSlash(rel))
+		info, err := os.Lstat(abs)
 		if err != nil {
+			wp.addMissing(rel)
 			continue
 		}
 		if info.IsDir() {
+			wp.addDir(rel)
+			walkFingerprintTree(wp, rel, abs)
 			continue
 		}
-		if mt := info.ModTime(); mt.After(maxTime) {
-			maxTime = mt
-		}
+		wp.addFile(rel, info)
 	}
-	return maxTime, true
+	return wp.sum(), true
 }
 
-func latestWalkDirChange(worktree string) time.Time {
-	var maxTime time.Time
-	_ = filepath.WalkDir(worktree, func(path string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			if errors.Is(walkErr, os.ErrNotExist) || errors.Is(walkErr, os.ErrPermission) {
-				return nil
-			}
-			return nil
-		}
-		if path == worktree {
+// walkFingerprintTree adds every entry below root to wp with relRoot as the
+// path prefix. It skips .git and node_modules at any depth.
+func walkFingerprintTree(wp *worktreeHasher, relRoot, root string) {
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || path == root {
 			return nil
 		}
 		name := d.Name()
@@ -235,19 +274,54 @@ func latestWalkDirChange(worktree string) time.Time {
 			}
 			return nil
 		}
-		if d.IsDir() {
-			return nil
-		}
-		info, err := os.Lstat(path)
+		sub, err := filepath.Rel(root, path)
 		if err != nil {
 			return nil
 		}
-		if mt := info.ModTime(); mt.After(maxTime) {
-			maxTime = mt
+		rel := relRoot + "/" + filepath.ToSlash(sub)
+		if d.IsDir() {
+			wp.addDir(rel)
+			return nil
 		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		wp.addFile(rel, info)
 		return nil
 	})
-	return maxTime
+}
+
+func walkDirFingerprint(worktree string) uint64 {
+	wp := newWorktreeHasher()
+	_ = filepath.WalkDir(worktree, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || path == worktree {
+			return nil
+		}
+		name := d.Name()
+		if name == ".git" || name == "node_modules" {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rel, err := filepath.Rel(worktree, path)
+		if err != nil {
+			return nil
+		}
+		rel = filepath.ToSlash(rel)
+		if d.IsDir() {
+			wp.addDir(rel)
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		wp.addFile(rel, info)
+		return nil
+	})
+	return wp.sum()
 }
 
 func hasSkippedComponent(rel string) bool {
