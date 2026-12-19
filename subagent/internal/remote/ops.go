@@ -176,17 +176,23 @@ func DirtyWorktree(ctx context.Context, host, wt string) ([]string, error) {
 	return lines, nil
 }
 
-// RemoveWorktree removes a remote worktree and optionally deletes its branch.
-func RemoveWorktree(ctx context.Context, host, repo, wt, branch string, deleteBranch bool) error {
+// RemoveWorktree removes a remote worktree and deletes its branch only when
+// branchTip is non-empty and the branch still points at that commit.
+func RemoveWorktree(ctx context.Context, host, repo, wt, branch, branchTip string) error {
 	sshTarget, err := SSHTarget(host)
 	if err != nil {
 		return err
 	}
 	args := []string{repo, wt}
 	body := `git -C "$1" worktree remove --force "$2"`
-	if deleteBranch {
-		args = append(args, branch)
-		body += ` && git -C "$1" branch -D "$3"`
+	if branchTip != "" {
+		args = append(args, branch, branchTip)
+		body = `cur=$(git -C "$1" rev-parse --verify "refs/heads/$3^{commit}" 2>/dev/null) || cur=
+if [ -z "$cur" ] || [ "$cur" != "$4" ]; then
+  printf 'remote branch %s no longer points at %s\n' "$3" "$4" >&2
+  exit 1
+fi
+` + body + ` && git -C "$1" update-ref -d "refs/heads/$3" "$4"`
 	}
 	_, err = runRemoteScript(ctx, sshTarget, nil, args, body)
 	return err

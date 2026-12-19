@@ -47,6 +47,24 @@ func closeRemote(ctx context.Context, errOut io.Writer, rec state.Record, stateP
 	}
 	switch info.Status {
 	case "wt-missing":
+		if info.Tip != "" {
+			if rec.Main == "" {
+				fmt.Fprintf(errOut, "[subagent] remote worktree %s on %s is already gone, but no local main checkout is recorded to check remote branch %s; kept record %s\n",
+					rec.CWD, rec.Host, rec.Name, statePath)
+				return 1, nil
+			}
+			if st, err := os.Stat(rec.Main); err != nil || !st.IsDir() {
+				fmt.Fprintf(errOut, "[subagent] remote worktree %s on %s is already gone, but local main checkout %s is missing; kept record %s\n",
+					rec.CWD, rec.Host, rec.Main, statePath)
+				return 1, nil
+			}
+			if !localContainsCommit(ctx, rec.Main, info.Tip) {
+				fmt.Fprintf(errOut, "[subagent] remote worktree %s on %s is already gone; remote branch %s has commits not in the local repo (%s); kept record %s\n",
+					rec.CWD, rec.Host, rec.Name, info.Tip, statePath)
+				fmt.Fprintf(errOut, "[subagent] run `subagent fetch %s`, then `subagent close %s`\n", rec.Name, rec.Name)
+				return 1, nil
+			}
+		}
 		if err := state.RemoveFile(statePath); err != nil {
 			return 1, err
 		}
@@ -115,7 +133,11 @@ func closeRemote(ctx context.Context, errOut io.Writer, rec state.Record, stateP
 	}
 
 	deleteBranch := info.Status == "ok"
-	if err := remote.RemoveWorktree(ctx, rec.Host, info.Repo, rec.CWD, rec.Name, deleteBranch); err != nil {
+	branchTip := ""
+	if deleteBranch {
+		branchTip = info.Tip
+	}
+	if err := remote.RemoveWorktree(ctx, rec.Host, info.Repo, rec.CWD, rec.Name, branchTip); err != nil {
 		fmt.Fprintf(errOut, "[subagent] could not remove remote worktree %s or branch %s on %s: %v; kept record %s\n",
 			rec.CWD, rec.Name, rec.Host, err, statePath)
 		return 1, nil
