@@ -62,9 +62,15 @@ func CopyReport(ctx context.Context, host, remotePath, localPath string) (bool, 
 	if err != nil {
 		return false, err
 	}
-	tmp, err := os.CreateTemp("", "subagent-report.*")
+	reportDir := filepath.Dir(localPath)
+	if err := os.MkdirAll(reportDir, 0o755); err != nil {
+		return false, fmt.Errorf("cannot create report directory %s: %w", reportDir, err)
+	}
+	// Keep the temporary file beside the destination for a same-filesystem
+	// rename, and avoid a .md suffix so report watchers ignore it.
+	tmp, err := os.CreateTemp(reportDir, ".subagent-report-*")
 	if err != nil {
-		return false, fmt.Errorf("cannot create a temporary report file: %w", err)
+		return false, fmt.Errorf("cannot create a temporary report file in %s: %w", reportDir, err)
 	}
 	tmpPath := tmp.Name()
 	cleanup := true
@@ -100,9 +106,6 @@ func CopyReport(ctx context.Context, host, remotePath, localPath string) (bool, 
 	}
 	if info.Size() == 0 {
 		return false, nil
-	}
-	if err := os.MkdirAll(filepath.Dir(localPath), 0o755); err != nil {
-		return false, fmt.Errorf("cannot create report directory %s: %w", filepath.Dir(localPath), err)
 	}
 	if err := os.Rename(tmpPath, localPath); err != nil {
 		return false, fmt.Errorf("cannot write report to %s: %w", localPath, err)

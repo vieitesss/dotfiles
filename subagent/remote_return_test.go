@@ -209,6 +209,146 @@ func TestWaitRemoteCopiesReportAndAsksHost(t *testing.T) {
 			t.Fatalf("local report = %q", data)
 		}
 	})
+
+	t.Run("report copy does not use TMPDIR", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		resp := launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		rf.setEnv("TMPDIR", filepath.Join(rf.root, "missing-tmp"))
+		writeRemoteReport(t, rec.RemoteReport, "From report directory.\n")
+		rf.setRexProcessBlock(resp.Block, `{"last_exit":0}`)
+
+		stdout, stderr, code := rf.run("wait", resp.Window)
+		if code != 0 {
+			t.Fatalf("wait exit = %d, stderr:\n%s", code, stderr)
+		}
+		if got := parseWaitJSON(t, stdout); got.Reason != "exited" {
+			t.Fatalf("reason = %q, want exited", got.Reason)
+		}
+		data, err := os.ReadFile(resp.Report)
+		if err != nil {
+			t.Fatalf("read local report: %v", err)
+		}
+		if string(data) != "From report directory.\n" {
+			t.Fatalf("local report = %q", data)
+		}
+	})
+
+	t.Run("final copy failure keeps waiting for host then fails with reason", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		rf.setEnv("SUBAGENT_WAIT_POLL_MS", "10")
+		rf.setEnv("SUBAGENT_REMOTE_REPORT_POLL_MS", "20")
+		rf.setEnv("SUBAGENT_REX_TIMEOUT_MS", "500")
+		resp := launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		writeRemoteReport(t, rec.RemoteReport, "partial\n")
+
+		type result struct {
+			stdout string
+			stderr string
+			code   int
+		}
+		done := make(chan result, 1)
+		go func() {
+			out, errOut, code := rf.run("wait", resp.Window)
+			done <- result{out, errOut, code}
+		}()
+
+		waitForCondition(t, 3*time.Second, "partial local report", func() bool {
+			data, err := os.ReadFile(resp.Report)
+			return err == nil && string(data) == "partial\n"
+		})
+		rf.failSSHTarget("vieitesrpi")
+		rf.setRexProcessBlock(resp.Block, `{"last_exit":0}`)
+		started := time.Now()
+
+		select {
+		case res := <-done:
+			t.Fatalf("wait returned before host timeout with partial report: code=%d stdout=%s stderr=%s", res.code, res.stdout, res.stderr)
+		case <-time.After(150 * time.Millisecond):
+		}
+
+		var res result
+		select {
+		case res = <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatal("wait did not fail after copy timeout")
+		}
+		if elapsed := time.Since(started); elapsed < 350*time.Millisecond {
+			t.Fatalf("wait failed after %s, want it to keep waiting near the 500ms timeout", elapsed)
+		}
+		if res.code == 0 {
+			t.Fatalf("expected wait to fail when final copy stays unreachable, stdout:\n%s", res.stdout)
+		}
+		assertContains(t, res.stderr, "unreachable while copying final report")
+		assertContains(t, res.stderr, "ssh rpi failed while copying")
+		if strings.TrimSpace(res.stdout) != "" {
+			t.Fatalf("wait emitted result with partial report: %q", res.stdout)
+		}
+		data, err := os.ReadFile(resp.Report)
+		if err != nil {
+			t.Fatalf("read partial local report: %v", err)
+		}
+		if string(data) != "partial\n" {
+			t.Fatalf("local report changed while final copy failed: %q", data)
+		}
+	})
+
+	t.Run("final copy failure recovers when host returns", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		rf.setEnv("SUBAGENT_WAIT_POLL_MS", "10")
+		rf.setEnv("SUBAGENT_REMOTE_REPORT_POLL_MS", "20")
+		rf.setEnv("SUBAGENT_REX_TIMEOUT_MS", "2000")
+		resp := launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		writeRemoteReport(t, rec.RemoteReport, "partial\n")
+
+		type result struct {
+			stdout string
+			stderr string
+			code   int
+		}
+		done := make(chan result, 1)
+		go func() {
+			out, errOut, code := rf.run("wait", resp.Window)
+			done <- result{out, errOut, code}
+		}()
+		waitForCondition(t, 3*time.Second, "partial local report", func() bool {
+			data, err := os.ReadFile(resp.Report)
+			return err == nil && string(data) == "partial\n"
+		})
+		rf.failSSHTarget("vieitesrpi")
+		rf.setRexProcessBlock(resp.Block, `{"last_exit":0}`)
+		select {
+		case res := <-done:
+			t.Fatalf("wait returned while final copy failed: code=%d stdout=%s stderr=%s", res.code, res.stdout, res.stderr)
+		case <-time.After(120 * time.Millisecond):
+		}
+		if err := os.Remove(filepath.Join(rf.root, "ssh-fail-vieitesrpi")); err != nil {
+			t.Fatalf("remove ssh fail: %v", err)
+		}
+		writeRemoteReport(t, rec.RemoteReport, "partial\ncomplete\n")
+
+		var res result
+		select {
+		case res = <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatal("wait did not return after host recovered")
+		}
+		if res.code != 0 {
+			t.Fatalf("wait exit = %d, stderr:\n%s", res.code, res.stderr)
+		}
+		if got := parseWaitJSON(t, res.stdout); got.Reason != "exited" {
+			t.Fatalf("reason = %q, want exited", got.Reason)
+		}
+		data, err := os.ReadFile(resp.Report)
+		if err != nil {
+			t.Fatalf("read final local report: %v", err)
+		}
+		if string(data) != "partial\ncomplete\n" {
+			t.Fatalf("final report = %q", data)
+		}
+	})
 }
 
 func remoteRepoPath(rf *remoteFixture) string {

@@ -113,11 +113,7 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 	if !ok {
 		return fmt.Errorf("unknown window or Subagent name: %s", opts.target)
 	}
-	if rec.Host != "local" {
-		if rec.Block == "" || rec.Name == "" || rec.Caller == "" || rec.Report == "" {
-			return fmt.Errorf("incomplete window state for %s", rec.Window)
-		}
-	} else if rec.Block == "" || rec.Name == "" || rec.Caller == "" || rec.Report == "" {
+	if rec.Block == "" || rec.Name == "" || rec.Caller == "" || rec.Report == "" {
 		return fmt.Errorf("incomplete window state for %s", rec.Window)
 	}
 
@@ -135,6 +131,7 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 
 	start := time.Now()
 	lastRemotePoll := time.Time{}
+	var finalCopySince time.Time
 	var lastWorktreeChange time.Time
 	lastStallWalk := start
 	if hasWorktree {
@@ -186,15 +183,35 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 
 		prevState := st
 		dec, nextState := wait.Decide(now, obs, prevState, cfg)
+		copyBlocked := false
+		if !dec.Done {
+			finalCopySince = time.Time{}
+		}
 		if dec.Done && rec.Host != "local" && rec.RemoteReport != "" {
-			_, _ = remote.CopyReport(ctx, rec.Host, rec.RemoteReport, rec.Report)
-			if !obs.ReportPresent && reportNonEmpty(rec.Report) {
-				obs.ReportPresent = true
-				dec, nextState = wait.Decide(now, obs, prevState, cfg)
+			_, copyErr := remote.CopyReport(ctx, rec.Host, rec.RemoteReport, rec.Report)
+			if copyErr != nil {
+				if finalCopySince.IsZero() {
+					finalCopySince = time.Now()
+				}
+				unreachableSince := finalCopySince
+				if !nextState.RexUnreachableSince.IsZero() && nextState.RexUnreachableSince.Before(unreachableSince) {
+					unreachableSince = nextState.RexUnreachableSince
+				}
+				if rexUnreachableTimeout > 0 && time.Since(unreachableSince) >= rexUnreachableTimeout {
+					return fmt.Errorf("host %s unreachable while copying final report for %s (%s) after %s: %w",
+						rec.Host, rec.Name, rec.Window, rexUnreachableTimeout, copyErr)
+				}
+				copyBlocked = true
+			} else {
+				finalCopySince = time.Time{}
+				if !obs.ReportPresent && reportNonEmpty(rec.Report) {
+					obs.ReportPresent = true
+					dec, nextState = wait.Decide(now, obs, prevState, cfg)
+				}
 			}
 		}
 		st = nextState
-		if dec.Done {
+		if dec.Done && !copyBlocked {
 			if dec.Err != nil {
 				return dec.Err
 			}
