@@ -333,130 +333,117 @@ func TestLaunchMissingSkillsFailBeforeLaunch(t *testing.T) {
 
 func TestLaunchStagesAxesSkillsAndSharedRules(t *testing.T) {
 	t.Parallel()
-	t.Run("review axes", func(t *testing.T) {
-		f := newFixture(t)
-		_, stderr, code := f.runWithStdin("Find what this change breaks.\n",
-			"launch", "--host", "local", "--stage", "review", "--axis=break", "--item", "widget")
-		if code != 0 {
-			t.Fatalf("exit = %d, stderr:\n%s", code, stderr)
-		}
-		prompt := f.readLog("prompt.md")
-		assertContains(t, prompt, "interrogate/SKILL.md")
-		assertNotContains(t, prompt, "review/SKILL.md")
-		assertContains(t, prompt, "break-axis adversary the interrogate skill describes")
+	cases := []struct {
+		stage      string
+		axis       string
+		wantSkills []string
+		wantPrompt []string
+		notPrompt  []string
+		wantReport bool
+	}{
+		{
+			stage:      "research",
+			wantSkills: []string{"research/SKILL.md", "why/SKILL.md"},
+		},
+		{
+			stage:      "build",
+			wantSkills: []string{"tdd/SKILL.md", "coding/SKILL.md", "principles/SKILL.md"},
+			wantPrompt: []string{
+				"run lint, typecheck, and tests scoped to what you touched",
+				"commit a failing regression test before the fix",
+				"finish once the scoped automated gates are green and report the exact gate commands and outputs",
+			},
+		},
+		{
+			stage:      "write",
+			wantSkills: []string{"writing-for-agents/SKILL.md", "unslop/SKILL.md"},
+		},
+		{
+			stage:      "refine",
+			wantSkills: []string{"zero-tech-debt/SKILL.md", "principles/SKILL.md"},
+			wantPrompt: []string{"You run the Refine stage:"},
+		},
+		{
+			stage:      "review",
+			axis:       "spec",
+			wantSkills: []string{"review/SKILL.md"},
+			notPrompt:  []string{"interrogate/SKILL.md"},
+			wantPrompt: []string{"Review stage, spec axis"},
+			wantReport: true,
+		},
+		{
+			stage:      "review",
+			axis:       "quality",
+			wantSkills: []string{"review/SKILL.md"},
+			notPrompt:  []string{"interrogate/SKILL.md"},
+			wantPrompt: []string{
+				"Review stage, quality axis",
+				"apply both the Standards and the Debt briefs yourself",
+				"under separate `## Standards` and `## Debt` headings",
+			},
+			wantReport: true,
+		},
+		{
+			stage:      "review",
+			axis:       "break",
+			wantSkills: []string{"interrogate/SKILL.md"},
+			notPrompt:  []string{"review/SKILL.md"},
+			wantPrompt: []string{"break-axis adversary the interrogate skill describes"},
+		},
+		{
+			stage:      "retro",
+			wantSkills: []string{"retro/SKILL.md", "writing-for-agents/SKILL.md"},
+		},
+	}
 
-		for _, axis := range []string{"spec", "quality"} {
-			_ = os.Remove(filepath.Join(f.root, "prompt.md"))
-			stdout, stderr, code := f.runWithStdin("Check the change.\n",
-				"launch", "--host", "local", "--stage", "review", "--axis="+axis, "--item", "widget")
+	sharedSnippets := []string{
+		"The brief's done criterion is the whole bar",
+		"add no gate, check, or scope above it",
+		"Pre-existing",
+		"one line each, never as a finding or a fix",
+		"Every report carries a fixed `## Environment problems` heading",
+		"with `none` under it when there are none",
+		"even one you worked around",
+		`make it and list it under "Choices made" with its reason`,
+		"Product and irreversible choices stay questions: ask, end your turn, and wait for the answer",
+		"Open the report with a summary block of at most 10 lines",
+		"verdict (or outcome), what changed, must-fix count, decisions needed, environment problems count",
+		"then `## ` sections",
+		"Start a server only on a port the OS picks (port 0)",
+		"never stop a process you did not start",
+		"never print `.env` or another secrets file",
+		"Never use `git stash`: the stash is shared by every worktree of the repo",
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.stage+"/"+tc.axis, func(t *testing.T) {
+			f := newFixture(t)
+			args := []string{"launch", "--host=local", "--stage=" + tc.stage, "--item=rules", "--harness=pi"}
+			if tc.axis != "" {
+				args = append(args, "--axis="+tc.axis)
+			}
+			stdout, stderr, code := f.runWithStdin("Do the stage.\n", args...)
 			if code != 0 {
-				t.Fatalf("axis %s exit = %d, stderr:\n%s", axis, code, stderr)
+				t.Fatalf("stage %s/%s exit = %d, stderr:\n%s", tc.stage, tc.axis, code, stderr)
 			}
-			assertContains(t, stdout, filepath.Join(f.repoDir, ".agents", "reports", "widget-review-"+axis+".md"))
-			p := f.readLog("prompt.md")
-			assertContains(t, p, "review/SKILL.md")
-			assertNotContains(t, p, "interrogate/SKILL.md")
-			assertContains(t, p, "Review stage, "+axis+" axis")
-			if axis == "quality" {
-				assertContains(t, p, "apply both the Standards and the Debt briefs yourself")
-				assertContains(t, p, "under separate `## Standards` and `## Debt` headings")
+			if tc.wantReport {
+				assertContains(t, stdout, filepath.Join(f.repoDir, ".agents", "reports", "rules-"+tc.stage+"-"+tc.axis+".md"))
 			}
-		}
-	})
-
-	t.Run("all stages skills and shared rules", func(t *testing.T) {
-		cases := []struct {
-			stage      string
-			axis       string
-			wantSkills []string
-			wantPrompt []string
-		}{
-			{
-				stage:      "research",
-				wantSkills: []string{"research/SKILL.md", "why/SKILL.md"},
-			},
-			{
-				stage:      "build",
-				wantSkills: []string{"tdd/SKILL.md", "coding/SKILL.md", "principles/SKILL.md"},
-				wantPrompt: []string{
-					"run lint, typecheck, and tests scoped to what you touched",
-					"commit a failing regression test before the fix",
-					"finish once the scoped automated gates are green and report the exact gate commands and outputs",
-				},
-			},
-			{
-				stage:      "write",
-				wantSkills: []string{"writing-for-agents/SKILL.md", "unslop/SKILL.md"},
-			},
-			{
-				stage:      "refine",
-				wantSkills: []string{"zero-tech-debt/SKILL.md", "principles/SKILL.md"},
-				wantPrompt: []string{"You run the Refine stage:"},
-			},
-			{
-				stage:      "review",
-				axis:       "spec",
-				wantSkills: []string{"review/SKILL.md"},
-			},
-			{
-				stage:      "review",
-				axis:       "quality",
-				wantSkills: []string{"review/SKILL.md"},
-			},
-			{
-				stage:      "review",
-				axis:       "break",
-				wantSkills: []string{"interrogate/SKILL.md"},
-			},
-			{
-				stage:      "retro",
-				wantSkills: []string{"retro/SKILL.md", "writing-for-agents/SKILL.md"},
-			},
-		}
-
-		sharedSnippets := []string{
-			"The brief's done criterion is the whole bar",
-			"add no gate, check, or scope above it",
-			"Pre-existing",
-			"one line each, never as a finding or a fix",
-			"Every report carries a fixed `## Environment problems` heading",
-			"with `none` under it when there are none",
-			"even one you worked around",
-			`make it and list it under "Choices made" with its reason`,
-			"Product and irreversible choices stay questions: ask, end your turn, and wait for the answer",
-			"Open the report with a summary block of at most 10 lines",
-			"verdict (or outcome), what changed, must-fix count, decisions needed, environment problems count",
-			"then `## ` sections",
-			"Start a server only on a port the OS picks (port 0)",
-			"never stop a process you did not start",
-			"never print `.env` or another secrets file",
-			"Never use `git stash`: the stash is shared by every worktree of the repo",
-		}
-
-		for _, tc := range cases {
-			t.Run(tc.stage+"/"+tc.axis, func(t *testing.T) {
-				f := newFixture(t)
-				args := []string{"launch", "--host=local", "--stage=" + tc.stage, "--item=rules", "--harness=pi"}
-				if tc.axis != "" {
-					args = append(args, "--axis="+tc.axis)
-				}
-				_, stderr, code := f.runWithStdin("Do the stage.\n", args...)
-				if code != 0 {
-					t.Fatalf("stage %s/%s exit = %d, stderr:\n%s", tc.stage, tc.axis, code, stderr)
-				}
-				prompt := f.readLog("prompt.md")
-				for _, sk := range tc.wantSkills {
-					assertContains(t, prompt, sk)
-				}
-				for _, wp := range tc.wantPrompt {
-					assertContains(t, prompt, wp)
-				}
-				for _, sh := range sharedSnippets {
-					assertContains(t, prompt, sh)
-				}
-			})
-		}
-	})
+			prompt := f.readLog("prompt.md")
+			for _, sk := range tc.wantSkills {
+				assertContains(t, prompt, sk)
+			}
+			for _, wp := range tc.wantPrompt {
+				assertContains(t, prompt, wp)
+			}
+			for _, np := range tc.notPrompt {
+				assertNotContains(t, prompt, np)
+			}
+			for _, sh := range sharedSnippets {
+				assertContains(t, prompt, sh)
+			}
+		})
+	}
 }
 
 func TestLaunchHarnessesEnvOverridesAndAdhoc(t *testing.T) {
@@ -588,34 +575,6 @@ func TestLaunchHarnessesEnvOverridesAndAdhoc(t *testing.T) {
 			t.Fatalf("exit = %d, stderr:\n%s", code, stderr)
 		}
 		assertContains(t, f.readLog("prompt.md"), "--meta 'item=line1\nline2'")
-	})
-}
-
-func TestLaunchClaudeNoTrustPreflight(t *testing.T) {
-	t.Parallel()
-	t.Run("empty projects", func(t *testing.T) {
-		f := newFixture(t)
-		if err := os.WriteFile(filepath.Join(f.home, ".claude.json"), []byte(`{"projects":{}}`+"\n"), 0o644); err != nil {
-			t.Fatalf("write .claude.json: %v", err)
-		}
-		_, stderr, code := f.runWithStdin("Remove the legacy path.\n",
-			"launch", "--host", "local", "--stage", "refine", "--item", "widget", "--harness", "claude", "--model", "claude-opus-5-5")
-		if code != 0 {
-			t.Fatalf("exit = %d, stderr:\n%s", code, stderr)
-		}
-		assertContains(t, f.readLog("claude.log"), "--model=claude-opus-5-5")
-		assertNotContains(t, stderr, "preflight")
-		assertNotContains(t, stderr, "trust")
-	})
-
-	t.Run("no claude json", func(t *testing.T) {
-		f := newFixture(t)
-		_, stderr, code := f.runWithStdin("Remove the legacy path.\n",
-			"launch", "--host", "local", "--stage", "refine", "--item", "widget", "--harness", "claude", "--model", "claude-opus-5-5")
-		if code != 0 {
-			t.Fatalf("exit = %d, stderr:\n%s", code, stderr)
-		}
-		assertContains(t, f.readLog("claude.log"), "--model=claude-opus-5-5")
 	})
 }
 

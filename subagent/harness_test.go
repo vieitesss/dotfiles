@@ -16,10 +16,12 @@ import (
 )
 
 var (
-	binaryPath        string
-	templateRepoDir   string
-	templateBinDir    string
-	templateSkillsDir string
+	binaryPath                string
+	templateRepoDir           string
+	templateBinDir            string
+	templatePlaceBinDir       string
+	templatePlaceRemoteBinDir string
+	templateSkillsDir         string
 )
 
 func TestMain(m *testing.M) {
@@ -71,6 +73,17 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	writeStubTemplates(templateBinDir)
+
+	templatePlaceBinDir = filepath.Join(tmpDir, "place-bin-template")
+	templatePlaceRemoteBinDir = filepath.Join(tmpDir, "place-remote-bin-template")
+	for _, dir := range []string{templatePlaceBinDir, templatePlaceRemoteBinDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			fmt.Fprintf(os.Stderr, "mkdir %s: %v\n", dir, err)
+			os.RemoveAll(tmpDir)
+			os.Exit(1)
+		}
+	}
+	writePlaceStubTemplates(templatePlaceBinDir, templatePlaceRemoteBinDir)
 
 	templateSkillsDir = filepath.Join(tmpDir, "skills-template")
 	writeSkillTemplates(templateSkillsDir)
@@ -467,9 +480,18 @@ while [ "$#" -gt 0 ]; do
             shift
             [ "$#" -eq 1 ] || exit 1
             printf '%s\n' "$1" > "$FIXTURE_DIR/prompt.md"
-            for name in RECADO_ADDR RECADO_MANAGER GIT_EDITOR GIT_SEQUENCE_EDITOR GIT_TERMINAL_PROMPT GIT_PAGER PAGER GH_PROMPT_DISABLED CLAUDECODE ANTIGRAVITY_CONVERSATION_ID; do
-                printf '%s=%s\n' "$name" "$(printenv "$name" || printf '<unset>')" >> "$FIXTURE_DIR/pi-env"
-            done
+            printf '%s\n' \
+                "RECADO_ADDR=${RECADO_ADDR-<unset>}" \
+                "RECADO_MANAGER=${RECADO_MANAGER-<unset>}" \
+                "GIT_EDITOR=${GIT_EDITOR-<unset>}" \
+                "GIT_SEQUENCE_EDITOR=${GIT_SEQUENCE_EDITOR-<unset>}" \
+                "GIT_TERMINAL_PROMPT=${GIT_TERMINAL_PROMPT-<unset>}" \
+                "GIT_PAGER=${GIT_PAGER-<unset>}" \
+                "PAGER=${PAGER-<unset>}" \
+                "GH_PROMPT_DISABLED=${GH_PROMPT_DISABLED-<unset>}" \
+                "CLAUDECODE=${CLAUDECODE-<unset>}" \
+                "ANTIGRAVITY_CONVERSATION_ID=${ANTIGRAVITY_CONVERSATION_ID-<unset>}" \
+                >> "$FIXTURE_DIR/pi-env"
             exit 0
             ;;
         *) exit 1 ;;
@@ -517,9 +539,18 @@ while [ "$#" -gt 0 ]; do
 done
 [ -n "$prompt" ] || exit 1
 printf '%s\n' "$prompt" > "$FIXTURE_DIR/prompt.md"
-for name in RECADO_ADDR RECADO_MANAGER GIT_EDITOR GIT_SEQUENCE_EDITOR GIT_TERMINAL_PROMPT GIT_PAGER PAGER GH_PROMPT_DISABLED CI CLAUDECODE; do
-    printf '%s=%s\n' "$name" "$(printenv "$name" || printf '<unset>')" >> "$FIXTURE_DIR/agy-env"
-done
+printf '%s\n' \
+    "RECADO_ADDR=${RECADO_ADDR-<unset>}" \
+    "RECADO_MANAGER=${RECADO_MANAGER-<unset>}" \
+    "GIT_EDITOR=${GIT_EDITOR-<unset>}" \
+    "GIT_SEQUENCE_EDITOR=${GIT_SEQUENCE_EDITOR-<unset>}" \
+    "GIT_TERMINAL_PROMPT=${GIT_TERMINAL_PROMPT-<unset>}" \
+    "GIT_PAGER=${GIT_PAGER-<unset>}" \
+    "PAGER=${PAGER-<unset>}" \
+    "GH_PROMPT_DISABLED=${GH_PROMPT_DISABLED-<unset>}" \
+    "CI=${CI-<unset>}" \
+    "CLAUDECODE=${CLAUDECODE-<unset>}" \
+    >> "$FIXTURE_DIR/agy-env"
 `
 	claudeStub := `#!/bin/sh
 set -eu
@@ -537,7 +568,7 @@ while [ "$#" -gt 0 ]; do
             shift
             [ "$#" -eq 1 ] || exit 1
             printf '%s\n' "$1" > "$FIXTURE_DIR/prompt.md"
-            printf 'CLAUDECODE=%s\n' "$(printenv CLAUDECODE || printf '<unset>')" >> "$FIXTURE_DIR/claude-env"
+            printf 'CLAUDECODE=%s\n' "${CLAUDECODE-<unset>}" >> "$FIXTURE_DIR/claude-env"
             exit 0
             ;;
         *) exit 1 ;;
@@ -615,6 +646,47 @@ exit 0
 	writeTemplateExe(filepath.Join(binDir, "claude"), claudeStub)
 	writeTemplateExe(filepath.Join(binDir, "opencode"), opencodeStub)
 	writeTemplateExe(filepath.Join(binDir, "ssh"), sshStub)
+}
+
+func writePlaceStubTemplates(binDir, remoteBinDir string) {
+	writeTemplateExe(filepath.Join(binDir, "uname"), `#!/bin/sh
+printf '%s\n' "${UNAME_STUB:-Darwin}"
+`)
+	writeTemplateExe(filepath.Join(binDir, "sysctl"), `#!/bin/sh
+set -eu
+[ "${1:-}" = -n ] || exit 1
+case "${2:-}" in
+    hw.ncpu) printf '%s\n' "${SYSCTL_NCPU:-8}" ;;
+    vm.loadavg) printf '{ %s 1.00 1.00 }\n' "${SYSCTL_LOAD1:-0.40}" ;;
+    hw.memsize) printf '%s\n' "${SYSCTL_MEMSIZE:-8589934592}" ;;
+    *) exit 1 ;;
+esac
+`)
+	writeTemplateExe(filepath.Join(binDir, "vm_stat"), `#!/bin/sh
+set -eu
+printf 'Mach Virtual Memory Statistics: (page size of %s bytes)\n' "${VM_STAT_PAGE_SIZE:-16384}"
+printf 'Pages free:                               %s.\n' "${VM_STAT_FREE:-200000}"
+printf 'Pages inactive:                           %s.\n' "${VM_STAT_INACTIVE:-200000}"
+printf 'Pages speculative:                        %s.\n' "${VM_STAT_SPECULATIVE:-58752}"
+printf 'Pages wired down:                         0.\n'
+`)
+	writeTemplateExe(filepath.Join(binDir, "ps"), `#!/bin/sh
+set -eu
+if [ "${1:-}" = -axo ]; then
+    case "${2:-}" in
+        *sess*) printf '%s\n' "${PS_STUB_TABLE_SESS:-}" ;;
+        *) printf '%s\n' "${PS_STUB_TABLE:-}" ;;
+    esac
+    exit 0
+fi
+exec /bin/ps "$@"
+`)
+	writeTemplateExe(filepath.Join(remoteBinDir, "uname"), `#!/bin/sh
+printf '%s\n' "${REMOTE_UNAME_STUB:-Linux}"
+`)
+	writeTemplateExe(filepath.Join(remoteBinDir, "nproc"), `#!/bin/sh
+printf '%s\n' "${NPROC_STUB:-4}"
+`)
 }
 
 func writeTemplateExe(path, content string) {

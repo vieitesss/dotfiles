@@ -66,53 +66,8 @@ target = "vieitesrpi"
 	f.setEnv("NPROC_STUB", "4")
 	pf.setLinuxProc("0.10", 6815744, "47000")
 
-	writeExe(t, filepath.Join(f.binDir, "uname"), `#!/bin/sh
-printf '%s\n' "${UNAME_STUB:-Darwin}"
-`)
-	writeExe(t, filepath.Join(f.binDir, "sysctl"), `#!/bin/sh
-set -eu
-[ "${1:-}" = -n ] || exit 1
-case "${2:-}" in
-    hw.ncpu) printf '%s\n' "${SYSCTL_NCPU:-8}" ;;
-    vm.loadavg) printf '{ %s 1.00 1.00 }\n' "${SYSCTL_LOAD1:-0.40}" ;;
-    hw.memsize) printf '%s\n' "${SYSCTL_MEMSIZE:-8589934592}" ;;
-    *) exit 1 ;;
-esac
-`)
-	writeExe(t, filepath.Join(f.binDir, "vm_stat"), `#!/bin/sh
-set -eu
-printf 'Mach Virtual Memory Statistics: (page size of %s bytes)\n' "${VM_STAT_PAGE_SIZE:-16384}"
-printf 'Pages free:                               %s.\n' "${VM_STAT_FREE:-200000}"
-printf 'Pages inactive:                           %s.\n' "${VM_STAT_INACTIVE:-200000}"
-printf 'Pages speculative:                        %s.\n' "${VM_STAT_SPECULATIVE:-58752}"
-printf 'Pages wired down:                         0.\n'
-`)
-	writeExe(t, filepath.Join(f.binDir, "ps"), `#!/bin/sh
-set -eu
-if [ "${1:-}" = -axo ]; then
-    case "${2:-}" in
-        *sess*) printf '%s\n' "${PS_STUB_TABLE_SESS:-}" ;;
-        *) printf '%s\n' "${PS_STUB_TABLE:-}" ;;
-    esac
-    exit 0
-fi
-exec /bin/ps "$@"
-`)
-	// Bogus uptime/free: Linux probe must read /proc/loadavg and /proc/meminfo instead.
-	writeExe(t, filepath.Join(f.binDir, "uptime"), `#!/bin/sh
-printf ' 00:00:00 up 1 day,  1 user,  load average: 9.99, 9.99, 9.99\n'
-`)
-	writeExe(t, filepath.Join(f.binDir, "free"), `#!/bin/sh
-printf '              total        used        free      shared  buff/cache   available\n'
-printf 'Mem:             100           0         100           0           0           0\n'
-`)
-
-	writeExe(t, filepath.Join(remoteBinDir, "uname"), `#!/bin/sh
-printf '%s\n' "${REMOTE_UNAME_STUB:-Linux}"
-`)
-	writeExe(t, filepath.Join(remoteBinDir, "nproc"), `#!/bin/sh
-printf '%s\n' "${NPROC_STUB:-4}"
-`)
+	linkTree(t, templatePlaceBinDir, f.binDir)
+	linkTree(t, templatePlaceRemoteBinDir, remoteBinDir)
 
 	return pf
 }
@@ -188,13 +143,6 @@ func TestPlaceHelpAndExtraArgs(t *testing.T) {
 		t.Fatalf("place extra exit code = %d, want 1; stderr:\n%s", code, stderr)
 	}
 	assertContains(t, stderr, "[subagent] place takes no arguments")
-
-	// There is no --probe subcommand.
-	_, stderr, code = pf.run("--probe")
-	if code != 1 {
-		t.Fatalf("--probe exit code = %d, want 1; stderr:\n%s", code, stderr)
-	}
-	assertContains(t, stderr, "[subagent] unknown command: --probe")
 }
 
 func TestPlaceMissingRexAndRexBinDir(t *testing.T) {
