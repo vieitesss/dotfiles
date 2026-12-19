@@ -237,9 +237,6 @@ func readValidRecord(path string) (Record, bool) {
 	if rec.Version != schemaVersion || rec.Window == "" || rec.Name == "" {
 		return Record{}, false
 	}
-	if rec.Host == "" {
-		rec.Host = "local"
-	}
 	return rec, true
 }
 

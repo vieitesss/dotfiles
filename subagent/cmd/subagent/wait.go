@@ -111,7 +111,7 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 	if !ok {
 		return fmt.Errorf("unknown window or Subagent name: %s", opts.target)
 	}
-	if rec.Host != "" && rec.Host != "local" {
+	if rec.Host != "local" {
 		return fmt.Errorf("remote host wait (--host %s) is not built yet", rec.Host)
 	}
 	if rec.Block == "" || rec.Name == "" || rec.Caller == "" || rec.Report == "" {

@@ -32,12 +32,8 @@ func runClose(ctx context.Context, errOut io.Writer, args []string) (int, error)
 		return 1, fmt.Errorf("no Subagent or window named %s", target)
 	}
 
-	host := rec.Host
-	if host == "" {
-		host = "local"
-	}
-	if host != "local" {
-		return 1, fmt.Errorf("remote close for %s is not built yet", host)
+	if rec.Host != "local" {
+		return 1, fmt.Errorf("remote close for %s is not built yet", rec.Host)
 	}
 
 	rexClient, err := rex.Find()

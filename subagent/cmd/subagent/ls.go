@@ -24,16 +24,9 @@ func runLS(ctx context.Context, out io.Writer) error {
 		return err
 	}
 
-	allHosts, err := machines.Load()
+	sshHosts, err := machines.SSHHosts()
 	if err != nil {
 		return err
-	}
-
-	var sshHosts []machines.Host
-	for _, h := range allHosts {
-		if looked, ok := machines.Lookup(allHosts, h.Name); ok && looked.Kind == "ssh" {
-			sshHosts = append(sshHosts, looked)
-		}
 	}
 
 	tracked := make(map[string]map[string]bool)
@@ -76,7 +69,7 @@ func runLS(ctx context.Context, out io.Writer) error {
 		wg.Add(1)
 		go func(idx int, host machines.Host) {
 			defer wg.Done()
-			if !host.IsSSH() || !ssh.Reachable(ctx, host.Target) {
+			if !ssh.Reachable(ctx, host.Target) {
 				remoteResults[idx] = hostResult{unreachable: true}
 				return
 			}
@@ -149,9 +142,6 @@ func printUntracked(out io.Writer, host string, windows []rex.Window, tracked ma
 }
 
 func printRecordRow(out io.Writer, name, stage, item, window, caller, cwd, note, host string) error {
-	if host == "" {
-		host = "local"
-	}
 	if note != "" {
 		_, err := fmt.Fprintf(out, "%-26s %-14s %-18s %-10s %s  %s  %s  %s\n",
 			name, stage, item, window, caller, cwd, note, host)

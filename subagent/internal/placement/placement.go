@@ -13,6 +13,7 @@ import (
 	"subagent/internal/machines"
 	"subagent/internal/proc"
 	"subagent/internal/rex"
+	"subagent/internal/ssh"
 	"subagent/internal/state"
 )
 
@@ -87,29 +88,22 @@ func Place(ctx context.Context) (Result, error) {
 		return Result{}, err
 	}
 
-	allHosts, err := machines.Load()
+	sshHosts, err := machines.SSHHosts()
 	if err != nil {
 		return Result{}, err
 	}
 
 	targets := []machines.Host{{Name: "local", Kind: "local", Target: "local"}}
-	for _, h := range allHosts {
-		if h.Name == "local" {
-			continue
-		}
-		if looked, ok := machines.Lookup(allHosts, h.Name); ok && looked.Kind == "ssh" {
-			targets = append(targets, looked)
+	for _, h := range sshHosts {
+		if h.Name != "local" {
+			targets = append(targets, h)
 		}
 	}
 
 	open := make([]bool, len(records))
 	recordsByHost := make(map[string][]int)
 	for i, rec := range records {
-		host := rec.Host
-		if host == "" {
-			host = "local"
-		}
-		recordsByHost[host] = append(recordsByHost[host], i)
+		recordsByHost[rec.Host] = append(recordsByHost[rec.Host], i)
 	}
 
 	measurements := make([]hostMeasurement, len(targets))
@@ -201,21 +195,14 @@ func runLocalProbe(ctx context.Context, needPS bool) ([]byte, error) {
 }
 
 func runRemoteProbe(ctx context.Context, h machines.Host, needPS bool) ([]byte, error) {
-	if !h.IsSSH() {
-		return nil, exec.ErrNotFound
-	}
 	remoteCmd := `for d in "$HOME/.local/bin" "$HOME/.local/share/mise/shims"; do if [ -d "$d" ]; then PATH="$d:$PATH"; fi; done; export PATH; sh -s`
 	if needPS {
 		remoteCmd += ` -- ps`
 	}
-	cmd := exec.CommandContext(
-		ctx,
-		"ssh",
-		"-o", "BatchMode=yes",
-		"-o", "ConnectTimeout=10",
-		h.Target,
-		remoteCmd,
-	)
+	cmd, err := ssh.Command(ctx, h.Target, remoteCmd)
+	if err != nil {
+		return nil, err
+	}
 	cmd.Stdin = strings.NewReader(probeScript)
 	return cmd.Output()
 }
