@@ -785,7 +785,7 @@ func TestFetchRemoteSubagent(t *testing.T) {
 			t.Fatalf("detached HEAD commit %s missing locally: %v\n%s", tip, err, out)
 		}
 		if got := gitOutput(t, rf.workRepo, "rev-parse", "refs/heads/"+rec.Name); got != tip {
-			t.Fatalf("local branch tip = %s, want detached HEAD %s", got, tip)
+			t.Fatalf("local branch tip = %s, want detached HEAD %s\nstderr:\n%s", got, tip, stderr)
 		}
 	})
 

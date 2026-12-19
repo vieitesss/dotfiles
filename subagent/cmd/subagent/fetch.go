@@ -62,11 +62,14 @@ func runFetch(ctx context.Context, errOut io.Writer, args []string) error {
 	}
 
 	branchRef := "refs/heads/" + rec.Name
-	localTip, exists := gitRefCommit(ctx, rec.Main, branchRef)
+	privateBase := fmt.Sprintf("refs/subagent/%d-%d", os.Getpid(), time.Now().UnixNano())
+	branchFetchRef := privateBase + "/branch"
+	headFetchRef := privateBase + "/head"
+	defer deleteRefs(rec.Main, branchFetchRef, headFetchRef)
 
 	branchCommit := ""
 	if info.Tip != "" {
-		commit, out, err := fetchRemoteRef(ctx, conn.Target(), info.Repo, rec.Main, branchRef)
+		commit, out, err := fetchRemoteRef(ctx, conn.Target(), info.Repo, rec.Main, branchRef, branchFetchRef)
 		if err != nil {
 			return fmt.Errorf("git fetch from %s failed for branch %s: %v", conn.Target(), rec.Name, gitErr(err, string(out)))
 		}
@@ -79,7 +82,7 @@ func runFetch(ctx context.Context, errOut io.Writer, args []string) error {
 
 	headCommit := ""
 	if info.Head != "" && info.Head != info.Tip {
-		commit, out, err := fetchRemoteRef(ctx, conn.Target(), rec.CWD, rec.Main, "HEAD")
+		commit, out, err := fetchRemoteRef(ctx, conn.Target(), rec.CWD, rec.Main, "HEAD", headFetchRef)
 		if err != nil {
 			return fmt.Errorf("git fetch from %s failed for branch %s: %v", conn.Target(), rec.Name, gitErr(err, string(out)))
 		}
@@ -92,50 +95,29 @@ func runFetch(ctx context.Context, errOut io.Writer, args []string) error {
 
 	target := info.Tip
 	result := branchCommit
+	privateRef := branchFetchRef
 	if target == "" {
 		target = info.Head
 		result = headCommit
+		privateRef = headFetchRef
 	}
 	if info.Tip != "" && info.Head != "" && info.Head != info.Tip {
 		switch {
 		case gitIsAncestor(ctx, rec.Main, info.Tip, info.Head):
 			target = info.Head
 			result = headCommit
+			privateRef = headFetchRef
 		case gitIsAncestor(ctx, rec.Main, info.Head, info.Tip):
 			target = info.Tip
 			result = branchCommit
+			privateRef = branchFetchRef
 		default:
 			return fmt.Errorf("remote worktree HEAD %s and branch %s on %s have diverged; refusing to update local branch %s",
 				info.Head, info.Tip, rec.Host, rec.Name)
 		}
 	}
-	switch {
-	case exists && localTip == target:
-		fmt.Fprintf(errOut, "[subagent] local branch %s already matches %s/%s\n", rec.Name, rec.Host, rec.Name)
-	case exists && gitIsAncestor(ctx, rec.Main, target, localTip):
-		fmt.Fprintf(errOut, "[subagent] local branch %s already contains %s/%s\n", rec.Name, rec.Host, rec.Name)
-	default:
-		if exists && !gitIsAncestor(ctx, rec.Main, localTip, result) {
-			return fmt.Errorf("local branch %s has diverged from %s/%s (local %s, remote %s); refusing to force-update it",
-				rec.Name, rec.Host, rec.Name, localTip, result)
-		}
-		if exists {
-			if worktree, ok := branchWorktree(ctx, rec.Main, rec.Name); ok {
-				return fmt.Errorf("local branch %s is checked out in worktree %s; refusing to move it", rec.Name, worktree)
-			}
-		}
-		cmdArgs := []string{"-C", rec.Main, "update-ref", branchRef, result}
-		if exists {
-			cmdArgs = append(cmdArgs, localTip)
-		}
-		if out, err := exec.CommandContext(ctx, "git", cmdArgs...).CombinedOutput(); err != nil {
-			return fmt.Errorf("cannot update local branch %s to %s: %v", rec.Name, result, gitErr(err, string(out)))
-		}
-		if exists {
-			fmt.Fprintf(errOut, "[subagent] fast-forwarded local branch %s to %s\n", rec.Name, result)
-		} else {
-			fmt.Fprintf(errOut, "[subagent] created local branch %s at %s\n", rec.Name, result)
-		}
+	if err := updateLocalBranch(ctx, errOut, rec.Main, rec.Name, privateRef, target, result, rec.Host+"/"+rec.Name); err != nil {
+		return err
 	}
 
 	copied, err := conn.CopyReport(ctx, rec.RemoteReport, rec.Report)
@@ -150,8 +132,59 @@ func runFetch(ctx context.Context, errOut io.Writer, args []string) error {
 	return nil
 }
 
-func gitFetch(ctx context.Context, sshTarget, remoteRepo, localMain string, args ...string) ([]byte, error) {
-	cmdArgs := append([]string{"-C", localMain, "fetch", sshTarget + ":" + remoteRepo}, args...)
+func updateLocalBranch(ctx context.Context, errOut io.Writer, repo, branch, privateRef, checked, commit, remoteLabel string) error {
+	branchRef := "refs/heads/" + branch
+	localTip, exists := gitRefCommit(ctx, repo, branchRef)
+	switch {
+	case exists && localTip == checked:
+		fmt.Fprintf(errOut, "[subagent] local branch %s already matches %s\n", branch, remoteLabel)
+		return nil
+	case exists && gitIsAncestor(ctx, repo, checked, localTip):
+		fmt.Fprintf(errOut, "[subagent] local branch %s already contains %s\n", branch, remoteLabel)
+		return nil
+	}
+	if exists && !gitIsAncestor(ctx, repo, localTip, commit) {
+		return fmt.Errorf("local branch %s has diverged from %s (local %s, remote %s); refusing to force-update it",
+			branch, remoteLabel, localTip, commit)
+	}
+	out, err := gitFetch(ctx, repo, ".", privateRef+":"+branchRef)
+	if err != nil {
+		if path, ok := checkedOutWorktree(out); ok {
+			return fmt.Errorf("local branch %s is checked out in worktree %s; refusing to move it", branch, path)
+		}
+		return fmt.Errorf("cannot update local branch %s to %s: %v", branch, commit, gitErr(err, string(out)))
+	}
+	if exists {
+		fmt.Fprintf(errOut, "[subagent] fast-forwarded local branch %s to %s\n", branch, commit)
+	} else {
+		fmt.Fprintf(errOut, "[subagent] created local branch %s at %s\n", branch, commit)
+	}
+	return nil
+}
+
+func checkedOutWorktree(out []byte) (string, bool) {
+	msg := string(out)
+	const marker = "checked out at '"
+	i := strings.Index(msg, marker)
+	if i < 0 {
+		return "", false
+	}
+	rest := msg[i+len(marker):]
+	j := strings.Index(rest, "'")
+	if j < 0 {
+		return "", false
+	}
+	return rest[:j], true
+}
+
+func deleteRefs(repo string, refs ...string) {
+	for _, ref := range refs {
+		_ = exec.Command("git", "-C", repo, "update-ref", "-d", ref).Run()
+	}
+}
+
+func gitFetch(ctx context.Context, localMain, remoteSpec string, args ...string) ([]byte, error) {
+	cmdArgs := append([]string{"-C", localMain, "fetch", remoteSpec}, args...)
 	cmd := exec.CommandContext(ctx, "git", cmdArgs...)
 	cmd.Env = ssh.GitEnv()
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -160,39 +193,21 @@ func gitFetch(ctx context.Context, sshTarget, remoteRepo, localMain string, args
 		if cmd.Process == nil {
 			return nil
 		}
-		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
 	}
 	return cmd.CombinedOutput()
 }
 
-func fetchRemoteRef(ctx context.Context, sshTarget, remotePath, localMain, ref string) (string, []byte, error) {
-	out, err := gitFetch(ctx, sshTarget, remotePath, localMain, ref)
+func fetchRemoteRef(ctx context.Context, sshTarget, remotePath, localMain, ref, privateRef string) (string, []byte, error) {
+	out, err := gitFetch(ctx, localMain, sshTarget+":"+remotePath, ref+":"+privateRef)
 	if err != nil {
 		return "", out, err
 	}
-	commit, ok := gitRefCommit(ctx, localMain, "FETCH_HEAD")
+	commit, ok := gitRefCommit(ctx, localMain, privateRef)
 	if !ok {
 		return "", out, fmt.Errorf("cannot resolve fetched %s", ref)
 	}
 	return commit, out, nil
-}
-
-func branchWorktree(ctx context.Context, repo, branch string) (string, bool) {
-	out, err := exec.CommandContext(ctx, "git", "-C", repo, "worktree", "list", "--porcelain").Output()
-	if err != nil {
-		return "", false
-	}
-	var current string
-	for _, line := range strings.Split(string(out), "\n") {
-		line = strings.TrimSuffix(line, "\r")
-		if strings.HasPrefix(line, "worktree ") {
-			current = strings.TrimPrefix(line, "worktree ")
-		}
-		if line == "branch refs/heads/"+branch {
-			return current, current != ""
-		}
-	}
-	return "", false
 }
 
 func remoteRepoForRecord(rec state.Record) string {
