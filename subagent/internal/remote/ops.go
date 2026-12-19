@@ -152,7 +152,15 @@ if [ -z "$cur" ] || [ "$cur" != "$4" ]; then
   printf 'remote branch %s no longer points at %s\n' "$3" "$4" >&2
   exit 1
 fi
-` + body + ` && git -C "$1" update-ref -d "refs/heads/$3" "$4"`
+if [ -d "$2" ]; then
+  git -C "$1" worktree remove --force "$2" || exit $?
+fi
+cur=$(git -C "$1" rev-parse --verify "refs/heads/$3^{commit}" 2>/dev/null) || cur=
+if [ -z "$cur" ] || [ "$cur" != "$4" ]; then
+  printf 'remote branch %s no longer points at %s\n' "$3" "$4" >&2
+  exit 1
+fi
+git -C "$1" branch -D "$3"`
 	}
 	_, err := c.runScript(ctx, nil, args, body)
 	return err
