@@ -1258,6 +1258,38 @@ func TestLaunchFailedWindowLeavesNoReportOrRecord(t *testing.T) {
 	}
 }
 
+func TestLaunchRexWindowNewAcceptsWaitDelay(t *testing.T) {
+	f := newFixture(t)
+	_, releaseHolder := newFIFOGate(t, filepath.Join(f.root, "rex-holder"))
+	t.Cleanup(releaseHolder)
+	holderPIDFile := filepath.Join(f.root, "rex-holder.pid")
+	t.Cleanup(func() { killRecordedPID(t, holderPIDFile) })
+
+	rexPath := filepath.Join(f.binDir, "rex")
+	data, err := os.ReadFile(rexPath)
+	if err != nil {
+		t.Fatalf("read rex stub: %v", err)
+	}
+	marker := `printf '{"window_id":"win-%s","block_ids":["blk-%s"]}\n' "$n" "$n"`
+	if !strings.Contains(string(data), marker) {
+		t.Fatalf("rex stub missing window JSON printf")
+	}
+	wrapped := strings.Replace(string(data), marker,
+		`( read _ < "$FIXTURE_DIR/rex-holder" ) & echo $! > "$FIXTURE_DIR/rex-holder.pid"`+"\n                "+marker, 1)
+	writeExe(t, rexPath, wrapped)
+
+	stdout, stderr, code := f.runWithStdin("Brief.\n",
+		"launch", "--host", "local", "--stage", "build", "--item", "widget")
+	if code != 0 {
+		t.Fatalf("launch exit = %d, stderr:\n%s", code, stderr)
+	}
+	resp := parseLaunchJSON(t, stdout)
+	rec := f.onlyRecord()
+	if rec.Window != resp.Window {
+		t.Fatalf("record window = %q, want %q", rec.Window, resp.Window)
+	}
+}
+
 func TestLaunchUnreadableWindowOutputKeepsPromptAndReportsPath(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
