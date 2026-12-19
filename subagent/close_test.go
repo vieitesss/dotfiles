@@ -627,12 +627,12 @@ func TestCloseRexRefusalsKeepRecordAndStopNothing(t *testing.T) {
 }
 
 func TestCloseMalformedAndMissingTrees(t *testing.T) {
-	t.Run("malformed or null child pid does not signal", func(t *testing.T) {
-		f := newCloseFixture(t)
-		worktree := filepath.Join(f.tmpDir, "wt")
-		createWorktree(t, f.repoDir, worktree, "wt")
-		kept := startProcInDir(t, worktree, "sleep", "300")
+	f := newCloseFixture(t)
+	worktree := filepath.Join(f.tmpDir, "wt")
+	createWorktree(t, f.repoDir, worktree, "wt")
+	kept := startProcInDir(t, worktree, "sleep", "300")
 
+	t.Run("malformed or null child pid does not signal", func(t *testing.T) {
 		cases := []struct {
 			name        string
 			processJSON string
@@ -663,15 +663,14 @@ func TestCloseMalformedAndMissingTrees(t *testing.T) {
 	})
 
 	t.Run("no worktree recorded", func(t *testing.T) {
-		f := newCloseNoGitFixture(t)
-		f.seedRecord("win-1.json", stateRecord{
-			Window: "win-1",
-			Block:  "block-1",
-			Name:   "subagent-build-widget",
+		f.seedRecord("win-2.json", stateRecord{
+			Window: "win-2",
+			Block:  "block-2",
+			Name:   "subagent-build-missingwt",
 			CWD:    filepath.Join(f.tmpDir, "missing"),
 			Host:   "local",
 		})
-		_, stderr, code := f.run("close", "win-1")
+		_, stderr, code := f.run("close", "win-2")
 		if code != 0 {
 			t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
 		}
@@ -679,20 +678,17 @@ func TestCloseMalformedAndMissingTrees(t *testing.T) {
 	})
 
 	t.Run("no processes left in worktree", func(t *testing.T) {
-		f := newCloseFixture(t)
-		worktree := filepath.Join(f.tmpDir, "wt")
-		createWorktree(t, f.repoDir, worktree, "wt")
-		f.seedRecord("win-1.json", stateRecord{
-			Window: "win-1",
-			Block:  "block-1",
-			Name:   "subagent-build-widget",
+		f.seedRecord("win-3.json", stateRecord{
+			Window: "win-3",
+			Block:  "block-3",
+			Name:   "subagent-build-empty",
 			CWD:    worktree,
 			Host:   "local",
 		})
 		outside := startProcInDir(t, f.tmpDir, "sleep", "300")
-		f.useWindowPID("block-1", outside.pid)
+		f.useWindowPID("block-3", outside.pid)
 
-		_, stderr, code := f.run("close", "win-1")
+		_, stderr, code := f.run("close", "win-3")
 		if code != 0 {
 			t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
 		}
@@ -750,8 +746,9 @@ while True:
 }
 
 func TestCloseBackslashAndNewlinePaths(t *testing.T) {
+	f := newCloseFixture(t)
+
 	t.Run("worktree path with backslash", func(t *testing.T) {
-		f := newCloseFixture(t)
 		worktree := filepath.Join(f.tmpDir, `wt\back`)
 		createWorktree(t, f.repoDir, worktree, "wt-back")
 
@@ -776,7 +773,6 @@ func TestCloseBackslashAndNewlinePaths(t *testing.T) {
 	})
 
 	t.Run("worktree path with newline matches only exact newline not backslash-n", func(t *testing.T) {
-		f := newCloseFixture(t)
 		wtNewline := filepath.Join(f.tmpDir, "wt\nline")
 		wtLiteralBackslashN := filepath.Join(f.tmpDir, `wt\nline`)
 		createWorktree(t, f.repoDir, wtNewline, "wt-nl")
@@ -784,10 +780,10 @@ func TestCloseBackslashAndNewlinePaths(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		f.seedRecord("win-1.json", stateRecord{
-			Window: "win-1",
-			Block:  "block-1",
-			Name:   "subagent-build-widget",
+		f.seedRecord("win-2.json", stateRecord{
+			Window: "win-2",
+			Block:  "block-2",
+			Name:   "subagent-build-nl",
 			CWD:    wtNewline,
 			Host:   "local",
 		})
@@ -814,9 +810,9 @@ time.sleep(300)`
 		decoyPID := waitForPIDFile(t, decoyPIDFile)
 		registerPIDCleanup(t, ownPID)
 		registerPIDCleanup(t, decoyPID)
-		f.useWindowPID("block-1", root.pid)
+		f.useWindowPID("block-2", root.pid)
 
-		_, stderr, code := f.run("close", "win-1")
+		_, stderr, code := f.run("close", "win-2")
 		if code != 0 {
 			t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
 		}
@@ -928,9 +924,13 @@ func TestCloseNeverSignalsSelfOrAncestors(t *testing.T) {
 }
 
 func TestClosePIDReuseProtection(t *testing.T) {
-	installPSReuseStub := func(t *testing.T, f *fixture, targetPID int, triggerAfterCalls int) {
+	f := newCloseFixture(t)
+	worktree := filepath.Join(f.tmpDir, "wt")
+	createWorktree(t, f.repoDir, worktree, "wt")
+
+	installPSReuseStub := func(t *testing.T, targetPID int, counterName string, triggerAfterCalls int) {
 		t.Helper()
-		counterFile := filepath.Join(f.root, "ps-inspect-count")
+		counterFile := filepath.Join(f.root, counterName)
 		psStub := fmt.Sprintf(`#!/bin/sh
 set -eu
 for arg in "$@"; do
@@ -962,10 +962,6 @@ exec /bin/ps "$@"
 	}
 
 	t.Run("skips SIGINT when start time changed after snapshot", func(t *testing.T) {
-		f := newCloseFixture(t)
-		worktree := filepath.Join(f.tmpDir, "wt")
-		createWorktree(t, f.repoDir, worktree, "wt")
-
 		f.seedRecord("win-1.json", stateRecord{
 			Window: "win-1",
 			Block:  "block-1",
@@ -975,7 +971,7 @@ exec /bin/ps "$@"
 		})
 		reused := startProcInDir(t, worktree, "sleep", "300")
 		f.useWindowPID("block-1", reused.pid)
-		installPSReuseStub(t, f, reused.pid, 1)
+		installPSReuseStub(t, reused.pid, "ps-count-1", 1)
 
 		_, stderr, code := f.run("close", "win-1")
 		if code != 0 {
@@ -989,24 +985,20 @@ exec /bin/ps "$@"
 	})
 
 	t.Run("skips SIGTERM when start time changed during grace period", func(t *testing.T) {
-		f := newCloseFixture(t)
-		worktree := filepath.Join(f.tmpDir, "wt")
-		createWorktree(t, f.repoDir, worktree, "wt")
-
-		f.seedRecord("win-1.json", stateRecord{
-			Window: "win-1",
-			Block:  "block-1",
-			Name:   "subagent-build-widget",
+		f.seedRecord("win-2.json", stateRecord{
+			Window: "win-2",
+			Block:  "block-2",
+			Name:   "subagent-build-widget2",
 			CWD:    worktree,
 			Host:   "local",
 		})
 		readyFile := filepath.Join(f.tmpDir, "stubborn.ready")
 		reused := startProcInDir(t, worktree, "bash", "-c", `trap "" INT; echo $$ >"$1"; exec sleep 300`, "_", readyFile)
 		_ = waitForPIDFile(t, readyFile)
-		f.useWindowPID("block-1", reused.pid)
-		installPSReuseStub(t, f, reused.pid, 2)
+		f.useWindowPID("block-2", reused.pid)
+		installPSReuseStub(t, reused.pid, "ps-count-2", 2)
 
-		_, stderr, code := f.run("close", "win-1")
+		_, stderr, code := f.run("close", "win-2")
 		if code != 0 {
 			t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
 		}
