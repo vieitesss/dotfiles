@@ -122,26 +122,13 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 	rexUnreachableTimeout := time.Duration(envNonNegInt("SUBAGENT_REX_TIMEOUT_MS", 60000)) * time.Millisecond
 	remoteReportPoll := time.Duration(envNonNegInt("SUBAGENT_REMOTE_REPORT_POLL_MS", 5000)) * time.Millisecond
 
-	hasWorktree := false
-	if rec.Host == "local" && opts.stallSeconds > 0 && rec.CWD != "" {
-		if info, statErr := os.Stat(rec.CWD); statErr == nil && info.IsDir() {
-			hasWorktree = true
-		}
-	}
-
 	start := time.Now()
-	lastRemotePoll := time.Time{}
-	var finalCopySince time.Time
-	var lastWorktreeChange time.Time
+	st := wait.State{StallSince: start}
+	watchWorktree := rec.Host == "local" && opts.stallSeconds > 0 && isDir(rec.CWD)
+	if watchWorktree {
+		st.LastChangeSeen = wait.LatestWorktreeChange(ctx, rec.CWD)
+	}
 	lastStallWalk := start
-	if hasWorktree {
-		lastWorktreeChange = wait.LatestWorktreeChange(ctx, rec.CWD)
-	}
-
-	st := wait.State{
-		StallSince:     start,
-		LastChangeSeen: lastWorktreeChange,
-	}
 	cfg := wait.Config{
 		Name:                  rec.Name,
 		Window:                rec.Window,
@@ -149,13 +136,15 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 		IdleTimeout:           time.Duration(opts.idleSeconds) * time.Second,
 		StallTimeout:          time.Duration(opts.stallSeconds) * time.Second,
 		RexUnreachableTimeout: rexUnreachableTimeout,
-		HasWorktree:           hasWorktree,
 	}
 
+	isRemote := rec.Host != "local"
+	var lastRemotePoll, copyFailingSince time.Time
+	finalCopied := !isRemote
 	for {
 		now := time.Now()
-		if rec.Host != "local" && rec.RemoteReport != "" && !reportNonEmpty(rec.Report) &&
-			(lastRemotePoll.IsZero() || now.Sub(lastRemotePoll) >= remoteReportPoll) {
+		if isRemote && rec.RemoteReport != "" && !reportNonEmpty(rec.Report) &&
+			now.Sub(lastRemotePoll) >= remoteReportPoll {
 			lastRemotePoll = now
 			_, _ = remote.CopyReport(ctx, rec.Host, rec.RemoteReport, rec.Report)
 		}
@@ -168,11 +157,10 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 		}
 		if !obs.ReportPresent {
 			obs.ErrorLine = wait.HarnessErrorLine(rexClient.CaptureTail(ctx, rec.Host, rec.Block, wait.HarnessErrorLines))
-			if hasWorktree && now.Sub(lastStallWalk) >= stallCheckInterval {
-				lastWorktreeChange = wait.LatestWorktreeChange(ctx, rec.CWD)
+			if watchWorktree && now.Sub(lastStallWalk) >= stallCheckInterval {
 				lastStallWalk = now
 				obs.WorktreeChecked = true
-				obs.LastWorktreeChange = lastWorktreeChange
+				obs.LastWorktreeChange = wait.LatestWorktreeChange(ctx, rec.CWD)
 			}
 		} else {
 			obs.InboxComplete = wait.QueryInboxComplete(ctx, rec.Caller, rec.Name, rec.Report)
@@ -181,40 +169,31 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 			}
 		}
 
-		prevState := st
-		dec, nextState := wait.Decide(now, obs, prevState, cfg)
-		copyBlocked := false
-		if !dec.Done {
-			finalCopySince = time.Time{}
-		}
-		if dec.Done && rec.Host != "local" && rec.RemoteReport != "" {
+		var dec wait.Decision
+		dec, st = wait.Decide(now, obs, st, cfg)
+		switch {
+		case !dec.Done:
+			finalCopied, copyFailingSince = !isRemote, time.Time{}
+		case !finalCopied:
+			// The local copy may be partial: fetch the final report, then look again.
 			_, copyErr := remote.CopyReport(ctx, rec.Host, rec.RemoteReport, rec.Report)
-			if copyErr != nil {
-				if finalCopySince.IsZero() {
-					finalCopySince = time.Now()
-				}
-				unreachableSince := finalCopySince
-				if !nextState.RexUnreachableSince.IsZero() && nextState.RexUnreachableSince.Before(unreachableSince) {
-					unreachableSince = nextState.RexUnreachableSince
-				}
-				if rexUnreachableTimeout > 0 && time.Since(unreachableSince) >= rexUnreachableTimeout {
-					return fmt.Errorf("host %s unreachable while copying final report for %s (%s) after %s: %w",
-						rec.Host, rec.Name, rec.Window, rexUnreachableTimeout, copyErr)
-				}
-				copyBlocked = true
-			} else {
-				finalCopySince = time.Time{}
-				if !obs.ReportPresent && reportNonEmpty(rec.Report) {
-					obs.ReportPresent = true
-					dec, nextState = wait.Decide(now, obs, prevState, cfg)
+			if copyErr == nil {
+				finalCopied = true
+				continue
+			}
+			if copyFailingSince.IsZero() {
+				copyFailingSince = now
+				if !st.RexUnreachableSince.IsZero() {
+					copyFailingSince = st.RexUnreachableSince
 				}
 			}
-		}
-		st = nextState
-		if dec.Done && !copyBlocked {
-			if dec.Err != nil {
-				return dec.Err
+			if rexUnreachableTimeout > 0 && now.Sub(copyFailingSince) >= rexUnreachableTimeout {
+				return fmt.Errorf("host %s unreachable while copying final report for %s (%s) after %s: %w",
+					rec.Host, rec.Name, rec.Window, rexUnreachableTimeout, copyErr)
 			}
+		case dec.Err != nil:
+			return dec.Err
+		default:
 			return json.NewEncoder(stdout).Encode(waitResult{
 				Window:      rec.Window,
 				Name:        rec.Name,
@@ -229,6 +208,11 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 			return ctx.Err()
 		}
 	}
+}
+
+func isDir(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
 }
 
 func reportNonEmpty(path string) bool {

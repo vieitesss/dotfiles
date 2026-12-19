@@ -17,7 +17,6 @@ type Config struct {
 	IdleTimeout           time.Duration
 	StallTimeout          time.Duration
 	RexUnreachableTimeout time.Duration
-	HasWorktree           bool
 }
 
 // Observation captures one poll cycle's external readings.
@@ -70,21 +69,15 @@ func Decide(now time.Time, obs Observation, st State, cfg Config) (Decision, Sta
 				Err:  fmt.Errorf("subagent %s (%s) exited without writing report %s", cfg.Name, cfg.Window, cfg.Report),
 			}, next
 		}
-		if cfg.HasWorktree && cfg.StallTimeout > 0 && obs.WorktreeChecked {
+		if obs.WorktreeChecked {
 			if obs.LastWorktreeChange.After(next.LastChangeSeen) {
 				next.LastChangeSeen = obs.LastWorktreeChange
 				next.StallSince = now
-			} else if !next.StallSince.IsZero() && now.Sub(next.StallSince) >= cfg.StallTimeout {
+			} else if now.Sub(next.StallSince) >= cfg.StallTimeout {
 				return Decision{Done: true, Reason: "stalled"}, next
 			}
 		}
-		if rexTimedOut(now, obs.Process, next.RexUnreachableSince, cfg.RexUnreachableTimeout) {
-			return Decision{
-				Done: true,
-				Err:  fmt.Errorf("rex unreachable for %s while waiting on %s (%s)", cfg.RexUnreachableTimeout, cfg.Name, cfg.Window),
-			}, next
-		}
-		return Decision{}, next
+		return rexTimeout(now, next, cfg), next
 	}
 
 	if obs.InboxComplete {
@@ -103,15 +96,15 @@ func Decide(now time.Time, obs Observation, st State, cfg Config) (Decision, Sta
 	} else {
 		next.IdleSince = time.Time{}
 	}
-	if rexTimedOut(now, obs.Process, next.RexUnreachableSince, cfg.RexUnreachableTimeout) {
-		return Decision{
-			Done: true,
-			Err:  fmt.Errorf("rex unreachable for %s while waiting on %s (%s)", cfg.RexUnreachableTimeout, cfg.Name, cfg.Window),
-		}, next
-	}
-	return Decision{}, next
+	return rexTimeout(now, next, cfg), next
 }
 
-func rexTimedOut(now time.Time, status rex.AliveStatus, since time.Time, timeout time.Duration) bool {
-	return status == rex.StatusUnknown && timeout > 0 && !since.IsZero() && now.Sub(since) >= timeout
+func rexTimeout(now time.Time, st State, cfg Config) Decision {
+	if cfg.RexUnreachableTimeout <= 0 || st.RexUnreachableSince.IsZero() || now.Sub(st.RexUnreachableSince) < cfg.RexUnreachableTimeout {
+		return Decision{}
+	}
+	return Decision{
+		Done: true,
+		Err:  fmt.Errorf("rex unreachable for %s while waiting on %s (%s)", cfg.RexUnreachableTimeout, cfg.Name, cfg.Window),
+	}
 }
