@@ -101,6 +101,7 @@ func runFetch(ctx context.Context, errOut io.Writer, args []string) error {
 		result = headCommit
 		privateRef = headFetchRef
 	}
+	diverge := false
 	if info.Tip != "" && info.Head != "" && info.Head != info.Tip {
 		switch {
 		case gitIsAncestor(ctx, rec.Main, info.Tip, info.Head):
@@ -112,11 +113,20 @@ func runFetch(ctx context.Context, errOut io.Writer, args []string) error {
 			result = branchCommit
 			privateRef = branchFetchRef
 		default:
-			return fmt.Errorf("remote worktree HEAD %s and branch %s on %s have diverged; refusing to update local branch %s",
+			diverge = true
+			fmt.Fprintf(errOut, "[subagent] remote worktree HEAD %s and branch %s on %s have diverged; saving HEAD on local branch %s-head\n",
 				info.Head, info.Tip, rec.Host, rec.Name)
 		}
 	}
-	if err := updateLocalBranch(ctx, errOut, rec.Main, rec.Name, privateRef, target, result, rec.Host+"/"+rec.Name); err != nil {
+	if diverge {
+		if err := updateLocalBranch(ctx, errOut, rec.Main, rec.Name, branchFetchRef, info.Tip, branchCommit, rec.Host+"/"+rec.Name); err != nil {
+			return err
+		}
+		headBranch := rec.Name + "-head"
+		if err := updateLocalBranch(ctx, errOut, rec.Main, headBranch, headFetchRef, info.Head, headCommit, rec.Host+"/"+headBranch); err != nil {
+			return err
+		}
+	} else if err := updateLocalBranch(ctx, errOut, rec.Main, rec.Name, privateRef, target, result, rec.Host+"/"+rec.Name); err != nil {
 		return err
 	}
 

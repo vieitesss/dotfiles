@@ -816,6 +816,10 @@ func TestFetchRemoteSubagent(t *testing.T) {
 			t.Fatalf("local %s-head tip = %s, want worktree HEAD %s", rec.Name, got, head)
 		}
 		assertNoPrivateRefs(t, rf)
+		if _, stderr, code := rf.runInDir(rf.workRepo, "", "close", rec.Name); code != 0 {
+			t.Fatalf("close after diverged fetch exit = %d, stderr:\n%s", code, stderr)
+		}
+		rf.assertNoBranchesOrWorktrees(t)
 	})
 
 	t.Run("accepts newer commit when remote branch moves during fetch", func(t *testing.T) {
