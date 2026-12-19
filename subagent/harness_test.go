@@ -445,6 +445,10 @@ case "$sub" in
                     printf 'Error: Rex session not found; window still open\n' >&2
                     exit 1
                 fi
+                if [ -f "$FIXTURE_DIR/rex-close-notfound-$server" ]; then
+                    printf 'Error: window target "%s" not found\n' "${2:-}" >&2
+                    exit 1
+                fi
                 if [ -f "$FIXTURE_DIR/rex-close-error-$server" ]; then
                     printf 'Rex connection reset; window still open\n' >&2
                     exit 1

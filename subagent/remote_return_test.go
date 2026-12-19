@@ -603,6 +603,17 @@ func TestWaitSignalStopsReportCopy(t *testing.T) {
 	}
 }
 
+func failSSHContaining(t *testing.T, rf *remoteFixture, pattern string) {
+	t.Helper()
+	sshPath := filepath.Join(rf.binDir, "ssh")
+	orig, err := os.ReadFile(sshPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeExe(t, sshPath, fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *'%s'*) exit 1 ;; esac\n%s",
+		pattern, strings.TrimPrefix(string(orig), "#!/bin/sh\n")))
+}
+
 func TestFetchSignalStopsReportCopy(t *testing.T) {
 	t.Parallel()
 
@@ -1268,7 +1279,7 @@ func TestCloseRemoteSubagent(t *testing.T) {
 		assertContains(t, stderr, "?? stray.txt")
 		assertContains(t, stderr, "ssh vieitesrpi")
 		assertContains(t, stderr, "reset --hard")
-		assertContains(t, stderr, "clean -fd")
+		assertContains(t, stderr, "clean -ffd")
 		if len(rf.stateFiles()) != 1 {
 			t.Fatalf("dirty close dropped record: %v", rf.stateFiles())
 		}
@@ -1351,6 +1362,96 @@ func TestCloseRemoteSubagent(t *testing.T) {
 		}
 	})
 
+	t.Run("ssh failure checking worktree keeps record", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		rf.failSSHTarget("vieitesrpi")
+
+		_, stderr, code := rf.run("close", rec.Name)
+		if code == 0 {
+			t.Fatalf("expected ssh failure to fail close")
+		}
+		assertContains(t, stderr, "ssh rpi failed while checking")
+		assertContains(t, stderr, "kept record")
+		if len(rf.stateFiles()) != 1 {
+			t.Fatalf("ssh failure dropped record: %v", rf.stateFiles())
+		}
+		if _, err := os.Stat(rf.remoteWorktree(rec.Name)); err != nil {
+			t.Fatalf("ssh failure removed worktree: %v", err)
+		}
+		if out, err := exec.Command("git", "-C", remoteRepoPath(rf), "rev-parse", "--verify", "refs/heads/"+rec.Name).CombinedOutput(); err != nil {
+			t.Fatalf("ssh failure removed branch: %v\n%s", err, out)
+		}
+	})
+
+	t.Run("ssh failure reading uncommitted changes keeps record and worktree", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		failSSHContaining(t, rf, "status --porcelain")
+
+		_, stderr, code := rf.run("close", rec.Name)
+		if code == 0 {
+			t.Fatalf("expected ssh failure on status to fail close")
+		}
+		assertContains(t, stderr, "failed while checking uncommitted changes")
+		assertContains(t, stderr, "kept record")
+		if len(rf.stateFiles()) != 1 {
+			t.Fatalf("ssh failure on status dropped record: %v", rf.stateFiles())
+		}
+		if _, err := os.Stat(rf.remoteWorktree(rec.Name)); err != nil {
+			t.Fatalf("ssh failure on status removed worktree: %v", err)
+		}
+		if out, err := exec.Command("git", "-C", remoteRepoPath(rf), "rev-parse", "--verify", "refs/heads/"+rec.Name).CombinedOutput(); err != nil {
+			t.Fatalf("ssh failure on status removed branch: %v\n%s", err, out)
+		}
+	})
+
+	t.Run("failed worktree removal keeps record and worktree", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		failSSHContaining(t, rf, "worktree remove")
+
+		_, stderr, code := rf.run("close", rec.Name)
+		if code == 0 {
+			t.Fatalf("expected removal failure to fail close")
+		}
+		assertContains(t, stderr, "could not remove remote worktree")
+		assertContains(t, stderr, "kept record")
+		if len(rf.stateFiles()) != 1 {
+			t.Fatalf("removal failure dropped record: %v", rf.stateFiles())
+		}
+		if _, err := os.Stat(rf.remoteWorktree(rec.Name)); err != nil {
+			t.Fatalf("removal failure removed worktree: %v", err)
+		}
+		if out, err := exec.Command("git", "-C", remoteRepoPath(rf), "rev-parse", "--verify", "refs/heads/"+rec.Name).CombinedOutput(); err != nil {
+			t.Fatalf("removal failure removed branch: %v\n%s", err, out)
+		}
+	})
+
+	t.Run("branch already gone removes worktree and record", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		wt := rf.remoteWorktree(rec.Name)
+		gitOutput(t, wt, "checkout", "--detach", "-q")
+		gitOutput(t, remoteRepoPath(rf), "update-ref", "-d", "refs/heads/"+rec.Name)
+
+		_, stderr, code := rf.run("close", rec.Name)
+		if code != 0 {
+			t.Fatalf("close with branch already gone exit=%d stderr:\n%s", code, stderr)
+		}
+		assertContains(t, stderr, "branch "+rec.Name+" was already gone")
+		if len(rf.stateFiles()) != 0 {
+			t.Fatalf("close with branch already gone kept records: %v", rf.stateFiles())
+		}
+		if _, err := os.Stat(wt); !os.IsNotExist(err) {
+			t.Fatalf("close with branch already gone left worktree: %v", err)
+		}
+	})
+
 	t.Run("rex refusal keeps record and removes nothing", func(t *testing.T) {
 		rf := newRemoteFixture(t)
 		launchRemoteForReturn(t, rf, "widget")
@@ -1374,5 +1475,28 @@ func TestCloseRemoteSubagent(t *testing.T) {
 		}
 		assertNotContains(t, rf.readLog("ssh.log"), "worktree remove")
 		rf.setRexCloseMode("rpi", "")
+	})
+
+	t.Run("not-found rex error with exit 1 keeps record", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		rf.setRexCloseMode("rpi", "notfound")
+
+		_, stderr, code := rf.run("close", rec.Name)
+		if code == 0 {
+			t.Fatalf("expected exit-1 not-found refusal to fail close")
+		}
+		assertContains(t, stderr, "could not close window")
+		assertContains(t, stderr, "kept record")
+		if len(rf.stateFiles()) != 1 {
+			t.Fatalf("exit-1 not-found refusal dropped record: %v", rf.stateFiles())
+		}
+		if _, err := os.Stat(rf.remoteWorktree(rec.Name)); err != nil {
+			t.Fatalf("exit-1 not-found refusal removed worktree: %v", err)
+		}
+		if out, err := exec.Command("git", "-C", remoteRepoPath(rf), "rev-parse", "--verify", "refs/heads/"+rec.Name).CombinedOutput(); err != nil {
+			t.Fatalf("exit-1 not-found refusal removed branch: %v\n%s", err, out)
+		}
 	})
 }

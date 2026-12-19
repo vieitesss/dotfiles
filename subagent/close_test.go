@@ -15,7 +15,7 @@ import (
 
 func (f *fixture) setRexCloseMode(server, mode string) {
 	f.t.Helper()
-	for _, m := range []string{"fail", "refusal", "error"} {
+	for _, m := range []string{"fail", "refusal", "notfound", "error"} {
 		_ = os.Remove(filepath.Join(f.root, "rex-close-"+m+"-"+server))
 	}
 	if mode == "" {
@@ -597,6 +597,16 @@ func TestCloseRexRefusalsKeepRecordAndStopNothing(t *testing.T) {
 		t.Fatalf("expected record kept and pid %d alive on non-exit-3 refusal", leaked.pid)
 	}
 
+	f.setRexCloseMode("local", "notfound")
+	_, stderr, code = f.run("close", "win-1")
+	if code == 0 {
+		t.Fatalf("expected non-zero exit when window not found with exit code 1")
+	}
+	assertContains(t, stderr, "could not close")
+	if len(f.stateFiles()) != 1 || !leaked.alive() {
+		t.Fatalf("expected record kept and pid %d alive on exit-1 not-found refusal", leaked.pid)
+	}
+
 	f.setRexCloseMode("local", "")
 	_, stderr, code = f.run("close", "win-1")
 	if code != 0 {
@@ -1026,12 +1036,14 @@ exec /bin/ps "$@"
 		reused := startProcInDir(t, worktree, "bash", "-c", `trap "" INT; echo $$ >"$1"; exec sleep 300`, "_", readyFile)
 		_ = waitForPIDFile(t, readyFile)
 		f.useWindowPID("block-2", reused.pid)
-		installPSReuseStub(t, reused.pid, "ps-count-2", 2)
+		f.setEnv("SUBAGENT_REAP_GRACE_MS", "0")
+		installPSReuseStub(t, reused.pid, "ps-count-2", 3)
 
 		_, stderr, code := f.run("close", "win-2")
 		if code != 0 {
 			t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
 		}
+		assertContains(t, stderr, "start time changed")
 		if !reused.alive() {
 			t.Fatalf("close sent SIGTERM to reused pid %d", reused.pid)
 		}
