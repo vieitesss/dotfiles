@@ -789,7 +789,7 @@ func TestFetchRemoteSubagent(t *testing.T) {
 		}
 	})
 
-	t.Run("refuses diverged remote worktree HEAD and branch", func(t *testing.T) {
+	t.Run("saves diverged remote worktree HEAD on a second local branch", func(t *testing.T) {
 		rf := newRemoteFixture(t)
 		launchRemoteForReturn(t, rf, "widget")
 		rec := rf.onlyRecord()
@@ -804,14 +804,18 @@ func TestFetchRemoteSubagent(t *testing.T) {
 		gitOutput(t, repo, "update-ref", "refs/heads/"+rec.Name, branchTip)
 
 		_, stderr, code := rf.runInDir(rf.workRepo, "", "fetch", rec.Name)
-		if code == 0 {
-			t.Fatalf("expected diverged remote worktree HEAD and branch fetch to fail, HEAD %s branch %s", head, branchTip)
+		if code != 0 {
+			t.Fatalf("fetch diverged HEAD and branch exit = %d, stderr:\n%s", code, stderr)
 		}
 		assertContains(t, stderr, "have diverged")
-		assertContains(t, stderr, "refusing to update local branch "+rec.Name)
-		if out, err := exec.Command("git", "-C", rf.workRepo, "show-ref", "--verify", "--quiet", "refs/heads/"+rec.Name).CombinedOutput(); err == nil {
-			t.Fatalf("diverged fetch unexpectedly created local branch: %s", out)
+		assertContains(t, stderr, "saving HEAD on local branch "+rec.Name+"-head")
+		if got := gitOutput(t, rf.workRepo, "rev-parse", "refs/heads/"+rec.Name); got != branchTip {
+			t.Fatalf("local branch tip = %s, want remote branch tip %s", got, branchTip)
 		}
+		if got := gitOutput(t, rf.workRepo, "rev-parse", "refs/heads/"+rec.Name+"-head"); got != head {
+			t.Fatalf("local %s-head tip = %s, want worktree HEAD %s", rec.Name, got, head)
+		}
+		assertNoPrivateRefs(t, rf)
 	})
 
 	t.Run("accepts newer commit when remote branch moves during fetch", func(t *testing.T) {
