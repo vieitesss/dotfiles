@@ -427,6 +427,15 @@ func openAndRecord(sigCtx context.Context, rexClient *rex.Client, store *state.S
 			keepPrompt = true
 			return "", nil, true, fmt.Errorf("%w (%s)", err, target.KeptPromptNote(promptPath))
 		}
+		exists, queryErr := windowExistsAfterFailure(rexClient, rec.Host, rexSession, rec.Name)
+		if exists || queryErr != nil {
+			keepPrompt = true
+			reason := fmt.Sprintf("cannot confirm with Rex that window %s is closed on %s: %v", rec.Name, rec.Host, queryErr)
+			if exists {
+				reason = fmt.Sprintf("window %s is still open on %s", rec.Name, rec.Host)
+			}
+			return "", nil, true, fmt.Errorf("%w\n%s; %s", err, reason, target.KeptPromptNote(promptPath))
+		}
 		return "", nil, false, err
 	}
 	keepPrompt = true
@@ -437,6 +446,12 @@ func openAndRecord(sigCtx context.Context, rexClient *rex.Client, store *state.S
 	}
 
 	return promptPath, removePrompt, true, nil
+}
+
+func windowExistsAfterFailure(rexClient *rex.Client, host, session, name string) (bool, error) {
+	bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return rexClient.WindowExists(bgCtx, host, session, name)
 }
 
 func confirmStart(ctx context.Context, rexClient *rex.Client, store *state.Store, stderr io.Writer, target remote.Target, rec state.Record, promptPath string, removePrompt func(), timings launchTimings) error {

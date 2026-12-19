@@ -250,6 +250,32 @@ func (c *Client) WindowNew(ctx context.Context, server, session, name, cwd strin
 	return payload.WindowID, payload.BlockIDs[0], nil
 }
 
+// WindowExists asks Rex whether session has a window labelled name.
+// It returns an error when Rex cannot answer.
+func (c *Client) WindowExists(ctx context.Context, server, session, name string) (bool, error) {
+	raw, err := c.run(ctx, server, "window", "ls", "--json", "-s", session)
+	if err != nil {
+		return false, err
+	}
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		return false, nil
+	}
+	var payload struct {
+		Windows []struct {
+			Label string `json:"label"`
+		} `json:"windows"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return false, err
+	}
+	for _, w := range payload.Windows {
+		if w.Label == name {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // CaptureTail returns up to the last n lines of a block's visible text.
 func (c *Client) CaptureTail(ctx context.Context, server, block string, n int) string {
 	raw, err := c.run(ctx, server, "capture", "-b", block, "--trim", "--unwrap")

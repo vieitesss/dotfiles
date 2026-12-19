@@ -409,7 +409,7 @@ func (r *remoteTarget) AfterBriefRead(ctx context.Context, rec state.Record) err
 }
 
 func (r *remoteTarget) KeptPromptNote(promptPath string) string {
-	return fmt.Sprintf("prompt file kept on %s at %s", r.host, promptPath)
+	return fmt.Sprintf("prompt file kept on %s at %s; kept remote worktree %s and branch %s", r.host, promptPath, r.remoteWT, r.branch)
 }
 
 func (r *remoteTarget) Cleanup() {
