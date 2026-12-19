@@ -25,7 +25,7 @@ func runFetch(ctx context.Context, errOut io.Writer, args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	rec, _, ok, err := resolveTarget(state.Open(), args[0])
+	rec, _, ok, err := state.Open().Resolve(args[0])
 	if err != nil {
 		return err
 	}

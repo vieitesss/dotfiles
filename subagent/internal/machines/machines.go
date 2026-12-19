@@ -110,15 +110,6 @@ func Find(hosts []Host, name string) (Host, bool) {
 	return Host{}, false
 }
 
-// Lookup finds a host by name and ensures it has both kind and target set.
-func Lookup(hosts []Host, name string) (Host, bool) {
-	h, ok := Find(hosts, name)
-	if !ok {
-		return Host{}, false
-	}
-	return h, h.Kind != "" && h.Target != ""
-}
-
 func stripComment(line string) string {
 	var inSingle, inDouble, escaped bool
 	for i := 0; i < len(line); i++ {

@@ -130,8 +130,7 @@ func parseRecadoTarget(target string) (host, name string, isRecado bool, ok bool
 
 // Resolve finds the Record and state file path matching target, which may be an
 // exact window ID, a Subagent name, or a recado://HOST/<name> address.
-// sshHostKnown validates non-local hosts in recado:// addresses.
-func (s *Store) Resolve(target string, sshHostKnown func(host string) bool) (Record, string, bool, error) {
+func (s *Store) Resolve(target string) (Record, string, bool, error) {
 	host, name, isRecado, ok := parseRecadoTarget(target)
 	if !ok {
 		return Record{}, "", false, nil
@@ -139,13 +138,7 @@ func (s *Store) Resolve(target string, sshHostKnown func(host string) bool) (Rec
 
 	explicitHost := ""
 	if isRecado {
-		if host == "local" {
-			explicitHost = "local"
-		} else if sshHostKnown != nil && sshHostKnown(host) {
-			explicitHost = host
-		} else {
-			return Record{}, "", false, nil
-		}
+		explicitHost = host
 	} else if rec, found := s.findByWindow(target); found {
 		return rec, filepath.Join(s.windowsDir, windowFileName(target)), true, nil
 	}
