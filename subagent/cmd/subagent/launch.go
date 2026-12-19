@@ -415,6 +415,15 @@ func openAndRecord(sigCtx context.Context, rexClient *rex.Client, store *state.S
 
 	prompt := buildPrompt(*rec, role, skillsText, promptReport, brief)
 
+	agentCmd, err := harness.Command(profile.Harness, role, profile.Model, profile.Effort, rec.CWD)
+	if err != nil {
+		return "", nil, false, err
+	}
+	if err := sigCtx.Err(); err != nil {
+		return "", nil, false, err
+	}
+	fmt.Fprintf(stderr, "[subagent] %s harness %s model %s effort %s\n", rec.Name, profile.Harness, profile.Model, profile.Effort)
+
 	promptPath, removePrompt, err := target.WritePrompt(sigCtx, rec.Name, prompt)
 	if err != nil {
 		return "", nil, false, err
@@ -426,16 +435,7 @@ func openAndRecord(sigCtx context.Context, rexClient *rex.Client, store *state.S
 		}
 	}()
 
-	agentCmd, err := harness.Command(profile.Harness, role, profile.Model, profile.Effort, rec.CWD)
-	if err != nil {
-		return "", nil, false, err
-	}
 	launchCmd := target.ChildCommand(rec.Name, promptPath, rec.Caller, childScript, agentCmd)
-
-	if err := sigCtx.Err(); err != nil {
-		return "", nil, false, err
-	}
-	fmt.Fprintf(stderr, "[subagent] %s harness %s model %s effort %s\n", rec.Name, profile.Harness, profile.Model, profile.Effort)
 	rec.Window, rec.Block, err = rexClient.WindowNew(sigCtx, rec.Host, rexSession, rec.Name, rec.CWD, launchCmd)
 	if err != nil {
 		if errors.Is(err, rex.ErrWindowNewOutput) {
