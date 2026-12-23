@@ -5,7 +5,7 @@ description: "Fold a finished Manager run's briefs and reports into GLOSSARY, AD
 
 # Wrap-up
 
-Run from the root of the main checkout. Stop if `subagent ls` shows an open
+Run from the root of the main checkout. Stop if `recado subagent ls` shows an open
 Subagent whose worktree is in this repo.
 
 1. Read every file under `.agents/`.

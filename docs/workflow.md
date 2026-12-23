@@ -12,7 +12,7 @@ are [ADR 0006](adr/0006-manager-always-delegates.md),
 
 Rounded boxes run in the Manager's own session. Hexagons are Subagents: each
 is a fresh session for one Stage of one Work Item, started by
-`subagent launch --stage <stage>` in a Rex window on the Host Placement chooses.
+`recado subagent launch --stage <stage>` in a Rex window on the Host Placement chooses.
 
 ```mermaid
 flowchart TD
@@ -114,10 +114,10 @@ Defaults the flow leaves implicit:
   Review, Retro) share it.
 - Each Stage's default Model profile (harness, model, and thinking effort for
   builder, writer, or critic) is fixed in the Stage and profile tables of
-  `subagent/internal/catalog/catalog.go`. The Manager keeps those defaults
+  recado's `internal/launch/catalog/catalog.go`. The Manager keeps those defaults
   unless the user explicitly asks to override `--harness`, `--model`, or
   `--effort`.
-- When a Subagent's report is accepted, the Manager runs `subagent fetch NAME`
+- When a Subagent's report is accepted, the Manager runs `recado subagent fetch NAME`
   and merges branch `NAME` if the Subagent was remote, then closes its window.
 - The Manager asks the user instead of looping when a decision belongs to the
   user, when a remaining finding blocks merge after verification, or when
@@ -132,7 +132,7 @@ this repository: they come from the shared checkout at `~/work/prefapp/skills`.
 
 Every Subagent talks only to the Manager; the user talks only to the Manager.
 Sessions hand work over through files: the brief going in on stdin to
-`subagent launch`, the report coming out at
+`recado subagent launch`, the report coming out at
 `.agents/reports/<item>-<stage>[-<axis>].md`, and the diff in the worktree. All messages between the Manager and Subagents
 travel over recado, on this Host or across configured remote Hosts.
 
@@ -147,22 +147,22 @@ sequenceDiagram
 
     U->>M: /manager + goal
     M->>U: restate goal and smallest change
-    M->>B: subagent launch --stage build --item I
+    M->>B: recado subagent launch --stage build --item I
     B-->>M: QUESTION (product or irreversible choice)
     M-->>B: answer (or ask the User first)
     B->>L: write build report (Verdict, Choices made, Pre-existing, Environment problems)
     B-->>M: TASK COMPLETE
     M-->>B: follow-up if Verdict rerun fails or INCONCLUSIVE
     B-->>M: TASK COMPLETE
-    M->>B: subagent fetch NAME + merge (if remote), then subagent close WINDOW
-    M->>R: subagent launch --stage refine (only if Build reshaped an existing module)
+    M->>B: recado subagent fetch NAME + merge (if remote), then recado subagent close WINDOW
+    M->>R: recado subagent launch --stage refine (only if Build reshaped an existing module)
     R->>L: write refine report
     R-->>M: TASK COMPLETE
-    M->>R: subagent fetch NAME + merge (if remote), then subagent close WINDOW
-    M->>V: subagent launch --stage review, one per axis (spec, quality, break)
+    M->>R: recado subagent fetch NAME + merge (if remote), then recado subagent close WINDOW
+    M->>V: recado subagent launch --stage review, one per axis (spec, quality, break)
     V->>L: write findings (break keeps only proven failures)
     V-->>M: TASK COMPLETE
-    M->>V: subagent close WINDOW
+    M->>V: recado subagent close WINDOW
     Note over M: Manager reruns each break command, sends verified findings to a fresh Build, then at most one verification Review
     Note over M: Pre-existing lines become follow-up Work Items, and Manager marks the Work Item done
     M->>U: decision-first report: what waits on user, Work Item Verdicts, calls with pick, evidence, and risk

@@ -10,7 +10,6 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SKILLS_DIR = REPO_ROOT / "agents/skills"
 ALLOWLIST = REPO_ROOT / "scripts/check-skills.allowlist"
-SUBAGENT_DIR = REPO_ROOT / "subagent"
 MANIFESTS = (REPO_ROOT / "MAC.manifest", REPO_ROOT / "LINUX.manifest")
 INSTALLED_ROOTS = (
     "~/.agents/skills",
@@ -175,17 +174,16 @@ def read_allowlist():
 def stage_skill_names():
     try:
         result = subprocess.run(
-            ["go", "run", "./cmd/subagent", "stages"],
-            cwd=SUBAGENT_DIR,
+            ["recado", "subagent", "stages"],
             capture_output=True,
             text=True,
         )
     except OSError as exc:
-        fail("cannot run subagent stages: %s" % exc)
+        fail("cannot run recado subagent stages: %s" % exc)
         return []
     if result.returncode != 0:
         detail = result.stderr.strip() or "exit %d" % result.returncode
-        fail("subagent stages failed: %s" % detail)
+        fail("recado subagent stages failed: %s" % detail)
         return []
     names = []
     for line in result.stdout.splitlines():
@@ -197,7 +195,7 @@ def stage_skill_names():
             if name:
                 names.append(name)
     if not names:
-        fail("subagent stages reported no skills")
+        fail("recado subagent stages reported no skills")
     return names
 
 

@@ -60,14 +60,13 @@ The install script should:
    - `Darwin` means macOS.
    - `Linux` means Linux.
 2. Select the matching manifest automatically.
-3. Build `subagent/bin/subagent` with Go, or warn and skip the build when Go is not installed.
-4. For each manifest entry:
+3. For each manifest entry:
    - resolve the source relative to the repository root
    - expand the destination path
    - create the destination parent directory if needed
    - if the destination already exists as a file, directory, or symlink, warn the user and leave it unchanged
    - create the symlink only when the destination does not already exist
-5. Print clear actions as it runs.
+4. Print clear actions as it runs.
 
 ## Development guidelines
 
@@ -78,7 +77,7 @@ The install script should:
 - When adding new managed configs, add them to the appropriate OS manifest instead of moving them under another directory.
 - When changing skill routing or Manager/Subagent behaviour, first read
   `GLOSSARY.md`, `docs/workflow.md` and `docs/adr/`; the Stage table in
-  `subagent/internal/catalog/catalog.go` is the routing source of truth.
+  recado's `internal/launch/catalog/catalog.go` is the routing source of truth.
 - Run any command that exercises tmux config through `scripts/tmux-sandbox` (`tests/tmux-sandbox.test.sh`), never against the live server.
 - After every push to `main` from the Mac, ssh to the Raspberry Pi `vieitesrpi`
   to update `~/dotfiles`. Check `git status` first, stop on local changes, then

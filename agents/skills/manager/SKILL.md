@@ -18,17 +18,17 @@ failure goes to a Subagent as a Build, with the command and its output.
 
 Each Subagent runs one Stage of one Work Item in its own Rex window, whether
 the Manager or Subagent runs on `pi`, Claude Code, OpenCode, or `agy`. Always
-delegate through `subagent launch` and communicate through `recado` — never
+delegate through `recado subagent launch` and communicate through `recado` — never
 through a harness's built-in subagent, swarm, or messaging tools (such as
 `agy`'s `invoke_subagent`, `swarm`, or `send_message`). The `subagents` skill
-documents the CLI (`subagent stages`, `subagent launch`, `subagent close`) and
+documents the CLI (`recado subagent stages`, `recado subagent launch`, `recado subagent close`) and
 the messages. This skill does not repeat it.
 
 ## Start
 
 1. When resuming, after a compaction, a handoff or a restart, rebuild the
    run's state before any other fetch:
-   - `subagent ls`: each open Subagent's Stage, Work Item and worktree;
+   - `recado subagent ls`: each open Subagent's Stage, Work Item and worktree;
    - `git worktree list` and `git branch --no-merged main`;
    - `recado inbox`;
    - `ls -t .agents/reports/` at the main checkout's root, read with
@@ -44,7 +44,7 @@ the messages. This skill does not repeat it.
 2. Otherwise, in your first message, restate the user's goal and the smallest
    change that meets it, then split the goal into Work Items and size them
    (see Sizing) before any Stage runs.
-3. Run `recado whoami` before the first `subagent launch`. On `agy`, a
+3. Run `recado whoami` before the first `recado subagent launch`. On `agy`, a
    `recado` command run as a tool records the endpoint that reports are
    pushed to; without it, a report sent while you are idle waits unseen.
 
@@ -62,13 +62,13 @@ trigger holds; skip it otherwise.
 | Review   | after Build or Refine, or after Write on executable prose; see Review                      |
 | Retro    | conducting a read-only retrospective of a session, writing one report                      |
 
-`subagent stages` prints each Stage's default harness, model, effort and skills.
+`recado subagent stages` prints each Stage's default harness, model, effort and skills.
 Name the Stage in a brief, never its skills. Keep every Stage on its configured
-`subagent stages` profile unless the user explicitly specifies a harness, model,
+`recado subagent stages` profile unless the user explicitly specifies a harness, model,
 or effort — pass those through with `--harness`, `--model`, and `--effort`, and
 save session-wide overrides to memory. Never swap models on
 your own for rate limits; stagger launches instead. The one exception is a
-Stage's configured fallback in `subagent stages`: the CLI switches to it and
+Stage's configured fallback in `recado subagent stages`: the CLI switches to it and
 prints the switch on the launch line.
 
 Refine is a standalone `zero-tech-debt` cleanup pass on an existing Work Item
@@ -104,7 +104,7 @@ Never write it under `/tmp` or `$TMPDIR`: a restart empties them, and the
 pointers in later briefs then lead nowhere.
 
 ```bash
-subagent launch --stage S [--axis A] --item I --cwd WORKTREE \
+recado subagent launch --stage S [--axis A] --item I --cwd WORKTREE \
   [--harness H] [--model M] [--effort E] < BRIEF_FILE
 ```
 
@@ -136,7 +136,7 @@ Name sketch and screenshot paths in the brief for the Subagent to read, with
 what each shows as text. Load an image yourself only when you must judge it,
 and then once.
 
-Leave out what `subagent launch` already tells every Subagent: tool use, free
+Leave out what `recado subagent launch` already tells every Subagent: tool use, free
 ports, processes and secrets it must not touch, and the non-interactive git
 environment (`GIT_EDITOR=true` and the rest). A rule copied into each brief by
 hand drifts between copies; one the repo enforces needs no brief line at all.
@@ -276,9 +276,9 @@ itself.
   of a follow-up.
 - Fresh Subagents are for each Stage and for each fix round born from Review
   findings (see Review), never for a follow-up on an unaccepted report.
-- On acceptance, once the evidence checks out, run `subagent fetch NAME` and
+- On acceptance, once the evidence checks out, run `recado subagent fetch NAME` and
   merge branch `NAME` into the worktree when the Subagent was remote, then run
-  `subagent close WINDOW` and launch the next Stage.
+  `recado subagent close WINDOW` and launch the next Stage.
 
 ## After friction
 
@@ -318,7 +318,7 @@ Stage's model, goes to memory.
 
 ## Wrap-up
 
-When no Work Item is left and `subagent ls` shows no Subagent of yours, run any
+When no Work Item is left and `recado subagent ls` shows no Subagent of yours, run any
 planned Retro Stage first, then the `wrap-up` skill.
 
 ## Waiting on outside state

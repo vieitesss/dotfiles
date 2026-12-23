@@ -9,12 +9,12 @@ accept its report, then fetch and close it.
 Use `subagent` and `recado` instead of any built-in subagent, swarm, or
 messaging tool such as `agy`'s `invoke_subagent`, `swarm`, or `send_message`.
 Use `rex` only to inspect a window (`rex capture -b BLOCK`) or to close a window
-`subagent ls` marks `untracked` (`rex window close WINDOW`). Add `-S HOST`
+`recado subagent ls` marks `untracked` (`rex window close WINDOW`). Add `-S HOST`
 before the subcommand when the window is on a remote Host.
 
 `subagent` lives in `~/.local/bin`. If it is missing, run `./install.sh subagent`
 in the dotfiles repository, which requires Go. There is no script to call
-instead. Run `subagent --help` for commands and flags, and `subagent stages` for
+instead. Run `recado subagent --help` for commands and flags, and `recado subagent stages` for
 each Stage's skills, profile, and fallback.
 
 ## Harnesses
@@ -32,17 +32,17 @@ outside the sandbox directly rather than retrying after a sandbox denial.
 
 ## Launch
 
-- Create the worktree before calling `subagent launch`, commit any files the
+- Create the worktree before calling `recado subagent launch`, commit any files the
   Subagent needs, and pass the worktree path with `--cwd`. A remote Subagent
   runs in its own worktree on the Host, on a new branch named `NAME` starting
   from the last commit of `--cwd`.
 - An ad-hoc launch without `--stage` uses the `builder` profile.
 - Leave the Stage name out of `--item`. Use `batch`, not `batch-review`.
 - Keep each returned `name`, `window`, and `block`. To run multiple Subagents in
-  parallel, call `subagent launch` once per Subagent with a distinct `--item`.
+  parallel, call `recado subagent launch` once per Subagent with a distinct `--item`.
 - A launch that fails after opening its window leaves the window open. Close it
-  with `subagent close WINDOW`, or `rex [-S HOST] window close WINDOW` when
-  `subagent ls` marks it `untracked`, before you relaunch.
+  with `recado subagent close WINDOW`, or `rex [-S HOST] window close WINDOW` when
+  `recado subagent ls` marks it `untracked`, before you relaunch.
 
 ## Messages
 
@@ -57,7 +57,7 @@ message to its Subagent and task.
 
 Send a follow-up with `recado send NAME "MESSAGE"` for a local Subagent, or
 `recado send recado://HOST/NAME "MESSAGE"` for a remote Subagent. Run
-`subagent ls` to see each Subagent's Host. Each follow-up earns a fresh
+`recado subagent ls` to see each Subagent's Host. Each follow-up earns a fresh
 `TASK COMPLETE`.
 
 ## Waiting
@@ -67,7 +67,7 @@ you and is the only signal to act on. Check `recado inbox` only on session
 start, after compaction, or on a user-initiated turn. Never poll in a loop, and
 never read another Subagent's session status.
 
-Run `subagent wait WINDOW|NAME` as a background command to guard against a
+Run `recado subagent wait WINDOW|NAME` as a background command to guard against a
 Subagent writing its report and going idle without waking you. Its JSON `reason`
 values ask for different actions:
 
@@ -94,33 +94,33 @@ user approval also sits in its window; tell the user to answer it there.
 ## Accept, fetch, and close
 
 Finish a Subagent in this order: accept its report, have it commit any remaining
-work, run `subagent fetch NAME` and merge branch `NAME` for a remote Subagent,
-and then run `subagent close`.
+work, run `recado subagent fetch NAME` and merge branch `NAME` for a remote Subagent,
+and then run `recado subagent close`.
 
-`subagent fetch NAME` creates or fast-forwards local branch `NAME` and copies
+`recado subagent fetch NAME` creates or fast-forwards local branch `NAME` and copies
 the report to the local report path. It does not merge, so merge `NAME` into
 your worktree before the next Stage. If the Subagent left its branch, its other
 commits come back as local branch `NAME-head`.
 
-On a remote Subagent, `subagent close` closes the remote Rex window and removes
+On a remote Subagent, `recado subagent close` closes the remote Rex window and removes
 the remote worktree and branch. It refuses removal when commits are not yet
 fetched, files are uncommitted or untracked, or the branch moved. The window
 still closes on refusal, and the error prints how to keep the work and how to
 delete it. Read the listed files before you run a command that deletes them,
-then run `subagent close` again.
+then run `recado subagent close` again.
 
 ## Open Subagents and placement
 
-Run `subagent ls` to see open Subagents across every Manager and Host. Never
+Run `recado subagent ls` to see open Subagents across every Manager and Host. Never
 count `recado agents` output, because it lists agents from other projects too.
 
-When no Host can take another Subagent, `subagent launch` prints the `wait`
-reason from `subagent place`, exits non-zero, and opens no window. Treat that
+When no Host can take another Subagent, `recado subagent launch` prints the `wait`
+reason from `recado subagent place`, exits non-zero, and opens no window. Treat that
 refusal like a Subagent still running. End your turn and launch again once a
 place frees. When none of the open Subagents is yours, nothing of yours will
 wake you, so start one background command that exits when a place frees, then
 end your turn:
 
 ```sh
-until subagent place >/dev/null; do sleep 30; done
+until recado subagent place >/dev/null; do sleep 30; done
 ```

@@ -157,53 +157,6 @@ configure_git_hooks() {
     return 0
 }
 
-covers_subagent() {
-    [ -z "$requested_apps" ] && return 0
-
-    case " $requested_apps " in
-        *" subagent "*) return 0 ;;
-    esac
-    return 1
-}
-
-build_subagent() {
-    [ -f "$repo_root/subagent/go.mod" ] || return 0
-
-    if ! command -v go >/dev/null 2>&1; then
-        echo "WARN: go not found; skipping subagent build" >&2
-        return 0
-    fi
-
-    module_dir=$(CDPATH='' cd "$repo_root/subagent" && pwd -P) || {
-        echo "WARN: failed to build subagent: cannot enter $repo_root/subagent" >&2
-        return 0
-    }
-    bin_dir="$module_dir/bin"
-    if ! mkdir -p "$bin_dir"; then
-        echo "WARN: failed to build subagent: cannot create $bin_dir" >&2
-        return 0
-    fi
-
-    tmp_binary=$(mktemp "$bin_dir/.subagent.XXXXXX") || {
-        echo "WARN: failed to build subagent: cannot create temporary file in $bin_dir" >&2
-        return 0
-    }
-    rm -f "$tmp_binary"
-
-    if (cd "$module_dir" && go build -o "$tmp_binary" ./cmd/subagent); then
-        if mv -f "$tmp_binary" "$bin_dir/subagent"; then
-            echo "BUILD: subagent/bin/subagent"
-        else
-            rm -f "$tmp_binary"
-            echo "WARN: failed to build subagent: cannot install $bin_dir/subagent" >&2
-        fi
-    else
-        rm -f "$tmp_binary"
-        echo "WARN: failed to build subagent" >&2
-    fi
-    return 0
-}
-
 install_entry() {
     source_path=$1
     dest_path=$2
@@ -245,10 +198,6 @@ else
     echo "Installing all applications"
 fi
 echo
-
-if covers_subagent; then
-    build_subagent
-fi
 
 while IFS= read -r raw_line || [ -n "$raw_line" ]; do
     line=$(trim "$raw_line")
