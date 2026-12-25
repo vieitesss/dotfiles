@@ -83,6 +83,26 @@
           }
         ]
       }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "recado hook claude turn-end"
+          }
+        ]
+      }
+    ],
+    "Interrupt": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "recado hook claude turn-end"
+          }
+        ]
+      }
     ]
   },
   "enableArtifact": false,
