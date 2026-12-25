@@ -116,17 +116,49 @@
   },
   "modelSettings": {
     "claude-opus-5-5": {
-      "effortLevel": "medium"
+      "effortLevel": "medium",
+      "autoCompactWindow": "auto"
     },
     "claude-sonnet-5-5": {
-      "effortLevel": "high"
+      "effortLevel": "high",
+      "autoCompactWindow": "auto"
     },
     "claude-fable-5-2": {
-      "effortLevel": "low"
+      "effortLevel": "low",
+      "autoCompactWindow": "auto"
+    },
+    "claude-opus-5-6": {
+      "autoCompactWindow": "auto"
+    },
+    "claude-sonnet-5-6": {
+      "effortLevel": "high",
+      "autoCompactWindow": "auto"
+    },
+    "claude-haiku-5-5": {
+      "autoCompactWindow": "auto"
+    },
+    "claude-fable-5-1": {
+      "autoCompactWindow": "auto"
+    },
+    "claude-sonnet-5": {
+      "autoCompactWindow": "auto"
+    },
+    "claude-opus-5": {
+      "autoCompactWindow": "auto"
+    },
+    "claude-fable-5": {
+      "autoCompactWindow": "auto"
+    },
+    "claude-opus-4-8": {
+      "autoCompactWindow": "auto"
+    },
+    "claude-opus-4-7": {
+      "autoCompactWindow": "auto"
     }
   },
   "autoCompactWindow": 185000,
   "advisorModel": "fable",
+  "autoMemoryEnabled": false,
   "theme": "auto",
   "autoMode": {
     "environment": [
