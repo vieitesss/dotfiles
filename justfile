@@ -15,6 +15,7 @@ check:
     ./tests/system-appearance.test.sh
     ./tests/doctor.test.sh
     ./tests/rex-db.test.sh
+    node --test tests/bounded-reads.test.mjs
     node --test tests/hide-thinking-label.test.mjs
     node --test tests/program-resume.test.mjs
     ./tests/program-resume-report.test.sh
