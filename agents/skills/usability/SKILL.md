@@ -25,7 +25,7 @@ Pick the journeys: the ones the user named, or the most frequent user goals from
 
 ## 2. Walk cold
 
-Run each journey as a **cognitive walkthrough** by a **cold walker**: a fresh Subagent (`subagents` skill, ad-hoc, `--cwd` a scratch directory outside the repo) that knows only its brief. The brief carries the persona, goal, start state, the verify skill's Drive commands for raw input (click by role and name, type, key, screenshot, snapshot), and the evidence directory.
+Run each journey as a **cognitive walkthrough** by a **cold walker**: a fresh Subagent (see `recado skill subagents`, ad-hoc, `--cwd` a scratch directory outside the repo) that knows only its brief. The brief carries the persona, goal, start state, the verify skill's Drive commands for raw input (click by role and name, type, key, screenshot, snapshot), and the evidence directory.
 
 The walker pursues the goal from what the screen shows. At every step it records:
 

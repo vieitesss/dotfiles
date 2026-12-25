@@ -20,9 +20,14 @@ Each Subagent runs one Stage of one Work Item in its own Rex window, whether
 the Manager or Subagent runs on `pi`, Claude Code, OpenCode, or `agy`. Always
 delegate through `recado subagent launch` and communicate through `recado` — never
 through a harness's built-in subagent, swarm, or messaging tools (such as
-`agy`'s `invoke_subagent`, `swarm`, or `send_message`). The `subagents` skill
-documents the CLI (`recado subagent stages`, `recado subagent launch`, `recado subagent close`) and
-the messages. This skill does not repeat it.
+`agy`'s `invoke_subagent`, `swarm`, or `send_message`). Run
+`recado skill subagents` before the first launch. It documents the CLI
+(`recado subagent stages`, `recado subagent launch`, `recado subagent close`)
+and the messages. This skill does not repeat it.
+
+On a sandboxed harness such as `agy`, commands such as `recado`, `gh`, and
+sibling-worktree commands reach outside the workspace. Run them outside the
+sandbox directly instead of retrying after a denial.
 
 ## Start
 
@@ -67,7 +72,8 @@ trigger holds; skip it otherwise.
 Name the Stage in a brief, never its skills. Keep every Stage on its configured
 `recado subagent stages` profile unless the user explicitly specifies a harness, model,
 or effort — pass those through with `--harness`, `--model`, and `--effort`, and
-save session-wide overrides to memory. Never swap models on
+save session-wide overrides to memory. `opencode` ignores `--effort`, so set
+effort in `--model` as `<provider>/<model>#variant`. Never swap models on
 your own for rate limits; stagger launches instead. The one exception is a
 Stage's configured fallback in `recado subagent stages`: the CLI switches to it and
 prints the switch on the launch line.
@@ -168,8 +174,8 @@ conflict), or predict overlap from the files the briefs name when a branch has
 no commits yet. Run overlapping items in series. At most one Subagent edits a worktree at
 a time; read-only Stages (Research, Review, Retro) may share one. Run at most
 two concurrent builds per provider, or stagger launches, to avoid rate limits.
-Launch places each Subagent on a Host by measured load (see `subagents`);
-never track open Subagents by hand or by chat.
+Launch places each Subagent on a Host by measured load (see
+`recado skill subagents`); never track open Subagents by hand or by chat.
 Create each worktree before you launch into it, and pass its path as `--cwd`.
 
 Merge a branch into main yourself once its Work Item's Review loop is clean.
@@ -253,7 +259,7 @@ itself.
 ## Accepting returned work
 
 - A Question, or a message proposing an approach, is a decision. Answer it
-  (`recado reply`, see `subagents`), or ask the user and record their answer
+  (`recado reply`, see `recado skill subagents`), or ask the user and record their answer
   as in Domain model. Reversible implementation choices belong in the report's
   "Choices made" section for review, not as Questions.
 - On TASK COMPLETE, `head -n 12 REPORT` is the whole read. Every Stage report
@@ -280,7 +286,7 @@ itself.
   carry each line into After friction. An environment problem never blocks
   acceptance: it is evidence about the setup, not about the diff.
 - Before acceptance, a failed spot-check or a missing piece goes as a follow-up
-  to the same Subagent (`recado send NAME`, see `subagents`). It answers with a
+  to the same Subagent (`recado send NAME`, see `recado skill subagents`). It answers with a
   fresh TASK COMPLETE, read again as above.
 - A report that mentions compaction, or that dropped part of the brief, means
   the Work Item was too big. Split what is left across fresh Subagents instead
