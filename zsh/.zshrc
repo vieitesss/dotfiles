@@ -285,8 +285,7 @@ fi
 if [[ $IS_DARWIN -eq 1 ]]; then
     add-to-path "GOPATH" "$HOME/go/bin"
 else
-    add-to-path "GOPATH" "/usr/local/go/bin"
-    path=("$GOPATH/bin" $path)
+    [[ -d /usr/local/go/bin ]] && path=(/usr/local/go/bin $path)
 fi
 
 # Ladybird ships its `ladybird` CLI inside the app bundle.
