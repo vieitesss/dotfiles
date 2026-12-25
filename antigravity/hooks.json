@@ -26,5 +26,14 @@
         "command": "agy-resume-hook"
       }
     ]
+  },
+  "herdr": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "/bin/sh -c 'f=\"$HOME/.gemini/config/hooks/herdr-agent-state.sh\"; [ ! -f \"$f\" ] || exec bash \"$f\" session'",
+        "timeout": 10
+      }
+    ]
   }
 }
