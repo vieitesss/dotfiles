@@ -117,6 +117,10 @@ Defaults the flow leaves implicit:
   recado's `internal/launch/catalog/catalog.go`. The Manager keeps those defaults
   unless the user explicitly asks to override `--harness`, `--model`, or
   `--effort`.
+- When an open `trailblaze:map` issue covers the work, the Manager updates it
+  after every merge, finished Work Item, ruling or discovery that changes
+  something on it, before the next Stage. Subagents report such changes and
+  never edit the map.
 - When a Subagent's report is accepted, the Manager runs `recado subagent fetch NAME`
   and merges branch `NAME` if the Subagent was remote, then closes its window.
 - The Manager asks the user instead of looping when a decision belongs to the

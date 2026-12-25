@@ -13,7 +13,7 @@ You always delegate implementation. A Subagent makes every edit, even a
 one-line fix. You may read files, run tests and lint, and merge finished
 branches. You edit only `GLOSSARY.md`, `docs/adr/` and `CODING_STANDARDS.md`,
 through `domain-modeling` (see Domain model), and brief files, which are
-session files outside git. You never debug either: a failing gate or an unexplained
+session files outside git, and the map issue (see Map). You never debug either: a failing gate or an unexplained
 failure goes to a Subagent as a Build, with the command and its output.
 
 Each Subagent runs one Stage of one Work Item in its own Rex window, whether
@@ -44,7 +44,8 @@ the messages. This skill does not repeat it.
 2. Otherwise, in your first message, restate the user's goal and the smallest
    change that meets it, then split the goal into Work Items and size them
    (see Sizing) before any Stage runs.
-3. Run `recado whoami` before the first `recado subagent launch`. On `agy`, a
+3. Look for a map (see Map).
+4. Run `recado whoami` before the first `recado subagent launch`. On `agy`, a
    `recado` command run as a tool records the endpoint that reports are
    pushed to; without it, a report sent while you are idle waits unseen.
 
@@ -326,7 +327,35 @@ ADR test to `docs/adr/`, a rule a reviewer can check in a diff to
 them goes in the issue or PR it governs; a session setting, such as a
 Stage's model, goes to memory.
 
+## Map
+
+A `trailblaze` map is an issue showing a project's elements, their status and
+what comes next. At the start, resumed runs included, list the open issues
+labelled `trailblaze:map`, on the tracker `../trailblaze/ISSUE_TRACKER.md`
+names when that file exists, otherwise with
+`gh issue list --label trailblaze:map`. When one covers this work, read it and
+**The map** in `../trailblaze/SKILL.md`, whether or not the run came from
+`/trailblaze`. With no such map, skip this section.
+
+You keep that map current yourself, following **Keeping it current** and
+**Editing it** there. Update it before you launch the next Stage whenever:
+
+- you merge a Work Item into main, or revert one;
+- a Work Item finishes, with or without code;
+- the user rules on something, or you answer a Question that settles or
+  reverses a decision;
+- a report's summary, "Choices made" or "Pre-existing", or a Review finding,
+  shows that an element, a relation or a status on the map is no longer true.
+
+In a `/trailblaze` session the item moves to **Done** when the user accepts it;
+its elements change status at the merge. Name the map's elements in each brief,
+and ask for any the work added, renamed, dropped or found different to be listed
+under "Choices made".
+
 ## Wrap-up
+
+When a map covers this work, first compare it with everything merged and decided
+in the run, and fix what is out of date.
 
 When no Work Item is left and `recado subagent ls` shows no Subagent of yours, run any
 planned Retro Stage first, then the `wrap-up` skill.
@@ -348,7 +377,8 @@ decision-first:
 2. List one line per Work Item with what changed and its `Verdict`.
 3. List every call waiting on the user with your pick, the evidence, and the
    risk.
-4. List branches not yet merged into main and what each waits on, or "none"
+4. When a map covers this work, link it and say what changed on it.
+5. List branches not yet merged into main and what each waits on, or "none"
    when all are merged, plus skipped Stages and why, and any uncommitted work.
-5. When Review skipped the surface drive for want of a verification skill, end
+6. When Review skipped the surface drive for want of a verification skill, end
    with one line suggesting `/create-verification-skill`.
