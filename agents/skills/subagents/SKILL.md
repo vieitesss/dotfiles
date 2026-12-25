@@ -36,6 +36,8 @@ outside the sandbox directly rather than retrying after a sandbox denial.
   Subagent needs, and pass the worktree path with `--cwd`. A remote Subagent
   runs in its own worktree on the Host, on a new branch named `NAME` starting
   from the last commit of `--cwd`.
+- Pass `--file PATH` for each file outside the repo's commits that the brief
+  cites, such as an earlier report. A remote Subagent can't open it otherwise.
 - An ad-hoc launch without `--stage` uses the `builder` profile.
 - Leave the Stage name out of `--item`. Use `batch`, not `batch-review`.
 - Keep each returned `name`, `window`, and `block`. To run multiple Subagents in

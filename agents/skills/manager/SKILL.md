@@ -145,7 +145,9 @@ Never put the new report path in the brief; launch adds it. Point Write briefs
 for human-facing docs, such as READMEs and PR bodies, at the `technical-writing`
 skill. Stages hand over through files: point the next brief at earlier reports
 using **absolute paths** (worktrees have no `.agents/reports/` directory), the
-diff base, and the worktree.
+diff base, and the worktree. Pass `--file PATH` for each file outside the repo's
+commits that the brief cites, such as an earlier report. A remote Subagent can't
+open it otherwise.
 
 ## Parallel Work Items
 
