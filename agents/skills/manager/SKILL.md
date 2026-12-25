@@ -90,9 +90,17 @@ temporary directory.
 ## Sizing a Work Item
 
 A Subagent that compacts has lost part of its brief. Size every Stage to
-finish in one context window: one module, or three to five related fixes, with
-a brief under about 60 lines. Split anything larger into Work Items before you
-launch. Work Items that share a worktree run in
+finish in one context window. Judge size by the code it must read and change;
+a short brief can still name too much. One Build takes one of:
+
+- **a refactor** that prepares the ground and keeps behaviour;
+- **one new behaviour**, with its tests, wired into the first place that uses
+  it: a screen, an endpoint, a command, a job;
+- **the remaining places**, wired to a behaviour that already works;
+- **three to five related fixes.**
+
+A brief that needs two of these, or runs past about 60 lines, is two Work
+Items: split it before you launch. Work Items that share a worktree run in
 series.
 
 ## Briefs
