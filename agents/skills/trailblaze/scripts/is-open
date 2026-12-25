@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Exit 0 when a page is already open in a Firefox-based browser, else 1.
+
+Usage: is-open PAGE
+
+A file:// page can't report that it is open, so read the tab list the browser
+saves to disk. The browser saves it late, up to an hour late when idle, so
+PAGE.opened, which draw-map touches on opening, counts until the next save.
+"""
+import json
+import os
+import sys
+from pathlib import Path
+
+PROFILES = (
+    ".config/zen/*",
+    ".zen/*",
+    ".mozilla/firefox/*",
+    ".config/mozilla/firefox/*",
+    "Library/Application Support/zen/Profiles/*",
+    "Library/Application Support/Firefox/Profiles/*",
+)
+
+
+def unlz4(data):
+    """Decompress one LZ4 block; Python ships no LZ4 module."""
+    out = bytearray()
+    i = 0
+
+    def length(n):
+        nonlocal i
+        if n == 15:
+            while True:
+                byte = data[i]
+                i += 1
+                n += byte
+                if byte != 255:
+                    break
+        return n
+
+    while i < len(data):
+        token = data[i]
+        i += 1
+        n = length(token >> 4)
+        out += data[i:i + n]
+        i += n
+        if i >= len(data):
+            break
+        offset = data[i] | data[i + 1] << 8
+        i += 2
+        for _ in range(length(token & 15) + 4):
+            out.append(out[-offset])
+    return bytes(out)
+
+
+def running(profile):
+    """On Linux, "lock" links to host:+pid. Elsewhere, assume it is running."""
+    try:
+        os.kill(int(os.readlink(profile / "lock").rpartition("+")[2]), 0)
+    except ProcessLookupError:
+        return False
+    except (OSError, ValueError):
+        pass
+    return True
+
+
+def has_tab(session, url):
+    # Skip the 8-byte magic and the 4-byte size.
+    state = json.loads(unlz4(session.read_bytes()[12:]))
+    for window in state["windows"]:
+        for tab in window["tabs"]:
+            if tab.get("entries"):
+                current = tab["entries"][tab.get("index", 1) - 1]["url"]
+                if current.partition("#")[0] == url:
+                    return True
+    return False
+
+
+def main():
+    page = Path(sys.argv[1]).absolute()
+    marker = Path(f"{page}.opened")
+    opened = marker.stat().st_mtime if marker.exists() else 0
+    for pattern in PROFILES:
+        # The browser removes this file when it quits cleanly.
+        for session in Path.home().glob(f"{pattern}/sessionstore-backups/recovery.jsonlz4"):
+            try:
+                if not running(session.parent.parent):
+                    continue
+                if opened > session.stat().st_mtime or has_tab(session, page.as_uri()):
+                    return 0
+            except (OSError, ValueError, LookupError, TypeError):
+                continue  # Unreadable: opening a second tab beats opening none.
+    return 1
+
+
+if len(sys.argv) != 2:
+    sys.exit(__doc__)
+sys.exit(main())

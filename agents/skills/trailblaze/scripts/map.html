@@ -1,0 +1,618 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Trail map</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#f4f1ea, #171a18); --card: light-dark(#fffdf8, #222724); --dot: light-dark(#dcd8cd, #2a302c);
+    --ink: light-dark(#26302b, #e6e9e4); --soft: light-dark(#666f68, #98a29b);
+    --line: light-dark(#c4c3b8, #434b46);
+    --existing: light-dark(#59615b, #a3aca6); --built: light-dark(#2f7d4f, #62bd86);
+    --planned: light-dark(#2c69a8, #74aee8); --open: light-dark(#a86400, #f0b04f); --fog: light-dark(#8d938e, #7b857e);
+  }
+  * { box-sizing: border-box }
+  body { margin: 0; height: 100vh; overflow: hidden; background: var(--bg); color: var(--ink); font: 14px/1.4 system-ui, sans-serif }
+  .existing { --c: var(--existing) } .built { --c: var(--built) } .planned { --c: var(--planned) }
+  .open { --c: var(--open) } .fog { --c: var(--fog) }
+  button { font: inherit; color: inherit; cursor: pointer }
+  a { color: inherit }
+  header { position: fixed; inset: 0 0 auto; z-index: 100; padding: 12px 24px; background: var(--bg); border-bottom: 1px solid var(--line) }
+  #top { display: flex; gap: 20px; align-items: baseline; white-space: nowrap }
+  #slices { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; color: var(--soft); font-size: 13px }
+  #slices button { background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 16px; padding: 4px 12px }
+  #slices button[aria-pressed=true] { background: var(--open); color: var(--bg); border-color: var(--open) }
+  h1, #destination { overflow: hidden; text-overflow: ellipsis }
+  h1 { font-size: 20px; margin: 0; flex: 0 0 auto; max-width: 45% }
+  #destination { color: var(--soft); flex: 0 1 auto; min-width: 0 }
+  #more { background: none; border: 0; padding: 0; text-decoration: underline }
+  #more, #back { flex: none }
+  #controls { position: fixed; left: 24px; bottom: 20px; z-index: 100; display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center;
+    padding: 9px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; font-size: 13px }
+  #controls button { background: none; border: 0; padding: 2px 4px; text-decoration: underline }
+  .key::before { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--c); margin-right: 6px }
+  #canvas { position: absolute; inset: 0; overflow: hidden; cursor: grab; touch-action: none;
+    background: radial-gradient(var(--dot) 1.2px, transparent 1.2px) 0 0 / 24px 24px }
+  #canvas.panning { cursor: grabbing }
+  #world { position: absolute; transform-origin: 0 0 }
+  svg { position: absolute; z-index: 50; overflow: visible; width: 1px; height: 1px; pointer-events: none }
+  path { fill: none; stroke: var(--soft); stroke-width: 1.8 }
+  path.future { stroke-dasharray: 7 6 }
+  marker path { fill: var(--soft); stroke: none }
+  text { font-size: 12px; fill: var(--soft); text-anchor: middle; dominant-baseline: middle;
+    paint-order: stroke; stroke: var(--bg); stroke-width: 7px; stroke-linejoin: round }
+  .card { position: absolute; z-index: 60; width: 210px; padding: 11px 14px; text-align: left; background: var(--card);
+    border: 1.5px solid var(--c); border-radius: 10px; touch-action: none; user-select: none }
+  .card b { display: block; font-size: 15px }
+  .card.built, .card.existing { border-width: 2px }
+  .card.planned, .card.open { border-style: dashed }
+  .card.fog { border-style: dotted; background: none; color: var(--soft) }
+  /* The shape says what kind of element it is. A box holds its parts. */
+  .card.screen { padding-top: 32px }
+  .card.screen::before { content: "● ● ●"; position: absolute; inset: 0 0 auto; padding: 5px 10px; font-size: 8px; letter-spacing: 1px; color: var(--c); border-bottom: 1px solid }
+  .card.worker { border-radius: 28px; padding: 12px 22px }
+  .card.store { padding: 40px 16px 20px; border-radius: 50% / 16px }
+  .card.store::before { content: ""; position: absolute; inset: -2px -2px auto; height: 32px; border: inherit; border-radius: 50%;
+    background: color-mix(in srgb, var(--c) 14%, var(--card)) }
+  .card.system { border-radius: 3px; border-bottom: 6px solid var(--c) }
+  .card.box { padding: 12px 20px; background: color-mix(in srgb, var(--c) 10%, var(--card)); border-width: 2px;
+    display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start }
+  .card.box::before { content: none } .card.box.store { border-radius: 16px }
+  .card.box b { font-size: 21px }
+  .card.selected { box-shadow: 0 0 0 4px color-mix(in srgb, var(--c) 30%, transparent) }
+  .card small { display: block; margin-top: 4px; font-size: 12.5px; color: var(--soft) }
+  .card .asks { color: var(--open) }
+  .status { font-size: 12px; color: var(--c) }
+  .today .future { opacity: .13 }
+  .looking svg > :is(path, text) { opacity: .1 } .looking svg > .lit { opacity: 1 }
+  .looking .card:not(.near) { opacity: .3 }
+  .picked svg > :is(path, text) { opacity: .08 } .picked svg > .on { opacity: 1 }
+  .picked svg > path.on { stroke: var(--open); stroke-width: 2.6 }
+  .picked .card:not(.on) { opacity: .22 } .picked .card.on { --c: var(--open) }
+  .row { position: absolute; border-radius: 14px; padding: 14px 18px; font-size: 12.5px; color: var(--soft) }
+  .row.shaded { background: color-mix(in srgb, var(--ink) 6%, transparent) }
+  .row b, .row span { display: block; width: 130px } .row b { font-size: 16px; color: var(--ink) }
+  #panel { position: fixed; z-index: 101; top: 0; right: 0; bottom: 0; width: min(340px, 90vw); overflow: auto; padding: 22px;
+    background: var(--card); border-left: 1px solid var(--line) }
+  #panel h2 { margin: 0 40px 4px 0; font-size: 18px } #panel h3 { margin: 20px 0 4px; font-size: 14px }
+  #panel ul { margin: 0; padding-left: 18px } #panel li { margin: 5px 0 }
+  #close { position: absolute; right: 16px; top: 18px; background: none; border: 0; text-decoration: underline }
+  #warning { position: fixed; z-index: 100; right: 24px; bottom: 24px; color: var(--open) }
+  [hidden] { display: none !important }
+</style>
+<div id="canvas"><div id="world"></div></div>
+<header><div id="top"><h1 id="title"></h1><span id="destination"></span><button id="more">Read more</button><a id="back" href="#" hidden>Back to the main map</a></div><div id="slices"></div></header>
+<div id="controls">
+  <span class="key existing">Already there</span><span class="key built">Built</span><span class="key planned">To build</span><span class="key open">Undecided</span><span class="key fog">Fog</span>
+  <label><input type="checkbox" id="today"> Only what exists today</label>
+  <button id="fit">Fit</button><button id="reset">Reset layout</button>
+</div>
+<aside id="panel" hidden></aside>
+<div id="warning"></div>
+<script type="application/json" id="data">[
+@MAPS@
+]</script>
+<script>
+const maps = JSON.parse(document.getElementById("data").textContent);
+const $ = id => document.getElementById(id);
+const STATUS = { "⚫": "existing", "🟢": "built", "🔵": "planned", "🟡": "open", "⚪": "fog" };
+const NAMES = { existing: "Already there", built: "Built", planned: "To build", open: "Undecided", fog: "Fog" };
+const ROWS = {
+  screen: ["You see", "Screens"], worker: ["Works by itself", "Logic, services and jobs"], store: ["Remembers", "Files and data"],
+  system: ["Provided", "Systems outside this work"], none: ["Not placed yet", "No kind yet"],
+};
+const W = 210, PAD = 20, ROW_GAP = 14;
+const isReal = n => n.status === "existing" || n.status === "built";
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text) e.textContent = text;
+  return e;
+}
+function svgEl(tag, attrs) {
+  const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  return e;
+}
+
+// ---- Read the issue body ----
+
+function section(body, name) {
+  const out = [];
+  let inside = false;
+  for (const line of body.split(/\r?\n/)) {
+    if (/^## /.test(line)) inside = line.slice(3).trim() === name;
+    else if (inside) out.push(line);
+  }
+  return out;
+}
+
+// An element and everything it is inside of.
+const owners = n => n ? [n, ...owners(n.parent)] : [];
+
+function parse(map) {
+  const nodes = [], links = [], unknown = [];
+  let node;
+  for (const line of section(map.body, "Elements")) {
+    let m;
+    if ((m = line.match(/^- (⚫|🟢|🔵|🟡|⚪)\s*(.*)/u))) {
+      let rest = m[2];
+      const ref = rest.match(/→ #?([\w-]+)\s*$/);
+      if (ref) rest = rest.slice(0, ref.index).trim();
+      const named = rest.match(/^\*\*(.+?)\*\*\s*(?:\(((?:screen|worker|store|system|changes)(?:, *(?:screen|worker|store|system|changes))*)\))?:?\s*(.*)$/);
+      const tags = named?.[2]?.split(/, */) ?? [];
+      node = { name: named ? named[1] : rest, kind: tags.find(t => t in ROWS) ?? "none", changes: tags.includes("changes"), about: named?.[3] ?? "",
+        status: STATUS[m[1]], ref: ref?.[1], questions: [], decisions: [], parts: [], parent: null };
+      nodes.push(node);
+    } else if (node && (m = line.match(/^\s+- 🟡\s*(.*)/u))) node.questions.push(m[1]);
+    else if (node && (m = line.match(/^\s+- (.+?) → \*\*(.+?)\*\*/))) links.push({ from: node, verb: m[1], to: m[2] });
+  }
+  const byName = new Map(nodes.map(n => [n.name, n]));
+  for (const line of section(map.body, "Decisions")) {
+    const m = line.match(/^- \*\*(.+?)\*\*:?\s*(.*)/);
+    if (!m) continue;
+    if (byName.has(m[1])) byName.get(m[1]).decisions.push(m[2]); else unknown.push(m[1]);
+  }
+  const merged = new Map();
+  for (const l of links) {
+    const to = byName.get(l.to);
+    if (!to) { unknown.push(l.to); continue; }
+    if (to === l.from) continue;
+    // A part goes inside its owner, when both belong in the same row.
+    if (l.verb === "part of" && !l.from.parent && to.kind === l.from.kind && !owners(to).includes(l.from)) {
+      l.from.parent = to;
+      to.parts.push(l.from);
+      continue;
+    }
+    const key = l.from.name + "\n" + to.name;
+    if (merged.has(key)) merged.get(key).verb += ", " + l.verb;
+    else merged.set(key, { from: l.from, to, verb: l.verb });
+  }
+  const slices = [];
+  for (const part of ["Next", "Done"]) {
+    let item;
+    for (const line of section(map.body, part)) {
+      const touches = line.match(/^\s+- touches: (.*)/);
+      if (/^- /.test(line)) item = line.slice(2).replace(/^#\d+ /, "").split(": ")[0];
+      else if (touches && item) {
+        const names = [...touches[1].matchAll(/\*\*(.+?)\*\*/g)].map(m => m[1]);
+        unknown.push(...names.filter(n => !byName.has(n)));
+        slices.push({ name: item, done: part === "Done", nodes: new Set(names.flatMap(n => byName.has(n) ? owners(byName.get(n)) : [])) });
+      }
+    }
+  }
+  const all = [...merged.values()];
+  // Being inside already shows how a part and its owner relate.
+  const drawn = all.filter(l => !owners(l.from).includes(l.to) && !owners(l.to).includes(l.from));
+  return { nodes, links: all, drawn, slices, unknown };
+}
+
+// ---- Lay the elements out: a row for each kind, parts inside their owner ----
+
+// Break a relation's words into short lines, so its label fits on a short arrow.
+function wrap(text) {
+  const out = [""];
+  for (const w of text.split(" ")) (out.at(-1) + " " + w).trim().length > 15 && out.at(-1) ? out.push(w) : out[out.length - 1] = (out.at(-1) + " " + w).trim();
+  return out;
+}
+
+// Where a straight arrow leaves one card and reaches another: facing sides, as close as possible.
+function ends(a, b) {
+  const axis = (p, ps, q, qs) => {
+    const lo = Math.max(p, q), hi = Math.min(p + ps, q + qs);
+    if (hi - lo > 24) return [(lo + hi) / 2, (lo + hi) / 2, true];
+    const inset = Math.min(18, ps / 2, qs / 2);
+    return p < q ? [p + ps - inset, q + inset, false] : [p + inset, q + qs - inset, false];
+  };
+  let [x1, x2, overX] = axis(a.x, a.w, b.x, b.w), [y1, y2, overY] = axis(a.y, a.h, b.y, b.h);
+  const right = b.x > a.x, below = b.y > a.y, gapX = right ? b.x - a.x - a.w : a.x - b.x - b.w, gapY = below ? b.y - a.y - a.h : a.y - b.y - b.h;
+  if (overX || (!overY && gapY >= gapX)) { y1 = below ? a.y + a.h : a.y; y2 = below ? b.y : b.y + b.h; }
+  else { x1 = right ? a.x + a.w : a.x; x2 = right ? b.x : b.x + b.w; }
+  return [x1, y1, x2, y2];
+}
+const crossing = (p, q) => {
+  const s = (a, b, c, d, e, f) => Math.sign((c - a) * (f - b) - (d - b) * (e - a));
+  return s(p[0], p[1], p[2], p[3], q[0], q[1]) * s(p[0], p[1], p[2], p[3], q[2], q[3]) < 0 &&
+    s(q[0], q[1], q[2], q[3], p[0], p[1]) * s(q[0], q[1], q[2], q[3], p[2], p[3]) < 0;
+};
+// Length of the part of a line that runs through a card.
+function through([x1, y1, x2, y2], n, pad) {
+  let t0 = 0, t1 = 1;
+  for (const [p, d, lo, hi] of [[x1, x2 - x1, n.x - pad, n.x + n.w + pad], [y1, y2 - y1, n.y - pad, n.y + n.h + pad]]) {
+    if (!d) { if (p < lo || p > hi) return 0; continue; }
+    const a = (lo - p) / d, b = (hi - p) / d;
+    t0 = Math.max(t0, Math.min(a, b)); t1 = Math.min(t1, Math.max(a, b));
+  }
+  return t1 > t0 ? (t1 - t0) * Math.hypot(x2 - x1, y2 - y1) : 0;
+}
+const overlap = (a, b, pad) => {
+  const x = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x) + pad, y = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y) + pad;
+  return x > 0 && y > 0 ? Math.min(x, y) : 0;
+};
+const bounds = ns => {
+  const x = Math.min(...ns.map(n => n.x)), y = Math.min(...ns.map(n => n.y));
+  return { x, y, w: Math.max(...ns.map(n => n.x + n.w)) - x, h: Math.max(...ns.map(n => n.y + n.h)) - y };
+};
+
+// Work out how big a card is. A box makes room for its parts, side by side under its text.
+function size(n, links) {
+  const { style } = n.card;
+  n.w = W; n.shift = 0;
+  if (n.parts.length) {
+    for (const p of n.parts) size(p, links);
+    n.gap = links.some(l => n.parts.some(p => owners(l.from).includes(p)) && n.parts.some(p => owners(l.to).includes(p))) ? 120 : PAD;
+    n.inner = n.parts.reduce((sum, p) => sum + p.w + n.gap, 2 * PAD - n.gap);
+    n.w = Math.max(280, n.inner);
+  }
+  style.width = n.w + "px"; style.height = "";
+  n.min = n.w; n.head = n.card.offsetHeight;
+  n.h = n.head + (n.parts.length ? Math.max(...n.parts.map(p => p.h)) + PAD : 0);
+}
+function spread(n) {
+  let x = n.x + PAD + n.shift;
+  for (const p of n.parts) { p.x = x; p.y = n.y + n.head; x += p.w + n.gap; spread(p); }
+}
+
+// A relation's path and the middle of its label. Two elements that point at each other get one line
+// each. Neighbours in a row with something between them are joined by a line under the row.
+function route(l, nodes) {
+  const { from: a, to: b } = l;
+  let [x1, y1, x2, y2] = ends(a, b), t = .5;
+  if (a.kind === b.kind && nodes.some(n => !l.own.has(n) && through([x1, y1, x2, y2], n, 0))) {
+    const low = a.row.y + a.row.h - 6, off = l.twin && a.name < b.name ? 14 : 0;
+    x1 = a.x + a.w / 2 + off; x2 = b.x + b.w / 2 + off;
+    return { d: `M${x1} ${a.y + a.h}V${low}H${x2}V${b.y + b.h}`, line: [x1, low, x2, low], x: (x1 + x2) / 2, y: low, under: true };
+  }
+  if (l.twin) {
+    const len = Math.hypot(x2 - x1, y2 - y1) || 1, dx = -(y2 - y1) / len * 9, dy = (x2 - x1) / len * 9;
+    x1 += dx; x2 += dx; y1 += dy; y2 += dy; t = .3;
+  }
+  return { d: `M${x1} ${y1}L${x2} ${y2}`, line: [x1, y1, x2, y2], x: x1 + (x2 - x1) * t, y: y1 + (y2 - y1) * t };
+}
+
+// How bad a placement is: long arrows, crossings, arrows or labels over cards, cards too close, and sprawl.
+function badness(roots, nodes, links) {
+  let sum = 0;
+  const drawn = links.map(l => route(l, nodes)), tags = [];
+  links.forEach((l, i) => {
+    const { line, x, y, under } = drawn[i], [x1, y1, x2, y2] = line, len = Math.hypot(x2 - x1, y2 - y1) || 1;
+    const room = l.twin ? 2 : 1;
+    const need = Math.abs(x2 - x1) / len * (l.lw * room + 34) + Math.abs(y2 - y1) / len * (l.lh * room + 34);
+    if (under) sum += 300 + len * 1.2;
+    else sum += len < need ? (need - len) * 8 : (len - need) * 1.2 + (len - need) ** 2 / 500;
+    tags.push({ x: x - l.lw / 2, y: y - l.lh / 2, w: l.lw, h: l.lh });
+    for (const n of nodes) {
+      if (!l.own.has(n)) { const t = through(line, n, 8); if (t) sum += 250 + t * 3; }
+      if (!l.own.has(n) || n === l.from || n === l.to) sum += overlap(tags[i], n, 4) * 14;
+    }
+    for (let j = 0; j < i; j++) { if (crossing(line, drawn[j].line)) sum += 260; sum += overlap(tags[i], tags[j], 4) * 14; }
+  });
+  for (let i = 0; i < roots.length; i++) {
+    sum += (roots[i].w - roots[i].min) * .3;
+    for (let j = 0; j < i; j++) if (roots[i].row === roots[j].row) {
+      const p = roots[i], q = roots[j], o = Math.min(p.x + p.w, q.x + q.w) - Math.max(p.x, q.x) + 34;
+      if (o > 0) sum += 150 + o * 25;
+    }
+  }
+  return sum + bounds(roots).w * 1.1;
+}
+
+// Slide the cards along their rows, and widen boxes, by many small tries: keep the good ones and,
+// early on, some bad ones. Seeded, so a map always lands the same way. Given the previous spots, it
+// starts there and moves gently, so the map grows instead of reshuffling.
+function settle(roots, nodes, links, old) {
+  let seed = 7, best = Infinity, spots;
+  const rnd = () => ((seed = Math.imul(seed ^ seed >>> 15, seed | 1) + 0x6D2B79F5 | 0) >>> 0) / 4294967296;
+  const any = list => list[rnd() * list.length | 0];
+  const top = n => owners(n).at(-1);
+  const near = new Map(roots.map(n => [n, links.flatMap(l => top(l.from) === top(l.to) ? [] : top(l.from) === n ? [[l.from, l.to]] : top(l.to) === n ? [[l.to, l.from]] : [])]));
+  const set = (n, [x, w, shift]) => {
+    n.x = x; n.w = Math.max(n.min, w); n.shift = n.parts.length ? Math.min(Math.max(0, shift), n.w - n.inner) : 0;
+    spread(n);
+  };
+  const get = n => [n.x, n.w, n.shift];
+  // Line one of a root's relations up with what it points at.
+  const align = (n, [own, other]) => set(n, [n.x + other.x + other.w / 2 - own.x - own.w / 2, n.w, n.shift]);
+  const warm = roots.some(n => old?.[n.name]);
+  // Bigger maps cost more per move, so they get fewer.
+  const steps = Math.max(4000, Math.round(26000 * Math.min(1, 860 / ((links.length + 1) * (nodes.length + links.length)))));
+  for (let run = 0; run < (warm ? 1 : 4); run++) {
+    for (const n of roots) set(n, old?.[n.name] ?? [(rnd() - .5) * 1400, n.min, 0]);
+    if (warm) for (const n of roots) if (!old[n.name] && near.get(n).length) align(n, near.get(n)[0]);
+    let now = badness(roots, nodes, links);
+    for (let i = 0; i < steps; i++) {
+      const heat = (1 - i / steps) ** 2 * (warm ? .08 : 1), far = 6 + 320 * heat, kind = rnd();
+      const n = any(roots), m = any(roots.filter(o => o.row === n.row)), was = get(n), wasM = get(m), by = () => (rnd() - .5) * far;
+      if (kind < .15 && !warm) { set(n, [wasM[0], was[1], was[2]]); if (m !== n) set(m, [was[0], wasM[1], wasM[2]]); }
+      else if (kind < .3 && near.get(n).length && (!warm || !old[n.name])) align(n, any(near.get(n)));
+      else if (kind < .5 && n.parts.length) set(n, [n.x + (rnd() < .5 ? by() : 0), n.w + by() * 2, n.shift + by()]);
+      else set(n, [n.x + by(), n.w, n.shift]);
+      const then = badness(roots, nodes, links);
+      if (then < now || rnd() < Math.exp((now - then) / (1 + 260 * heat))) now = then;
+      else { set(m, wasM); set(n, was); }
+      if (now < best) { best = now; spots = roots.map(get); }
+    }
+  }
+  roots.forEach((n, i) => set(n, spots[i].map(Math.round)));
+  // Whatever happened above, cards in a row never overlap.
+  for (const row of new Set(roots.map(n => n.row))) {
+    let x = -Infinity;
+    for (const n of roots.filter(n => n.row === row).sort((a, b) => a.x - b.x)) { if (n.x < x) set(n, [x, n.w, n.shift]); x = n.x + n.w + 24; }
+  }
+}
+
+function arrange({ nodes, drawn: links }) {
+  const roots = nodes.filter(n => !n.parent), rows = [];
+  for (const n of roots) size(n, links);
+  let y = 0;
+  for (const kind in ROWS) {
+    const inRow = roots.filter(n => n.kind === kind);
+    if (!inRow.length) continue;
+    const row = { kind, y, h: Math.max(...inRow.map(n => n.h)) + 48 };
+    for (const n of inRow) n.y = y + (row.h - n.h) / 2;
+    for (const n of nodes) if (n.kind === kind) n.row = row;
+    y += row.h + ROW_GAP;
+    rows.push(row);
+  }
+  for (const l of links) {
+    l.words = wrap(l.verb); l.lw = Math.max(...l.words.map(w => w.length)) * 6.1; l.lh = l.words.length * 14;
+    l.twin = links.some(o => o.from === l.to && o.to === l.from);
+    l.own = new Set([...owners(l.from), ...owners(l.to)]);
+  }
+  if (!roots.length) return rows;
+  // Placing takes a second or two, so it is redone only when the map changes.
+  const shape = JSON.stringify([nodes.map(n => [n.name, n.kind, n.parent?.name, n.min, n.h]), links.map(l => [l.from.name, l.to.name, l.verb])]);
+  const saved = JSON.parse(localStorage.getItem(key() + ":spots") ?? "null");
+  if (saved?.shape === shape) for (const n of roots) { [n.x, n.w, n.shift] = saved.spots[n.name]; spread(n); }
+  else {
+    settle(roots, nodes, links, saved?.spots);
+    localStorage.setItem(key() + ":spots", JSON.stringify({ shape, spots: Object.fromEntries(roots.map(n => [n.name, [n.x, n.w, n.shift]])) }));
+  }
+  return rows;
+}
+
+// ---- Draw ----
+
+let map, model, rows, area, moved, view, slice;
+const key = () => "trailblaze:rows:" + map.url;
+
+function connect() {
+  $("world").querySelector("svg")?.remove();
+  $("world").querySelectorAll(".row").forEach(r => r.remove());
+  if (!rows.length) return;
+  const b = bounds(model.nodes);
+  area = { x: b.x - 180, y: 0, w: b.w + 210, h: rows.at(-1).y + rows.at(-1).h };
+  rows.forEach((row, i) => {
+    const box = el("div", "row" + (i % 2 ? "" : " shaded")), [name, about] = ROWS[row.kind];
+    box.append(el("b", "", name), el("span", "", about));
+    Object.assign(box.style, { left: area.x + "px", top: row.y + "px", width: area.w + "px", height: row.h + "px" });
+    $("world").prepend(box);
+  });
+  const svg = svgEl("svg", {});
+  const defs = svgEl("defs", {});
+  const head = svgEl("marker", { id: "head", viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 12, markerHeight: 12, markerUnits: "userSpaceOnUse", orient: "auto" });
+  head.append(svgEl("path", { d: "M0 0L10 5L0 10z" }));
+  defs.append(head);
+  svg.append(defs);
+  const labels = [];
+  for (const l of model.drawn) {
+    const { d, x, y } = route(l, model.nodes), cls = isReal(l.from) && isReal(l.to) ? "" : "future";
+    svg.append(svgEl("path", { d, class: cls, "marker-end": "url(#head)" }));
+    const t = svgEl("text", { class: cls });
+    l.words.forEach((w, i) => {
+      const line = svgEl("tspan", { x, y: y + (i - (l.words.length - 1) / 2) * 14 });
+      line.textContent = w;
+      t.append(line);
+    });
+    labels.push(t);
+  }
+  svg.append(...labels);
+  $("world").append(svg);
+  pick(slice);
+}
+
+function mark(cls, cards, link) {
+  const world = $("world"), lines = world.querySelectorAll("svg > path"), words = world.querySelectorAll("svg > text");
+  for (const n of model.nodes) n.card.classList.toggle(cls, cards(n));
+  model.drawn.forEach((l, i) => { for (const e of [lines[i], words[i]]) e.classList.toggle(cls, link(l)); });
+}
+
+// Picking a slice lights up what it touches, down through the rows.
+function pick(s) {
+  slice = s;
+  $("world").classList.toggle("picked", !!s);
+  mark("on", n => !!s?.nodes.has(n), l => !!s?.nodes.has(l.from) && s.nodes.has(l.to));
+  [...$("slices").querySelectorAll("button")].forEach((b, i) => b.setAttribute("aria-pressed", model.slices[i] === s));
+  if (s) sessionStorage.setItem(key() + ":slice", s.name); else sessionStorage.removeItem(key() + ":slice");
+}
+
+// Pointing at a card brings out its relations, unless a slice is picked.
+function point(n) {
+  if (slice) n = null;
+  const mine = l => !!n && (l.from === n || l.to === n), near = new Set(n ? [...owners(n), ...n.parts] : []);
+  for (const l of model.drawn) if (mine(l)) for (const m of [...owners(l.from), ...owners(l.to)]) near.add(m);
+  $("world").classList.toggle("looking", !!n);
+  mark("near", m => near.has(m), l => false);
+  mark("lit", m => false, mine);
+}
+
+function fillPanel(...content) {
+  const close = el("button", "", "Close");
+  close.id = "close";
+  close.onclick = () => show(null);
+  $("panel").replaceChildren(close, ...content);
+  $("panel").scrollTop = 0;
+}
+
+// Split text into paragraphs and lists, joining wrapped lines.
+function blocks(lines) {
+  const out = [];
+  let open = null;
+  for (const line of lines) {
+    const item = line.match(/^\s*[-*] (.*)/);
+    if (!line.trim()) open = null;
+    else if (item) {
+      if (out.at(-1)?.tagName !== "UL") out.push(el("ul"));
+      out.at(-1).append(open = el("li", "", item[1]));
+    } else if (open) open.textContent += " " + line.trim();
+    else out.push(open = el("p", "", line.trim()));
+  }
+  return out;
+}
+
+function showDestination() {
+  show(null);
+  fillPanel(el("h2", "", "Destination"), ...blocks(section(map.body, "Destination")));
+  $("panel").hidden = false;
+}
+
+function show(n) {
+  for (const m of model.nodes) m.card.classList.toggle("selected", m === n);
+  const p = $("panel");
+  p.hidden = !n;
+  if (!n) return;
+  fillPanel(el("h2", "", n.name), el("div", "status " + n.status, (n.kind === "none" ? "" : n.kind[0].toUpperCase() + n.kind.slice(1) + ", ") + NAMES[n.status] + (n.changes ? ", will change" : "")));
+  if (n.about) p.append(el("p", "", n.about));
+  if (n.ref) {
+    const inside = maps.some(m => String(m.number) === n.ref);
+    const a = el("a", "", inside ? "Open its own map" : "Its own map: " + n.ref);
+    if (inside) a.href = "#" + n.ref;
+    p.append(a);
+  }
+  const list = (title, items) => {
+    if (!items.length) return;
+    const ul = el("ul");
+    ul.append(...items.map(i => el("li", "", i)));
+    p.append(el("h3", "", title), ul);
+  };
+  list("Questions", n.questions);
+  list("Decisions", n.decisions);
+  list("Relations", [...n.parent ? [`part of → ${n.parent.name}`] : [], ...n.parts.map(p => `${p.name} is part of this`)].concat(model.links.flatMap(l =>
+    l.from === n ? [`${l.verb} → ${l.to.name}`] : l.to === n ? [`${l.from.name} ${l.verb} this`] : [])));
+}
+
+function place(n) {
+  Object.assign(n.card.style, { left: n.x + "px", top: n.y + "px", width: n.w + "px", height: n.h + "px" });
+  n.parts.forEach(place);
+}
+
+function look() {
+  $("world").style.transform = `translate(${view.x}px,${view.y}px) scale(${view.k})`;
+  $("canvas").style.backgroundPosition = `${view.x}px ${view.y}px`;
+  $("canvas").style.backgroundSize = `${24 * view.k}px ${24 * view.k}px`;
+  sessionStorage.setItem(key(), JSON.stringify(view));
+}
+
+function fit() {
+  if (!rows.length) { view = { x: 0, y: 0, k: 1 }; return look(); }
+  const { x, y, w, h } = area;
+  const top = document.querySelector("header").offsetHeight + 24;
+  const room = { w: innerWidth - 80, h: $("controls").offsetTop - 24 - top };
+  const k = Math.min(1.15, room.w / w, room.h / h);
+  view = { k, x: 40 + (room.w - w * k) / 2 - x * k, y: top + (room.h - h * k) / 2 - y * k };
+  look();
+}
+
+function draw() {
+  map = maps.find(m => String(m.number) === location.hash.slice(1)) ?? maps[0];
+  document.title = map.title;
+  const link = el("a", "", map.title);
+  link.href = map.url;
+  $("title").replaceChildren(link);
+  const destination = blocks(section(map.body, "Destination"));
+  $("destination").textContent = destination[0]?.textContent ?? "";
+  $("more").hidden = !destination.length;
+  $("back").hidden = map === maps[0];
+  model = parse(map);
+  $("warning").textContent = model.unknown.length ? "Not on the map: " + model.unknown.join(", ") : "";
+  $("world").replaceChildren();
+  for (const n of model.nodes) {
+    const card = n.card = el("button", `card ${n.status} ${n.kind}${n.parts.length ? " box" : ""}${isReal(n) ? "" : " future"}`);
+    card.append(el("b", "", n.name));
+    if (n.about) card.append(el("small", "about", n.about));
+    if (n.changes) card.append(el("span", "status planned", "Will change"));
+    if (n.questions.length) card.append(el("small", "asks", `${n.questions.length} open question${n.questions.length > 1 ? "s" : ""}`));
+    if (n.ref) card.append(el("small", "", "Has its own map"));
+    $("world").append(card);
+    if (n.parts.length) card.style.zIndex = owners(n).length;
+    card.onpointerenter = card.onfocus = () => point(n);
+    card.onpointerleave = card.onblur = () => point(null);
+    drag(card, n);
+  }
+  rows = arrange(model);
+  moved = JSON.parse(localStorage.getItem(key()) ?? "{}");
+  for (const n of model.nodes) if (!n.parent) { n.x = moved[n.name] ?? n.x; spread(n); place(n); }
+  $("slices").hidden = !model.slices.length;
+  $("slices").replaceChildren("Show a slice:", ...model.slices.map(s => {
+    const b = el("button", "", (s.done ? "✓ " : "") + s.name);
+    b.onclick = () => pick(slice === s ? null : s);
+    return b;
+  }));
+  slice = model.slices.find(s => s.name === sessionStorage.getItem(key() + ":slice")) ?? null;
+  connect();
+  show(null);
+  view = JSON.parse(sessionStorage.getItem(key()));
+  if (view) look(); else fit();
+}
+
+// ---- Move around ----
+
+function track(e, move, end) {
+  const go = ev => move(ev.clientX - e.clientX, ev.clientY - e.clientY);
+  const stop = () => {
+    removeEventListener("pointermove", go);
+    removeEventListener("pointerup", stop);
+    removeEventListener("pointercancel", stop);
+    end();
+  };
+  addEventListener("pointermove", go);
+  addEventListener("pointerup", stop);
+  addEventListener("pointercancel", stop);
+}
+
+// Cards slide along their row, since the row says what they are. A part takes its box with it.
+function drag(card, n) {
+  let dragged = false;
+  card.onpointerdown = e => {
+    e.stopPropagation();
+    const root = owners(n).at(-1), { x } = root;
+    dragged = false;
+    track(e, dx => {
+      if (!dragged && Math.abs(dx) < 4) return;
+      dragged = true;
+      moved[root.name] = root.x = x + dx / view.k;
+      spread(root);
+      place(root);
+      connect();
+      point(n);
+    }, () => { if (dragged) localStorage.setItem(key(), JSON.stringify(moved)); });
+  };
+  card.onclick = () => { if (!dragged) show(n); dragged = false; };
+}
+
+$("canvas").onpointerdown = e => {
+  const { x, y } = view;
+  $("canvas").classList.add("panning");
+  track(e, (dx, dy) => { view.x = x + dx; view.y = y + dy; look(); }, () => $("canvas").classList.remove("panning"));
+};
+$("canvas").addEventListener("wheel", e => {
+  e.preventDefault();
+  const k = Math.min(2.5, Math.max(.2, view.k * Math.exp(-e.deltaY * (e.ctrlKey ? .01 : .0015))));
+  view.x = e.clientX - (e.clientX - view.x) * k / view.k;
+  view.y = e.clientY - (e.clientY - view.y) * k / view.k;
+  view.k = k;
+  look();
+}, { passive: false });
+$("more").onclick = showDestination;
+$("fit").onclick = fit;
+$("reset").onclick = () => { localStorage.removeItem(key()); localStorage.removeItem(key() + ":spots"); sessionStorage.removeItem(key()); draw(); };
+$("today").onchange = e => $("world").classList.toggle("today", e.target.checked);
+addEventListener("keydown", e => { if (e.key === "Escape") { show(null); pick(null); } });
+addEventListener("hashchange", draw);
+// Pick up a redrawn map when the user comes back to the tab.
+document.addEventListener("visibilitychange", () => { if (!document.hidden) location.reload(); });
+draw();
+</script>
+</html>

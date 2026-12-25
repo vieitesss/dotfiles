@@ -1,0 +1,75 @@
+#!/bin/sh
+# Draw a trailblaze map, and every map it points to, as one HTML page.
+# Usage: draw-map ISSUE [--open]                  read GitHub issues with gh
+#        draw-map --json FILE NAME [--open]       read a JSON array of
+#            {number, title, body, url}, main map first, from another tracker
+#        --open leaves the browser alone when a tab already has the map
+#        draw-map --check FILE                    check an issue body, draw nothing
+set -eu
+
+usage() { sed -n '2,8s/^# //p' "$0" >&2; exit 2; }
+
+here=$(CDPATH='' cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)
+
+if [ "${1:-}" = --check ]; then
+  [ $# -eq 2 ] || usage
+  exec awk -f "$here/check-map.awk" "$2"
+fi
+
+dir=${XDG_CACHE_HOME:-$HOME/.cache}/trailblaze
+mkdir -p "$dir"
+tmp=$(mktemp "$dir/.draw.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+
+# Escaping "<" keeps issue text from closing the script element.
+escape() { sed 's/</\\u003c/g'; }
+
+github_maps() {
+  queue=$1
+  seen=' '
+  while [ -n "$queue" ]; do
+    n=${queue%% *}
+    case $queue in *' '*) queue=${queue#* } ;; *) queue= ;; esac
+    case $seen in *" $n "*) continue ;; esac
+    [ "$seen" = ' ' ] || echo ,
+    seen="$seen$n "
+    json=$(gh issue view "$n" --json number,title,body,url)
+    printf '%s\n' "$json" | escape
+    body=$(gh issue view "$n" --json body --jq .body)
+    printf '%s\n' "$body" | awk -f "$here/check-map.awk" | sed "s/^/#$n /" >&2
+    for ref in $(printf '%s\n' "$body" | sed -n 's/^- .*→ #\([0-9][0-9]*\).*/\1/p'); do
+      queue="${queue:+$queue }$ref"
+    done
+  done
+}
+
+[ $# -ge 1 ] || usage
+sed '/@MAPS@/,$d' "$here/map.html" > "$tmp"
+if [ "$1" = --json ]; then
+  [ $# -ge 3 ] || usage
+  name=$3
+  # The template supplies the outer array, so drop it here.
+  sed -i.bak '$s/\[$//' "$tmp" && rm -f "$tmp.bak"
+  escape < "$2" >> "$tmp"
+  sed '1,/@MAPS@/d; s/^\]<\/script>/<\/script>/' "$here/map.html" >> "$tmp"
+  shift 3
+else
+  issue=${1#\#}
+  repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
+  name=$repo-$issue
+  github_maps "$issue" >> "$tmp"
+  sed '1,/@MAPS@/d' "$here/map.html" >> "$tmp"
+  shift
+fi
+page=$dir/$(printf '%s' "$name" | tr / -).html
+mv "$tmp" "$page"
+echo "$page"
+
+if [ "${1:-}" = --open ]; then
+  if "$here/is-open" "$page"; then
+    echo "already open in the browser; that tab shows this drawing when the user returns to it" >&2
+    exit
+  fi
+  touch "$page.opened"
+  if [ "$(uname)" = Darwin ]; then open "$page"; else xdg-open "$page" >/dev/null 2>&1; fi
+fi
