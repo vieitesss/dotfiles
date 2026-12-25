@@ -5,5 +5,6 @@
 trusted_config_paths = ["~/personal"]
 
 [tools]
+bun = "1.3.4"
 # Fallback for shells outside a project that pins its own version.
 node = "24"
