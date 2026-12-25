@@ -460,7 +460,7 @@ fi
 
 
 # Added by Antigravity CLI installer
-export PATH="/home/vieitesrpi/.local/bin:$PATH"
+export PATH="$HOME/.local/bin:$PATH"
 
 # mise puts each project's pinned tools (node, bun, go, ...) first on PATH. Last, so nothing above
 # shadows them.

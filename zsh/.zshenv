@@ -1,5 +1,5 @@
 
-. "$HOME/.cargo/env"
+[ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 
 # Non-interactive shells (e.g. `ssh host tmux new-session`) read only this file,
 # so anything a tmux server started that way needs must be on PATH here.
