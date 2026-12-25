@@ -18,16 +18,27 @@
   .open { --c: var(--open) } .fog { --c: var(--fog) }
   button { font: inherit; color: inherit; cursor: pointer }
   a { color: inherit }
-  header { position: fixed; inset: 0 0 auto; z-index: 100; padding: 12px 24px; background: var(--bg); border-bottom: 1px solid var(--line) }
-  #top { display: flex; gap: 20px; align-items: baseline; white-space: nowrap }
-  #slices { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; color: var(--soft); font-size: 13px }
-  #slices button { background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 16px; padding: 4px 12px }
-  #slices button[aria-pressed=true] { background: var(--open); color: var(--bg); border-color: var(--open) }
-  h1, #destination { overflow: hidden; text-overflow: ellipsis }
-  h1 { font-size: 20px; margin: 0; flex: 0 0 auto; max-width: 45% }
-  #destination { color: var(--soft); flex: 0 1 auto; min-width: 0 }
-  #more { background: none; border: 0; padding: 0; text-decoration: underline }
-  #more, #back { flex: none }
+  header { position: fixed; inset: 0 0 auto; z-index: 100; display: flex; gap: 16px; align-items: center; height: 48px; padding: 0 24px;
+    white-space: nowrap; background: var(--bg); border-bottom: 1px solid var(--line) }
+  header > * { flex: none }
+  h1 { flex: 0 1 auto; margin: 0; font-size: 16px; overflow: hidden; text-overflow: ellipsis }
+  h1 a:not(:hover) { text-decoration: none }
+  #clear, #about { background: none; border: 0; padding: 0 }
+  #clear, #about, #back, #count { color: var(--soft) } :is(#clear, #about, #back):hover { color: var(--ink) }
+  #count { font-size: 12px } #about { margin-left: auto }
+  #slices { position: relative; min-width: 0; max-width: 46ch; flex: 0 1 auto }
+  #choose { display: flex; gap: 8px; max-width: 100%; padding: 5px 12px; background: var(--card); border: 1px solid var(--line); border-radius: 8px }
+  #choose::after { content: "▾" } #choose.on { color: var(--open); border-color: var(--open) }
+  #chosen { overflow: hidden; text-overflow: ellipsis }
+  #menu { position: absolute; top: calc(100% + 6px); left: 0; width: min(420px, 90vw); max-height: 70vh; overflow: auto; padding: 6px; white-space: normal;
+    background: var(--card); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 12px 32px #0005 }
+  #filter { width: 100%; padding: 6px 10px; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px }
+  #menu h2 { margin: 0; padding: 10px 10px 4px; font-size: 12px; font-weight: normal; color: var(--soft) }
+  .slice { display: flex; gap: 10px; width: 100%; padding: 6px 10px; text-align: left; background: none; border: 0; border-radius: 6px }
+  .slice::before { content: ""; flex: none; width: 9px; height: 9px; margin-top: 5px; border: 1.5px solid var(--planned); border-radius: 50% }
+  .slice.done { color: var(--soft) } .slice.done::before { background: var(--built); border-color: var(--built) }
+  .slice:hover { background: color-mix(in srgb, var(--ink) 8%, transparent) }
+  .slice[aria-pressed=true] { background: var(--open); color: var(--bg) } .slice[aria-pressed=true]::before { border-color: var(--bg) }
   #controls { position: fixed; left: 24px; bottom: 20px; z-index: 100; display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center;
     padding: 9px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; font-size: 13px }
   #controls button { background: none; border: 0; padding: 2px 4px; text-decoration: underline }
@@ -82,7 +93,17 @@
   [hidden] { display: none !important }
 </style>
 <div id="canvas"><div id="world"></div></div>
-<header><div id="top"><h1 id="title"></h1><span id="destination"></span><button id="more">Read more</button><a id="back" href="#" hidden>Back to the main map</a></div><div id="slices"></div></header>
+<header>
+  <h1 id="title"></h1>
+  <a id="back" href="#" hidden>Back to the main map</a>
+  <div id="slices">
+    <button id="choose" aria-expanded="false" aria-controls="menu"><span id="chosen"></span></button>
+    <div id="menu" hidden><input id="filter" placeholder="Filter slices" aria-label="Filter slices"><div id="choices"></div></div>
+  </div>
+  <button id="clear" hidden>Clear</button>
+  <span id="count"></span>
+  <button id="about">About</button>
+</header>
 <div id="controls">
   <span class="key existing">Already there</span><span class="key built">Built</span><span class="key planned">To build</span><span class="key open">Undecided</span><span class="key fog">Fog</span>
   <label><input type="checkbox" id="today"> Only what exists today</label>
@@ -424,8 +445,32 @@ function pick(s) {
   slice = s;
   $("world").classList.toggle("picked", !!s);
   mark("on", n => !!s?.nodes.has(n), l => !!s?.nodes.has(l.from) && s.nodes.has(l.to));
-  [...$("slices").querySelectorAll("button")].forEach((b, i) => b.setAttribute("aria-pressed", model.slices[i] === s));
+  $("chosen").textContent = s ? plain(s.name) : "All slices";
+  $("choose").classList.toggle("on", !!s);
+  $("clear").hidden = !s;
   if (s) sessionStorage.setItem(key() + ":slice", s.name); else sessionStorage.removeItem(key() + ":slice");
+}
+
+const plain = name => name.replaceAll("`", "");
+
+function toggleMenu(open) {
+  $("menu").hidden = !open;
+  $("choose").setAttribute("aria-expanded", open);
+  if (!open) return;
+  $("filter").value = "";
+  listSlices();
+  $("filter").focus();
+}
+
+function listSlices() {
+  const wanted = $("filter").value.trim().toLowerCase(), found = model.slices.filter(s => plain(s.name).toLowerCase().includes(wanted));
+  const group = (title, slices) => slices.length ? [el("h2", "", title), ...slices.map(s => {
+    const b = el("button", "slice" + (s.done ? " done" : ""), plain(s.name));
+    b.setAttribute("aria-pressed", s === slice);
+    b.onclick = () => { pick(s === slice ? null : s); toggleMenu(false); $("choose").focus(); };
+    return b;
+  })] : [];
+  $("choices").replaceChildren(...found.length ? [...group("To build", found.filter(s => !s.done)), ...group("Built", found.filter(s => s.done))] : [el("h2", "", "No slice matches")]);
 }
 
 // Pointing at a card brings out its relations, unless a slice is picked.
@@ -518,12 +563,10 @@ function fit() {
 function draw() {
   map = maps.find(m => String(m.number) === location.hash.slice(1)) ?? maps[0];
   document.title = map.title;
-  const link = el("a", "", map.title);
+  const link = el("a", "", map.title.replace(/^Map: /, ""));
   link.href = map.url;
   $("title").replaceChildren(link);
-  const destination = blocks(section(map.body, "Destination"));
-  $("destination").textContent = destination[0]?.textContent ?? "";
-  $("more").hidden = !destination.length;
+  $("about").hidden = !blocks(section(map.body, "Destination")).length;
   $("back").hidden = map === maps[0];
   model = parse(map);
   $("warning").textContent = model.unknown.length ? "Not on the map: " + model.unknown.join(", ") : "";
@@ -544,12 +587,9 @@ function draw() {
   rows = arrange(model);
   moved = JSON.parse(localStorage.getItem(key()) ?? "{}");
   for (const n of model.nodes) if (!n.parent) { n.x = moved[n.name] ?? n.x; spread(n); place(n); }
-  $("slices").hidden = !model.slices.length;
-  $("slices").replaceChildren("Show a slice:", ...model.slices.map(s => {
-    const b = el("button", "", (s.done ? "✓ " : "") + s.name);
-    b.onclick = () => pick(slice === s ? null : s);
-    return b;
-  }));
+  $("slices").hidden = $("count").hidden = !model.slices.length;
+  $("count").textContent = `${model.slices.filter(s => s.done).length}/${model.slices.length} built`;
+  toggleMenu(false);
   slice = model.slices.find(s => s.name === sessionStorage.getItem(key() + ":slice")) ?? null;
   connect();
   show(null);
@@ -605,11 +645,20 @@ $("canvas").addEventListener("wheel", e => {
   view.k = k;
   look();
 }, { passive: false });
-$("more").onclick = showDestination;
+$("about").onclick = showDestination;
+$("choose").onclick = () => toggleMenu($("menu").hidden);
+$("filter").oninput = listSlices;
+$("clear").onclick = () => pick(null);
+// Capturing, because cards keep their pointer events to themselves.
+addEventListener("pointerdown", e => { if (!$("slices").contains(e.target)) toggleMenu(false); }, true);
 $("fit").onclick = fit;
 $("reset").onclick = () => { localStorage.removeItem(key()); localStorage.removeItem(key() + ":spots"); sessionStorage.removeItem(key()); draw(); };
 $("today").onchange = e => $("world").classList.toggle("today", e.target.checked);
-addEventListener("keydown", e => { if (e.key === "Escape") { show(null); pick(null); } });
+addEventListener("keydown", e => {
+  if (e.key !== "Escape") return;
+  if (!$("menu").hidden) { toggleMenu(false); $("choose").focus(); }
+  else { show(null); pick(null); }
+});
 addEventListener("hashchange", draw);
 // Pick up a redrawn map when the user comes back to the tab.
 document.addEventListener("visibilitychange", () => { if (!document.hidden) location.reload(); });
