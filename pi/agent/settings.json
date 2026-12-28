@@ -62,7 +62,7 @@
         "reserveTokens": 898576
       },
       "opencode-go/deepseek-v4.1-flash": {
-        "reserveTokens": 850000
+        "reserveTokens": 750000
       }
     }
   },
