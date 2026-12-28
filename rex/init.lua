@@ -38,8 +38,9 @@ bind("c", "client.tab.new")
 bind(",", "client.tab.previous")
 bind(".", "client.tab.next")
 
--- Go to tab N with Ctrl+Alt+N (plain Alt+1/2/3 type | @ # on a Spanish layout)
+-- Go to tab N with Ctrl+Space N or Ctrl+Alt+N (plain Alt+1/2/3 type | @ # on a Spanish layout)
 for n = 1, 9 do
+	bind(tostring(n), "client.tab.goto", { index = n })
 	rex.bind("ctrl+alt+" .. n, "client.tab.goto", { index = n })
 end
 
