@@ -26,7 +26,17 @@ When the diff changes executable prose (a skill, an agent instruction, a CI work
 - Grep each edited rule's key term across the doc tree; a file that still states the old rule, or a rule whose scope now covers a case it breaks, is a finding.
 - In a CI workflow, trace each secret and token to every step and subprocess that inherits it.
 
-Probe whether the tests guard the change: invert one condition the diff adds (drop a negation, swap `&&` for `||`, flip a comparison) in one scratch worktree (`git worktree add --detach "$(mktemp -d)" HEAD`) and run the suite that covers it. Run the mutations one after another in that worktree, restoring it with `git reset --hard HEAD` between them, then remove it. Take every scratch path from `mktemp` or `$TMPDIR`; a literal `/tmp` path is RAM on some machines. Bound each run with `timeout 120 CMD` (on macOS, `perl -e 'alarm shift; exec @ARGV' 120 CMD`), or about three times the suite's normal run time when that is longer. A mutation the suite still passes is a finding; its Expected names the test case that is missing. A run that hits the time limit counts as caught: the suite noticed the mutation.
+Probe whether the tests guard the change: invert one condition the diff adds (drop a negation, swap `&&` for `||`, flip a comparison) in one scratch worktree and run the suite that covers it. Create it once, run the mutations one after another in it, restore it between mutations, then remove it:
+
+```sh
+W=$(mktemp -d) && git worktree add --detach "$W" HEAD
+# after each mutation:
+git -C "${W:?}" reset --hard HEAD && git -C "${W:?}" clean -fd
+# at the end:
+git worktree remove "${W:?}"
+```
+
+Shell state may not last between commands, so save `W`'s path and set `W` again in each command that uses it. Take every scratch path from `mktemp` or `$TMPDIR`; a literal `/tmp` path is RAM on some machines. The restore uses `${W:?}` so an empty `W` fails instead of resetting the worktree under review, and `clean -fd` deliberately omits `-x`: ignored build caches keep runs fast. Bound each run with `timeout 120 CMD` (on macOS, `gtimeout 120 CMD` from Homebrew's coreutils), or about three times the suite's normal run time when that is longer; check `pgrep` for leftover processes after a run. A mutation the suite still passes is a finding; its Expected names the test case that is missing. A run that hits the time limit counts as caught: the suite noticed the mutation.
 
 Every finding's command must be **self-contained and rerunnable** from a clean worktree root without prior shell state, repo edits, or pre-existing temp files (use inline invocations such as `sh -c`, `python3 -c`, or existing test commands). The Manager reruns each finding's command before accepting it; any command that fails to reproduce cold is dropped.
 
