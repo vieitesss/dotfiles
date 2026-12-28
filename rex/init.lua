@@ -212,7 +212,7 @@ rex.exec.start({ "/bin/sh", "-c",
   stdout = false,
   stderr = false,
   env = {
-    PATH = "/Users/vieitesprefapp/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS:/usr/bin:/bin:/usr/sbin:/sbin",
+    PATH = os.getenv("HOME") .. "/.local/bin:/Users/vieitesprefapp/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS:/usr/bin:/bin:/usr/sbin:/sbin",
   },
 })
 
