@@ -116,7 +116,9 @@ A Subagent starts cold: its brief is everything it knows. Write each brief to
 `.agents/briefs/ITEM-STAGE.md` at the main checkout's root with your
 file-write tool (`write` / `write_file`, not a shell heredoc), then launch.
 Never write it under `/tmp` or `$TMPDIR`: a restart empties them, and the
-pointers in later briefs then lead nowhere.
+pointers in later briefs then lead nowhere. Scratch paths a brief names come
+from `mktemp` or `$TMPDIR`, never a literal `/tmp` path: on some machines that
+is RAM.
 
 ```bash
 recado subagent launch --stage S [--axis A] --item I --cwd WORKTREE \
@@ -126,7 +128,9 @@ recado subagent launch --stage S [--axis A] --item I --cwd WORKTREE \
 It prints the name, window, block, and report path. The brief carries:
 
 - the goal first, then the Work Item and what you already know:
-  symptom, repro, `file:line`, earlier reports;
+  symptom, repro, `file:line`, earlier reports. For an issue, give
+  `gh issue view N --json title,body,comments`; `--comments` alone drops the
+  body and prints nothing when the issue has no comments;
 - where: worktree path, branch, diff base, and what to leave alone. The
   Subagent commits its work on that branch;
 - the two or three files it needs, and what it must not read. "Read the whole
