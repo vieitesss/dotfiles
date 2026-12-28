@@ -1,4 +1,4 @@
-// recado-shim: "6"
+// recado-shim: "9"
 import { execFile, type ExecFileException } from "node:child_process";
 import * as fs from "node:fs";
 import * as net from "node:net";
@@ -26,9 +26,10 @@ function ownedDir(dir: string): void {
 // launcherAddr is RECADO_ADDR as the launcher set it, before this extension
 // writes a session id. Beside RECADO_HARNESS, even "pi", it was exported by the
 // parent session that spawned Pi. Shutdown restores both before /reload
-// reevaluates the extension, so this session's own pair reads as neither.
+// reevaluates the extension, so this session's own pair reads as neither. An
+// empty RECADO_ADDR is unset, as agentID treats it.
 const startHarness = process.env.RECADO_HARNESS;
-const launcherAddr = startHarness ? undefined : process.env.RECADO_ADDR;
+const launcherAddr = startHarness ? undefined : process.env.RECADO_ADDR || undefined;
 
 function agentID(ctx: ExtensionContext): string {
 	if (launcherAddr) return launcherAddr.slice(launcherAddr.lastIndexOf("/") + 1);
@@ -45,9 +46,11 @@ function hookFailure(err: ExecFileException, stderr: string): string {
 
 type pending = { id?: string; text: string };
 
-function hook(event: string, sock?: string): Promise<pending[]> {
+function hook(event: string, sock?: string, model?: string): Promise<pending[]> {
 	const args = ["hook", "pi", event, "--json"];
 	if (sock) args.push("--endpoint", sock);
+	if (model) args.push("--model", model);
+	if (launcherAddr !== undefined) args.push("--launched");
 	// The child may push a backlog to this very socket while draining. Keep
 	// the event loop free to acknowledge it before the child can exit.
 	return new Promise((resolve, reject) => {
@@ -69,6 +72,7 @@ export default function (pi: ExtensionAPI) {
 	let sock = "";
 	let server: net.Server | undefined;
 	let running = false;
+	let openPrompts = 0;
 	const queued: waiting[] = [];
 	const submitted = new Set<string>();
 
@@ -113,8 +117,9 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	async function report(ctx: ExtensionContext, event: string, endpoint?: string) {
+		const model = ctx.model && typeof ctx.model.id === "string" ? ctx.model.id : undefined;
 		try {
-			for (const msg of await hook(event, endpoint)) enqueue(msg);
+			for (const msg of await hook(event, endpoint, model)) enqueue(msg);
 		} catch (err) {
 			ctx.ui.notify(`recado: hook ${event} failed: ${(err as Error).message}`, "error");
 		}
@@ -122,6 +127,7 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	pi.on("session_start", async (_event, ctx) => {
+		openPrompts = 0;
 		process.env.RECADO_ADDR = agentID(ctx);
 		process.env.RECADO_HARNESS = "pi";
 		const dir = path.join(stateDir(), "run");
@@ -178,17 +184,31 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("agent_start", (_event, ctx) => {
 		running = true;
-		return report(ctx, "turn-start");
+		openPrompts = 0;
+		return report(ctx, "turn-start", sock);
 	});
 	pi.on("agent_end", async (_event, ctx) => {
 		try {
-			await report(ctx, "turn-end");
+			await report(ctx, "turn-end", sock);
 		} finally {
 			running = false;
+			openPrompts = 0;
 		}
+	});
+	pi.on("ui_prompt_start", (_event, ctx) => {
+		if (!running) return;
+		openPrompts++;
+		if (openPrompts === 1) return report(ctx, "asking", sock);
+	});
+	pi.on("ui_prompt_end", (_event, ctx) => {
+		if (openPrompts === 0) return;
+		openPrompts--;
+		if (openPrompts > 0) return;
+		return report(ctx, "resumed", sock);
 	});
 
 	pi.on("session_shutdown", () => {
+		openPrompts = 0;
 		if (launcherAddr === undefined) delete process.env.RECADO_ADDR;
 		else process.env.RECADO_ADDR = launcherAddr;
 		if (startHarness === undefined) delete process.env.RECADO_HARNESS;
