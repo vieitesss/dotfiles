@@ -21,7 +21,7 @@ When two or more fixes sharing one premise fail the same gate, suspect the premi
 
 ## Sequence verifiable units
 
-Break multi-step work such as sweeps, migrations, or repeated edits into small units that each end in a green check, and verify each unit before starting the next even when a tool makes the edits. Ordering work into verified brackets isolates regressions and makes history self-proving: failing test before fix, subtraction before reshape, baseline before treatment. On the Work Item branch, land each logical unit as a clean, green commit so Review Subagents can verify the diff in sequence.
+Break multi-step work such as sweeps, migrations, or repeated edits into small units that each end in a green check, and verify each unit before starting the next even when a tool makes the edits. Order work to isolate regressions: subtraction before reshape, baseline before treatment. For a fix, write the failing test first, run it to see it fail, then write the fix. Land the test and its fix in one commit, and show the failing run in your report. On the Work Item branch, land each logical unit as a green commit that passes the repo's hooks.
 
 ## Build the lever
 
