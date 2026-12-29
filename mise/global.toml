@@ -8,3 +8,5 @@ trusted_config_paths = ["~/personal"]
 bun = "1.3.4"
 # Fallback for shells outside a project that pins its own version.
 node = "24"
+# Exact, so every machine builds with the same Go. No Go outside mise.
+go = "1.27.5"
