@@ -270,10 +270,12 @@ itself.
   opens with a summary block of at most 10 lines: `Verdict`, what changed,
   must-fix count, decisions needed, and environment problems count. Open a
   later section only when the summary block names it, and read that section by
-  line range. Take the
-  change's shape from `git diff --stat BASE..BRANCH` and
-  `git log --oneline BASE..BRANCH`; the line-level diff is Review's read. Rerun
-  the automated gate commands (tests, typecheck, lint) the Build report names,
+  line range. Take the change's shape from `git diff --stat BASE..BRANCH` and
+  `git log --oneline BASE..BRANCH`. When a mistake could lose or corrupt users'
+  data, such as storage, delivery, migrations, or deletion, read the non-test
+  diff once before launching Review and send what you find back as a follow-up.
+  Leave every other line-level diff to Review. Rerun the automated gate
+  commands (tests, typecheck, lint) the Build report names,
   and check the branch did not pass them by loosening them:
   `git diff BASE..BRANCH | grep -nE '^\+.*(\.skip\(|\.only\(|xit\(|xdescribe\(|pytest\.mark\.(skip|xfail)|eslint-disable|@ts-(ignore|expect-error)|type: ?ignore|noqa|nolint)|^-.*(assert|expect\()'`,
   plus `git diff --stat` for edits to CI, lint, test, or coverage config.
