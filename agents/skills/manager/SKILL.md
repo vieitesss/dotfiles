@@ -270,9 +270,10 @@ itself.
   opens with a summary block of at most 10 lines: `Verdict`, what changed,
   must-fix count, decisions needed, and environment problems count. Open a
   later section only when the summary block names it, and read that section by
-  line range. Take the change's shape from `git diff --stat BASE..BRANCH` and
-  `git log --oneline BASE..BRANCH`. When a mistake could lose or corrupt users'
-  data, such as storage, delivery, migrations, or deletion, read the non-test
+  line range. For a remote Subagent, run `recado subagent fetch NAME` before
+  reading its branch, and use `NAME` as `BRANCH`. Take the change's shape from
+  `git diff --stat BASE..BRANCH` and `git log --oneline BASE..BRANCH`. When a
+  mistake could lose or corrupt users' data, such as storage, delivery, migrations, or deletion, read the non-test
   diff once before launching Review and send what you find back as a follow-up.
   Leave every other line-level diff to Review. Rerun the automated gate
   commands (tests, typecheck, lint) the Build report names,
@@ -299,8 +300,9 @@ itself.
   of a follow-up.
 - Fresh Subagents are for each Stage and for each fix round born from Review
   findings (see Review), never for a follow-up on an unaccepted report.
-- On acceptance, once the evidence checks out, run `recado subagent fetch NAME` and
-  merge branch `NAME` into the worktree when the Subagent was remote, then run
+- On acceptance, once the evidence checks out, rerun
+  `recado subagent fetch NAME` if new commits landed and merge branch `NAME`
+  into the worktree when the Subagent was remote, then run
   `recado subagent close WINDOW` and launch the next Stage.
 
 ## After friction
