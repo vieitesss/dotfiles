@@ -15,22 +15,18 @@ For videos that show a terminal: an agent using a tool, a CLI flow, a rehearsed 
 
 - **Rebuild in code, from the transcript.** The session's text and times come from the transcript (for Claude Code, `~/.claude/projects/<cwd with slashes as dashes>/<session>.jsonl`); the recording is reference only, because real footage carries too much text and every redaction would need an OCR pass on every frame. Counters (tokens, elapsed time) come from real data, never invented.
 - **Simplify:** one step after another; no clock, model name, retries, compaction or failures. The status line shows only what the viewer needs.
-- **Legible terminal:** terminal text at 28 px or larger. The camera pushes into the lines that matter (the prompt, the decision, the result) and dims or blurs the rest; long output scrolls as texture while one highlighted line holds the reading floor.
-- **Callouts** beside the terminal name what the agent decided and what the tool ran; they enter with a named technique and connect to their line.
+- **Legible terminal:** the text sizes in [`look.md`](look.md) apply. The camera pushes into the lines that matter (the prompt, the decision, the result) and dims or blurs the rest; long output scrolls as texture while one highlighted line holds for the reading floor in [`story.md`](story.md).
+- **Callouts** beside the terminal name what the agent decided and what the tool ran; they connect to their line.
 - **Scrollback continuity:** a terminal scene carries the visible history of the scenes before it.
 - **Diagrams** frame the session (the goal at the start, the result at the end); the middle is the session.
-- **Sound:** key clicks synced to typed characters, a soft tick per output block, music ducked under any voice ([`audio.md`](audio.md)).
+- **Sound:** key clicks synced to typed characters, no sound for streamed output, music ducked under any voice ([`sound.md`](sound.md)).
 
 ## Redaction gate
 
-List every real name the video replaces (usernames, org names, hostnames) in `redact.txt` at the output root, one extended regex per line. Then run:
+List every real name the video replaces (usernames, org names, hostnames) in `redact.txt` in the output folder, one extended regex per line. Then run:
 
 ```bash
-<skill-dir>/scripts/check-redaction.sh composition redact.txt
+<skill-dir>/scripts/check-redaction.sh DIR DIR/redact.txt
 ```
 
 It also catches cloud ARNs, 12-digit account IDs, CI run URLs and 40-character commit shas. **Gate:** it prints `clean`.
-
-## Long videos
-
-Over about a minute, build one sub-composition per step (`compositions/NN-<name>.html`, played in file-name order), each self-contained with its own duration, styles and script, and render scene by scene with `<skill-dir>/scripts/render-scenes.sh composition video.mp4` (details in [`hyperframes.md`](hyperframes.md)). Mix audio once over the joined video.

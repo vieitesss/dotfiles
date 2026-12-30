@@ -1,15 +1,15 @@
 # Stills mode
 
-Posters, thumbnails, social graphics, carousel pages and key frames. The same law as video: the image model makes the visual, the words are a real text layer on top.
+Posters, thumbnails, social graphics, carousel pages and key frames. The words are always a real text layer; the picture under them comes from code or an image model.
 
 ## Steps
 
-1. **Brief:** subject, platform and size, the words that must appear (verbatim), the one hero. Outputs go to `stills-output/` (timestamped when it exists), intermediates in `work/`, like the video layout. Inside a video run, stills land in `work/stills/` and `work/generated/`.
+1. **Brief:** subject, platform and size, the words that must appear (verbatim), the one hero. Work in the skill's output folder: finals in `stills/`, prompts and candidates in `work/generated/`.
    **Gate:** size, hero and the exact copy are written down.
 2. **Style:** pick a saved style prompt from [`style-prompts.md`](style-prompts.md) (or one the user saved). One style per series.
    **Gate:** the style prompt and its palette roles are named.
 3. **Prompt:** the style prompt verbatim + one subject sentence + the text budget below. Save each prompt as `work/generated/<name>.prompt.txt`.
-4. **Generate** with the user's image tool (or hand them the saved prompts when the agent cannot reach it). Keep 2–4 candidates.
+4. **Generate** the picture: in code for anything made of shapes, type or an existing film's characters (a Bloodshot still with `HD=1 film.sh look`, or HTML); illustration and texture come from an image model, because drawn-by-code illustration looks like clip art. Generate with the user's image tool (or hand them the saved prompts when the agent cannot reach it). Keep 2–4 candidates.
 5. **Overlay** the real text in code: an HTML page or design canvas file at the target size, with the generated image as background and the words set in the brand fonts, then screenshot it at 1x and 2x.
    **Gate:** every word on the final image came from the overlay or the model's text budget, and reads correctly letter by letter.
 6. **Check** the final at phone size (downscale to about one third): one hero, every line legible, palette roles honored.

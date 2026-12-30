@@ -1,0 +1,219 @@
+/// __NAME__: a 2D film with depth. Flat triangles on a 960 x 540 point stage, drawn back to front.
+/// Replace the scene; keep the clock, camera, word and shape helpers.
+namespace bloodshot.__NAME__
+
+priv const FONT: str = "assets/fonts/ibm-plex-mono-400.ttf"
+priv const TYPE: u8 = 16u8
+
+// ── Clock: every moment has one name here. audio/cues.json refers to these names. ───────────────
+priv const T_ASK: f32 = 1.20
+priv const T_LAND: f32 = 2.00
+priv const T_TYPE: f32 = 3.20
+priv const T_STOP: f64 = 6.00
+
+priv const BG: ui.Color = ui.Color.srgb(13u8, 13u8, 16u8, 1.0)
+priv const TXT: ui.Color = ui.Color.srgb(233u8, 230u8, 223u8, 1.0)
+priv const INK: ui.Color = ui.Color.srgb(20u8, 18u8, 22u8, 1.0)
+priv const SHADE: ui.Color = ui.Color.srgb(0u8, 0u8, 0u8, 1.0)
+priv const ACCENT: ui.Color = ui.Color.srgb(255u8, 207u8, 51u8, 1.0)
+
+// <voice>
+// Written by scripts/mix.py: [speaker, from, to], and loudness thirty times a second.
+priv const SPEAK: [[f32; 3]; 1] = [[0.0, 0.0, 0.0]]
+priv const LEVEL: [f32; 2] = [0.0, 0.0]
+// </voice>
+
+/// How open speaker `who`'s mouth is: 0 when silent.
+priv fn voice(who: u64, t: f32) -> f32 {
+    for i in 0..SPEAK.len {
+        let q = SPEAK[i]
+        if q[0].to_u64() != who || t < q[1] || t > q[2] { continue }
+        let x = t * 30.0
+        let k = std.num.min<u64>(x.to_u64(), LEVEL.len - 2)
+        return mix(LEVEL[k], LEVEL[k + 1], ui.clamp01(x - k.to_f32()))
+    }
+    0.0
+}
+
+// ── Motion ──────────────────────────────────────────────────────────────────────────────────────
+priv const TAU: f32 = 6.2831853
+priv fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
+priv fn mix(a: f32, b: f32, u: f32) -> f32 { a + (b - a) * u }
+priv fn at01(t: f32, a: f32, len: f32) -> f32 { ui.clamp01((t - a) / len) }
+priv fn smooth(u: f32) -> f32 { bloodshot.ease_at(.CubicInOut, ui.clamp01(u)) }
+priv fn out(u: f32) -> f32 { bloodshot.ease_at(.ExpoOut, ui.clamp01(u)) }
+priv fn back(u: f32) -> f32 { bloodshot.ease_at(.BackOut, ui.clamp01(u)) }
+/// A struck spring: 0 at the hit, swings and dies in about half a second. Use it for squash on contact.
+priv fn ring(t: f32, at: f32) -> f32 {
+    let d = t - at
+    if d <= 0.0 || d > 1.2 { return 0.0 }
+    std.f32.exp(-5.5 * d) * std.f32.sin(d * 17.0)
+}
+priv fn blend(a: ui.Color, b: ui.Color, u: f32) -> ui.Color {
+    let k = ui.clamp01(u)
+    ui.Color { r: mix(a.r, b.r, k), g: mix(a.g, b.g, k), b: mix(a.b, b.b, k), a: mix(a.a, b.a, k) }
+}
+
+// ── Camera: one row per move. Moves start on a story event and rest while text is read. ─────────
+@derive(Copy)
+priv struct Cam { x: f32, y: f32, z: f32 }
+priv fn Cam.p(c: Cam, q: ui.canvas.Pt) -> ui.canvas.Pt { pt(480.0 + (q.x - c.x) * c.z, 270.0 + (q.y - c.y) * c.z) }
+priv const SHOTS: [[f32; 5]; 3] = [
+    // start, seconds, x, y, zoom
+    [0.0, 0.1, 480.0, 270.0, 1.0], [2.0, 0.7, 560.0, 262.0, 1.2], [3.0, 0.8, 480.0, 270.0, 1.0]
+]
+priv fn cam_at(t: f32) -> Cam {
+    let c = Cam { x: 480.0, y: 270.0, z: 1.0 }
+    for i in 0..SHOTS.len {
+        let s = SHOTS[i]
+        let u = smooth(at01(t, s[0], s[1]))
+        c = Cam { x: mix(c.x, s[2], u), y: mix(c.y, s[3], u), z: mix(c.z, s[4], u) }
+    }
+    c
+}
+
+// ── Shapes ──────────────────────────────────────────────────────────────────────────────────────
+priv fn tri(mut st: bloodshot.Stage, a: ui.canvas.Pt, b: ui.canvas.Pt, d: ui.canvas.Pt, ca: ui.Color, cb: ui.Color, cd: ui.Color, sharp: u32) {
+    st.tri(ui.engine.tri_inst(a.x, a.y, b.x, b.y, d.x, d.y, ca, cb, cd, 1.0, ui.engine.NO_CLIP, sharp))
+}
+priv const SHARP: u32 = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA
+
+/// A soft ellipse: a contact shadow or a light. Costs 2 x 22 x 5 triangles of the 4,096 a frame may use.
+priv fn glow(mut st: bloodshot.Stage, at: ui.canvas.Pt, rx: f32, ry: f32, ink: ui.Color, a: f32) {
+    if a <= 0.002 || at.x + rx < 0.0 || at.x - rx > 960.0 { return }
+    for k in 0..5 {
+        let (r0, r1) = (k.to_f32() / 5.0, (k + 1).to_f32() / 5.0)
+        let c0 = bloodshot.with_alpha(ink, a * (1.0 - r0 * r0) * (1.0 - r0 * r0))
+        let c1 = bloodshot.with_alpha(ink, a * (1.0 - r1 * r1) * (1.0 - r1 * r1))
+        for i in 0..22 {
+            let (w0, w1) = (i.to_f32() / 22.0 * TAU, (i + 1).to_f32() / 22.0 * TAU)
+            let (x0, y0, x1, y1) = (std.f32.cos(w0) * rx, std.f32.sin(w0) * ry, std.f32.cos(w1) * rx, std.f32.sin(w1) * ry)
+            let (a1, b1) = (pt(at.x + x0 * r1, at.y + y0 * r1), pt(at.x + x1 * r1, at.y + y1 * r1))
+            let (a0, b0) = (pt(at.x + x0 * r0, at.y + y0 * r0), pt(at.x + x1 * r0, at.y + y1 * r0))
+            if k > 0 { tri(mut st, a0, b0, b1, c0, c0, c1, SHARP) }
+            tri(mut st, a0, b1, a1, c0, c1, c1, SHARP)
+        }
+    }
+}
+/// A rounded rectangle as points, turned by `a` radians.
+priv fn tile(at: ui.canvas.Pt, w: f32, h: f32, r: f32, a: f32) -> Vec<ui.canvas.Pt> {
+    let edge: Vec<ui.canvas.Pt> = []
+    let (sn, cs) = (std.f32.sin(a), std.f32.cos(a))
+    for q in 0..4 {
+        let cx = (if q == 0 || q == 3 { 1.0f32 } else { -1.0f32 }) * (w * 0.5 - r)
+        let cy = (if q < 2 { 1.0f32 } else { -1.0f32 }) * (h * 0.5 - r)
+        for i in 0..6 {
+            let z = (q.to_f32() + i.to_f32() / 5.0) * TAU * 0.25
+            let (x, y) = (cx + r * std.f32.cos(z), cy + r * std.f32.sin(z))
+            edge.push(pt(at.x + x * cs - y * sn, at.y + x * sn + y * cs))
+        }
+    }
+    edge
+}
+/// 2D that reads as 3D: contact shadow, a dark side pushed back by (dx, dy), a face lit from the top left.
+priv fn block(mut st: bloodshot.Stage, c: Cam, at: ui.canvas.Pt, w: f32, h: f32, dx: f32, dy: f32, top: ui.Color, low: ui.Color, side: ui.Color, floor: f32) {
+    glow(mut st, c.p(pt(at.x + dx, floor)), w * 0.85 * c.z, 16.0 * c.z, SHADE, 0.9)
+    for i in 0..8 {
+        let u = 1.0 - i.to_f32() / 8.0
+        st.fill_polygon(tile(c.p(pt(at.x + dx * u, at.y + dy * u)), w * c.z, h * c.z, 20.0 * c.z, 0.0), side, 1.0)
+    }
+    let edge = tile(c.p(at), w * c.z, h * c.z, 20.0 * c.z, 0.0)
+    let mid = c.p(at)
+    let n = edge.len()
+    for i in 0..n {
+        let (a, b) = (edge[i], edge[(i + 1) % n])
+        let lit = [0.0f32; 2]
+        for j in 0..2 {
+            let q = if j == 0 { a } else { b }
+            lit[j] = 0.5 + 0.5 * (0.35 * (q.x - mid.x) / (w * 0.5 * c.z) + (q.y - mid.y) / (h * 0.5 * c.z)) / 1.35
+        }
+        tri(mut st, mid, a, b, blend(top, low, 0.5), blend(top, low, lit[0]), blend(top, low, lit[1]), ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA)
+    }
+}
+
+// ── Words ───────────────────────────────────────────────────────────────────────────────────────
+pub struct Film { face: bloodshot.FaceTable }
+
+/// Text centred on `at`. Drawn at rest and carried by its layer, so letters never re-shape while they move.
+/// Text always sits above triangles; cover it with a later layer, not with a shape.
+priv fn word(face: bloodshot.FaceTable, c: Cam, mut v: ui.View<bloodshot.PreviewMsg>, mut st: bloodshot.Stage, key: str, s: str, size: f32, at: ui.canvas.Pt, scale: f32, deg: f32, ink: ui.Color, a: f32) {
+    if a <= 0.01 || scale <= 0.02 { return }
+    let p = c.p(at)
+    st.layer_begin(v, bloodshot.gpu.LayerTransform { tx: p.x - 480.0, ty: p.y - 270.0, sx: scale * c.z, sy: scale * c.z, rotate_deg: deg, anchor_x: 480.0, anchor_y: 270.0, opacity: ui.clamp01(a) })
+    face.draw_text(mut v, mut st, key, s, bloodshot.TextSpec { x: 480.0 - face.advance(s, size) * 0.5, y: 270.0 - size * 0.64, size_pt: size, ink, loose: 1.0 })
+    st.layer_end(v)
+}
+/// Text typed at a person's speed from the left; returns nothing until `t0`.
+priv fn typed(face: bloodshot.FaceTable, mut v: ui.View<bloodshot.PreviewMsg>, mut st: bloodshot.Stage, key: str, s: str, size: f32, x: f32, y: f32, t: f32, t0: f32, len: f32) {
+    let n = std.num.min<u64>((at01(t, t0, len) * s.len().to_f32()).to_u64(), s.len())
+    if n > 0 {
+        st.layer_begin(v, bloodshot.gpu.LayerTransform.identity())
+        face.draw_text(mut v, mut st, key, s[0..n], bloodshot.TextSpec { x, y: y - size * 0.64, size_pt: size, ink: TXT, loose: 1.0 })
+        st.layer_end(v)
+    }
+    let cell = face.advance("0", size)
+    st.fill_polygon(tile(pt(x + (n.to_f32() + 0.5) * cell + 2.0, y), cell * 0.9, size * 1.1, 1.5, 0.0), ACCENT, 1.0)
+}
+
+// ── Scene ───────────────────────────────────────────────────────────────────────────────────────
+priv fn actor(c: Cam, mut st: bloodshot.Stage, who: u64, x: f32, t: f32, top: ui.Color, low: ui.Color, side: ui.Color) {
+    let hit = if who == 1 { ring(t, T_LAND) } else { ring(t, T_ASK) }
+    let look: f32 = if who == 0 { 1.0 } else { -1.0 }
+    let breath = 2.0 * std.f32.sin(t * 2.2 + who.to_f32() * 1.7)
+    let at = pt(x, 250.0 + breath)
+    block(mut st, c, at, 150.0 * (1.0 + 0.14 * hit), 130.0 * (1.0 - 0.14 * hit), 9.0 - 5.0 * look, 11.0, top, low, side, 340.0)
+    let open = std.num.max<f32>(voice(who, t), if who == 0 { at01(t, T_ASK - 0.1, 0.1) * (1.0 - at01(t, T_ASK + 0.3, 0.1)) } else { 0.0 })
+    for e in 0..2 { st.fill_polygon(tile(c.p(pt(at.x + look * 10.0 + (e.to_f32() - 0.5) * 48.0, at.y - 12.0)), 13.0 * c.z, 24.0 * c.z, 6.4 * c.z, 0.0), INK, 1.0) }
+    st.fill_polygon(tile(c.p(pt(at.x + look * 11.0, at.y + 24.0)), 24.0 * c.z, (4.0 + 18.0 * open) * c.z, (1.9 + 7.0 * open) * c.z, 0.0), INK, 1.0)
+}
+
+impl bloodshot.Painter for Film {
+    fn draw(f: Film, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v1: ui.View<bloodshot.PreviewMsg>) {
+        let t = bloodshot.secs(sample.t_ns)
+        let c = cam_at(t)
+        v1.stack("root", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v1 =>
+            stage.fill_quad_gradient([pt(-20.0, -20.0), pt(980.0, -20.0), pt(980.0, 560.0), pt(-20.0, 560.0)], [BG; 4])
+            actor(c, mut stage, 0, 270.0, t, ui.Color.srgb(232u8, 150u8, 122u8, 1.0), ui.Color.srgb(196u8, 98u8, 72u8, 1.0), ui.Color.srgb(120u8, 52u8, 36u8, 1.0))
+            actor(c, mut stage, 1, 690.0, t, ui.Color.srgb(190u8, 178u8, 255u8, 1.0), ui.Color.srgb(74u8, 80u8, 236u8, 1.0), ui.Color.srgb(40u8, 40u8, 140u8, 1.0))
+            // The word leaves one mouth and lands on the other face.
+            let u = at01(t, T_ASK, T_LAND - T_ASK)
+            let e = u * u
+            word(f.face, c, mut v1, mut stage, "ask", "hey!", 54.0, pt(mix(330.0, 650.0, e), 200.0 - 50.0 * std.f32.sin(u * TAU * 0.5)), 0.3 + 0.7 * out(at01(t, T_ASK, 0.3)), -6.0 * (1.0 - u), ACCENT, at01(t, T_ASK, 0.06) * (1.0 - at01(t, T_LAND - 0.06, 0.08)))
+            word(f.face, c, mut v1, mut stage, "wow", "you can talk?!", 40.0, pt(690.0, 150.0), back(at01(t, T_LAND + 0.15, 0.35)), 0.0, TXT, at01(t, T_LAND + 0.15, 0.08) * (1.0 - at01(t, T_TYPE - 0.2, 0.2)))
+            typed(f.face, mut v1, mut stage, "cap", "replace this scene", 28.0, 62.0, 490.0, t, T_TYPE, 1.4)
+        }
+    }
+}
+
+// ── Build ───────────────────────────────────────────────────────────────────────────────────────
+priv fn build_scene() -> bloodshot.Scene<Film> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
+    if !bloodshot.register_font_file(FONT, TYPE) { fail bloodshot.err(.Host, "font not found: $FONT") }
+    let .Some(face) = bloodshot.FaceTable.measure(TYPE) else { fail bloodshot.err(.Host, "font cannot be measured") }
+    let seq = bloodshot.Seq.new()
+    let names: [str; 3] = ["Ask", "Land", "Type"]
+    let times: [f32; 3] = [T_ASK, T_LAND, T_TYPE]
+    for i in 0..3 {
+        seq.seek(bloodshot.sec(times[i].to_f64()))
+        let _ = seq.beat(names[i])
+    }
+    seq.seek(bloodshot.sec(T_STOP))
+    bloodshot.Scene<Film> {
+        title: "__NAME__", duration_ns: bloodshot.sec(T_STOP), tl: seq.compile_timeline()?
+        spec: bloodshot.CanvasSpec.hd1080p60(), rig: Film { face }, geometry: bloodshot.Geometry3D {}, audio: []
+        // Words are meant to fly fast here, so the whole film counts as a whip for the motion check.
+        whips: [bloodshot.Span { start_ns: 0, end_ns: bloodshot.sec(T_STOP) }], cuts: []
+        fonts: [bloodshot.FontSpec { slot: TYPE, spec: FONT }]
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        let args = std.os.args()
+        let params = try { bloodshot.FilmParams.parse(args)? } catch { u => return cli.report(u) }
+        try {
+            params.apply_cli_overrides()?
+            let .Some(opts) = params.finish()? else { return 0u8 }
+            bloodshot.run_scene_cli(build_scene()?, opts)
+        } catch { e => { std.sys.Stdio.eprintln("__NAME__: ${e.detail}"); 1u8 } }
+    }
+}

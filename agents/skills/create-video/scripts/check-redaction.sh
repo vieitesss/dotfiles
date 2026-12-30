@@ -1,17 +1,16 @@
 #!/usr/bin/env bash
-# Fail when a composition's sources show something the video must hide.
+# Fail when a film's sources show something the video must hide.
 #
-#   check-redaction.sh COMPOSITION [REDACT_FILE] [PATTERN...]
+#   check-redaction.sh DIR [REDACT_FILE] [PATTERN...]
 #
-# Checks the text files under COMPOSITION (index.html, compositions/, assets/;
-# minified libraries skipped). Built-in patterns: cloud ARNs, 12-digit numbers
+# Checks the text files under DIR: film/, audio/ and share-copy.txt. Built-in patterns: cloud ARNs, 12-digit numbers
 # (account IDs), CI run URLs and 40-character commit shas. REDACT_FILE adds one
 # extended regex per line (blank and # lines skipped), for names such as a real
 # username. Extra PATTERN arguments are added the same way.
 set -euo pipefail
 if [[ $# -lt 1 ]]; then sed -n '2,10p' "$0"; exit 2; fi
 src=$1; shift
-[[ -d $src ]] || { echo "no composition at $src" >&2; exit 1; }
+[[ -d $src ]] || { echo "no film folder at $src" >&2; exit 1; }
 patterns=(
   'arn:aws'
   '(^|[^0-9])[0-9]{12}([^0-9]|$)'
@@ -28,7 +27,7 @@ patterns+=("$@")
 cd "$src"
 files=()
 while IFS= read -r -d '' f; do files+=("$f"); done < <(
-  find index.html compositions assets -type f ! -name '*.min.js' -print0 2>/dev/null | sort -z)
+  find film audio share-copy.txt -type f -print0 2>/dev/null | sort -z)
 ((${#files[@]})) || { echo "no source files under $src" >&2; exit 1; }
 hits=0
 for p in "${patterns[@]}"; do
