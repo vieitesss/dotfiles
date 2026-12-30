@@ -1,4 +1,4 @@
-// recado-shim: "12"
+// recado-shim: "13"
 import { execFile, type ExecFileException } from "node:child_process";
 import * as fs from "node:fs";
 import * as net from "node:net";
@@ -8,6 +8,9 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 
 const hookTimeout = 5_000;
 const rememberedIDs = 1_000;
+// An input extension that rewrites a message's first line hides that Pi took it,
+// so one message is handed over again only this often.
+const handBacks = 3;
 
 function stateDir(): string {
 	if (process.env.RECADO_STATE_DIR) return process.env.RECADO_STATE_DIR;
@@ -68,8 +71,10 @@ function hook(event: string, sock?: string, model?: string, message?: string, ex
 }
 
 type reply = (ok: boolean, err?: string) => void;
-type waiting = { id?: string; text: string; handedOver: boolean; replies: reply[] };
-type submittedMessage = { text: string; taken: boolean };
+type waiting = { id?: string; text: string; handedOver: boolean; replies: reply[]; again?: number };
+// seen: a user message has held the first line, at least as part of a line.
+// aged: a run has started since Pi was given the message.
+type submittedMessage = { text: string; taken: boolean; seen: boolean; aged: boolean; again: number };
 
 export default function (pi: ExtensionAPI) {
 	let sock = "";
@@ -117,7 +122,7 @@ export default function (pi: ExtensionAPI) {
 			}
 			queued.shift();
 			if (msg.id) {
-				submitted.set(msg.id, { text: msg.text, taken: false });
+				submitted.set(msg.id, { text: msg.text, taken: false, seen: false, aged: false, again: msg.again ?? 0 });
 				if (submitted.size > rememberedIDs) submitted.delete(submitted.keys().next().value!);
 			}
 			for (const answer of msg.replies) answer(true);
@@ -138,16 +143,35 @@ export default function (pi: ExtensionAPI) {
 	// may type around them, and an input extension may add lines.
 	function tookMessages(message: { role?: string; content?: unknown } | undefined): string[] {
 		if (message?.role !== "user") return [];
-		const lines = new Set(messageText(message.content).split("\n"));
+		const text = messageText(message.content);
+		const lines = new Set(text.split("\n"));
 		const took: string[] = [];
 		for (const [id, sent] of submitted) {
 			const first = sent.text.split("\n")[0];
+			if (text.includes(first)) sent.seen = true;
 			if (!sent.taken && first && lines.has(first)) {
 				sent.taken = true;
 				took.push(id);
 			}
 		}
 		return took;
+	}
+
+	// Escape moves the messages waiting inside Pi to the editor, where the owner
+	// may clear them. One that Pi no longer has anywhere is queued again.
+	function handBack(ctx: ExtensionContext) {
+		// Outside its TUI Pi reports an empty editor whatever the owner holds.
+		if (ctx.mode && ctx.mode !== "tui") return;
+		if (typeof ctx.ui.getEditorText !== "function" || typeof ctx.hasPendingMessages !== "function") return;
+		// Pi does not say which messages wait, so any one of them holds all back.
+		if (ctx.hasPendingMessages()) return;
+		const editor = ctx.ui.getEditorText();
+		for (const [id, sent] of submitted) {
+			if (!sent.aged || sent.seen || sent.again >= handBacks) continue;
+			if (editor.includes(sent.text.split("\n")[0])) continue;
+			submitted.delete(id);
+			queued.push({ id, text: sent.text, handedOver: true, replies: [], again: sent.again + 1 });
+		}
 	}
 
 	async function reportRead(id: string) {
@@ -233,10 +257,12 @@ export default function (pi: ExtensionAPI) {
 	pi.on("agent_start", (_event, ctx) => {
 		running = true;
 		openPrompts = 0;
+		for (const sent of submitted.values()) sent.aged = true;
 		return report(ctx, "turn-start", sock);
 	});
 	pi.on("agent_end", async (_event, ctx) => {
 		try {
+			handBack(ctx);
 			await report(ctx, "turn-end", sock);
 		} finally {
 			running = false;

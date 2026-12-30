@@ -17,6 +17,9 @@ bind("ctrl+space", "pane.send_key", { key = "ctrl+space" })
 -- Reload config
 bind("r", "client.config.reload")
 
+-- Label the paths on screen (brex)
+bind("f", "client.paths.pick")
+
 -- rexai Dashboard (tmux: prefix d), by running the rexai shim. The key is
 -- handled on the server, whose PATH has no rex, so name the Rex bin directory
 -- for the shim and call the shim by absolute path.
@@ -289,3 +292,9 @@ rex.action({
   end,
 })
 bind("tab", "last_session")
+
+-- recado: its TUI in a floating window, and the agent picker, which needs the
+-- Rex app (brex cannot show pickers). recado.lua comes from the recado repo.
+require("recado")
+rex.bind("ctrl+alt+r", "recado_tui")
+rex.bind("ctrl+alt+g", "recado_agents")
